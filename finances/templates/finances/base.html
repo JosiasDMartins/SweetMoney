@@ -87,12 +87,14 @@
     <div id="base-config" style="display: none;" data-server-version="{{ db_version }}"
         data-db-version="{{ db_version }}" data-user-id="{{ user.id|default:'' }}"
         data-is-authenticated="{% if user.is_authenticated %}true{% else %}false{% endif %}"
+        data-url-get-periods="{% url 'get_periods_ajax' %}"
         data-decimal-separator="{{ decimal_separator }}" data-thousand-separator="{{ thousand_separator }}"
         data-currency-symbol="{{ currency_symbol }}"
         data-active-currency="{{ active_currency|default:'' }}"
         data-default-currency="{{ default_currency|default:'' }}"
         data-user-timezone="{{ user_timezone|default:'UTC' }}"
         data-i18n-error-loading-period-details="{% trans 'Error loading period details:' %}"
+        data-i18n-no-periods="{% trans 'No periods available' %}"
         data-i18n-error-loading-period="{% trans 'An error occurred while loading period details' %}"
         data-i18n-pwa-ios-instructions="{% trans 'To install this app on your iPhone/iPad:' %}"
         data-i18n-pwa-ios-step1="{% trans 'Tap the Share button (square with arrow)' %}"
@@ -646,7 +648,7 @@
     <!-- WebSocket Real-time Updates -->
     {% if user.is_authenticated %}
     <script src="{% static 'finances/js/websocket_manager.js' %}?v=20261106-1"></script>
-    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20260219-6"></script>
+    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20261202-001"></script>
     {% endif %}
 
     <!-- Common Utilities - Must load before other scripts -->
@@ -656,12 +658,12 @@
     <script src="{% static 'finances/js/generic_modal.js' %}?v=20260125-001" defer></script>
 
     <!-- PHASE 3: Event Delegation Manager -->
-    <script src="{% static 'finances/js/event_delegation.js' %}?v=20261112-001" defer></script>
+    <script src="{% static 'finances/js/event_delegation.js' %}?v=20261209-001" defer></script>
 
     <!-- PHASE 3 CSP Compliance: All inline scripts moved to external base.js -->
     <!-- This file handles: Dark mode, DPI scaling, Periods, Admin warning, PWA, WebSocket, UI Components -->
     <!-- NOTE: NO defer - dark mode init must run immediately to prevent FOUC -->
-    <script src="{% static 'finances/js/base.js' %}?v=20261109-001"></script>
+    <script src="{% static 'finances/js/base.js' %}?v=20261202-001"></script>
 
     {% if user.is_authenticated %}
     <!-- Multi-currency sidebar menu (v1.8.0) -->
@@ -677,12 +679,12 @@
         "add": "{% trans 'Add' %}",
         "cancel": "{% trans 'Cancel' %}",
         "confirmTitle": "{% trans 'Confirm Action' %}",
-        "removeConfirm": "{% trans 'Remove this currency? Its chip will disappear; the data is kept.' %}",
-        "removeHint": "{% trans 'Removing a currency only hides its chip; its data is kept.' %}",
+        "removeConfirm": "{% trans 'Remove this currency? Its current period data will be deleted; past periods stay available and it will not be recreated in future periods.' %}",
+        "removeHint": "{% trans 'Removing a currency deletes its current period data; past periods stay available and it is not recreated in future periods.' %}",
         "limitReached": "{% trans 'Currency limit reached: a family can have at most 3 currencies.' %}",
         "errorGeneric": "{% trans 'A server error occurred.' %}"
     }</script>
-    <script src="{% static 'finances/js/currency_menu.js' %}?v=20261114-001" defer></script>
+    <script src="{% static 'finances/js/currency_menu.js' %}?v=20261120-001" defer></script>
     {% endif %}
 </body>
 

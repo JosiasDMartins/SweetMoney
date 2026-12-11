@@ -27,7 +27,7 @@ from finances.models import (
     Family, FamilyMember, FamilyConfiguration, Period, 
     FlowGroup, Transaction, Investment, InvestmentEvent, FamilyCurrency, BankBalance, 
     Notification, FlowGroupAccess, FamilyMemberRoleHistory,
-    SystemVersion
+    CreditCardBillPayment, SystemVersion, UpdatePhaseState
 )
 
 logger = logging.getLogger(__name__)
@@ -218,6 +218,10 @@ def create_family_json_backup(family_id):
         # 13. Notifications
         notification_qs = Notification.objects.filter(family=family)
         all_serialized_objects.extend(serialize_safely(notification_qs, Notification))
+
+        # 14. Credit Card Bill Payments
+        cc_payments_qs = CreditCardBillPayment.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(cc_payments_qs, CreditCardBillPayment))
         
         logger.info(f"[JSON_BACKUP] Total objects serialized: {len(all_serialized_objects)}")
 
@@ -325,7 +329,8 @@ def restore_json_backup(uploaded_file):
             'finances.investment',
             'finances.investmentevent', # v1.8.0 investment history
             'finances.bankbalance',
-            'finances.notification'
+            'finances.notification',
+            'finances.creditcardbillpayment',
         ]
 
         def get_priority(obj):
@@ -412,7 +417,13 @@ def restore_json_backup(uploaded_file):
                     existing_family.delete()
             else:
                 logger.info(f"[JSON_RESTORE] No existing families found, fresh restore")
-            
+
+            # Reset per-version update markers so an imported older backup
+            # executes pending migrations, update scripts, and post-update steps.
+            UpdatePhaseState.objects.all().delete()
+            if any(obj.get('model', '').lower() == 'finances.systemversion' for obj in sorted_objects):
+                SystemVersion.objects.all().delete()
+
             # Also cleanup Users if they are part of the backup and conflict?
             # Users are unique by username.
             # If we restore a User that exists, loaddata will overwrite it. 

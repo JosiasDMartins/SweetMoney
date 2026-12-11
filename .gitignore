@@ -10,3 +10,4 @@ extras/Test Scripts/screenshots/
 local_settings.py
 tailwindcss-linux-*
 tailwindcss-macos-*
+cache/

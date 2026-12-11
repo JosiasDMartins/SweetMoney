@@ -14,18 +14,27 @@
             </span>
         </div>
 
-        <!-- Summary cards: active-currency silo -->
+        <!-- Summary cards: one pair per currency with investments (active silo first) -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-            <div class="bg-gradient-to-r from-blue-600 to-blue-700 dark:from-blue-700 dark:to-blue-800 rounded-xl shadow-lg p-6 text-white">
-                <h2 class="text-base font-semibold opacity-90 mb-2">{% trans "Available Investment Balance" %}</h2>
-                <p class="text-3xl font-bold" id="available-balance">{{ currency_symbol }} {{ available_balance|intcomma|default:"0.00" }}</p>
-                <p class="text-sm opacity-80 mt-2">{% trans "From investment Flow Groups (realized transactions)" %}</p>
+            {% for silo in silo_summaries %}
+            <div class="bg-gradient-to-r from-blue-600 to-blue-700 dark:from-blue-700 dark:to-blue-800 rounded-xl shadow-lg p-6 text-white" data-silo-currency="{{ silo.currency }}">
+                <div class="flex items-start justify-between gap-2">
+                    <h2 class="text-base font-semibold opacity-90 mb-2">{% trans "Available Investment Balance" %}</h2>
+                    <button type="button" data-action="invest-edit-available" data-currency="{{ silo.currency }}"
+                        class="shrink-0 p-1 rounded-lg bg-white/15 hover:bg-white/25 text-white"
+                        aria-label="{% trans "Edit Available Investment Balance" %}">
+                        <span class="material-symbols-outlined text-base">edit</span>
+                    </button>
+                </div>
+                <p class="text-3xl font-bold" id="available-balance-{{ silo.currency }}">{{ silo.symbol }} {{ silo.available_balance|intcomma|default:"0.00" }}</p>
+                <p class="text-sm opacity-80 mt-2">{% trans "Money reserved for investing (editable)" %}</p>
             </div>
-            <div class="bg-gradient-to-r from-emerald-600 to-emerald-700 dark:from-emerald-700 dark:to-emerald-800 rounded-xl shadow-lg p-6 text-white">
+            <div class="bg-gradient-to-r from-emerald-600 to-emerald-700 dark:from-emerald-700 dark:to-emerald-800 rounded-xl shadow-lg p-6 text-white" data-silo-currency="{{ silo.currency }}">
                 <h2 class="text-base font-semibold opacity-90 mb-2">{% trans "Total Invested in Currency" %}</h2>
-                <p class="text-3xl font-bold" id="total-invested">{{ currency_symbol }} {{ total_invested|intcomma|default:"0.00" }}</p>
-                <p class="text-sm opacity-80 mt-2">{% blocktrans with code=active_currency %}Sum of your {{ code }} investment records{% endblocktrans %}</p>
+                <p class="text-3xl font-bold" id="total-invested-{{ silo.currency }}">{{ silo.symbol }} {{ silo.total_invested|intcomma|default:"0.00" }}</p>
+                <p class="text-sm opacity-80 mt-2">{% blocktrans with code=silo.currency %}Sum of your {{ code }} investment records{% endblocktrans %}</p>
             </div>
+            {% endfor %}
         </div>
 
         <!-- Global grid: all currencies, badge per record -->
@@ -42,7 +51,7 @@
                     {% trans "Rate" %}: {% if item.annual_rate is not None %}{{ item.annual_rate|floatformat:2 }}%{% else %}{% trans "n/a" %}{% endif %}
                 </p>
                 {% if item.maturity_date %}<p class="text-xs text-gray-500 dark:text-gray-400 mb-2">{% trans "Maturity" %}: {{ item.maturity_date }}</p>{% endif %}
-                <p class="text-lg font-bold text-[#0d171b] dark:text-white mb-3 investment-balance" data-currency="{{ item.currency }}">{{ item.currency_symbol }} {{ item.balance|intcomma }}</p>
+                <p class="text-lg font-bold text-[#0d171b] dark:text-white mb-3 investment-balance" data-currency="{{ item.currency }}">{{ item.currency_symbol }} {{ item.balance.amount|intcomma }}</p>
                 <div class="mt-auto grid grid-cols-2 gap-1.5 text-xs">
                     <button type="button" data-action="invest-deposit" data-id="{{ item.id }}" data-currency="{{ item.currency }}"
                         class="px-2 py-1.5 rounded-lg font-semibold bg-green-600 text-white hover:bg-green-700">{% trans "Deposit" %}</button>
@@ -74,6 +83,7 @@
      data-ajax-url="{% url 'get_investment_balance_ajax' %}"
      data-url-list="{% url 'api_investments_list' %}"
      data-url-add="{% url 'api_investments_add' %}"
+     data-url-edit-available="{% url 'api_investments_edit_available_balance' %}"
      data-active-currency="{{ active_currency }}"
      data-symbols="{{ currency_symbols_json }}"
      data-plugins="{{ plugins_json }}"></div>
@@ -92,7 +102,6 @@
     "maturity": "{% trans "Maturity date" %}",
     "ir": "{% trans "Income tax rate (%)" %}",
     "amount": "{% trans "Amount" %}",
-    "deduct": "{% trans "Deduct from Available Investment Balance?" %}",
     "newBalance": "{% trans "Total invested (overwrite)" %}",
     "adjustNote": "{% trans "Adjustment note" %}",
     "save": "{% trans "Save" %}",
@@ -101,8 +110,10 @@
     "nameRequired": "{% trans "Name is required." %}",
     "amountRequired": "{% trans "Enter a valid amount." %}",
     "networkError": "{% trans "A server error occurred." %}",
+    "editAvailableBalance": "{% trans "Edit Available Investment Balance" %}",
     "maturityGicOnly": "{% trans "Maturity date applies to GIC." %}",
     "rateLimit": "{% trans "Interest rate must be XXX.YY: at most 999.99." %}"
 }</script>
-<script src="{% static 'finances/js/investments.js' %}?v=20261116-001" defer></script>
+<script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
+<script src="{% static 'finances/js/investments.js' %}?v=20261130-002" defer></script>
 {% endblock %}

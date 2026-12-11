@@ -1,6 +1,7 @@
 /**
  * ShopLists.js - Shopping List detail page functionality.
  * CSP Compliance: All config from #shoplist-config div.
+ * Version: 20261202-001 - T23: apply shoplist item broadcasts and remote reorders
  */
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -1076,5 +1077,83 @@ document.addEventListener('DOMContentLoaded', function() {
         var div = document.createElement('div');
         div.appendChild(document.createTextNode(str));
         return div.innerHTML;
+    }
+
+    // ==============================================
+    // REALTIME (v1.8.1 T23): remote item changes
+    // ==============================================
+    // Other family members' item saves/deletes arrive over WebSocket and
+    // are applied idempotently here. The actor's own UI already reflects
+    // its own AJAX response, so own-action broadcasts are skipped.
+    if (window.wsManager && window.SHOPLIST_CONFIG.shopListId &&
+        window.SHOPLIST_CONFIG.shopListId !== 'NEW') {
+
+        function isOwnRealtimeAction(actor) {
+            var currentUserId = document.getElementById('base-config')?.dataset?.userId;
+            var actorId = actor && actor.id;
+            return !!(actorId && currentUserId && String(actorId) === String(currentUserId));
+        }
+
+        function belongsToThisList(data) {
+            return data && String(data.shop_list_id) === String(window.SHOPLIST_CONFIG.shopListId);
+        }
+
+        function upsertRemoteItemRow(data) {
+            var existingRow = document.getElementById('item-' + data.item_id);
+            if (existingRow) {
+                // Row already present: just refresh its display cells.
+                updateRowDisplay(existingRow, data);
+            } else {
+                var templateRow = document.getElementById('new-item-template');
+                if (!templateRow) return;
+                replaceNewRowWithSaved(templateRow, data);
+                var newRow = document.getElementById('item-' + data.item_id);
+                if (newRow) initializeMobileSwipeForRow(newRow);
+                var emptyRow = document.getElementById('empty-state-row');
+                if (emptyRow) emptyRow.remove();
+            }
+            updateTotals();
+        }
+
+        window.wsManager.registerHandler('shoplist_item_saved', function (data) {
+            console.log('[ShopList RT] item saved:', data);
+            if (isOwnRealtimeAction(data.actor) || !belongsToThisList(data.data)) return;
+            upsertRemoteItemRow(data.data);
+        });
+
+        window.wsManager.registerHandler('shoplist_item_deleted', function (data) {
+            console.log('[ShopList RT] item deleted:', data);
+            if (isOwnRealtimeAction(data.actor) || !belongsToThisList(data.data)) return;
+            var row = document.getElementById('item-' + data.data.item_id);
+            if (row) row.remove();
+            updateTotals();
+        });
+
+        window.wsManager.registerHandler('shoplist_items_reordered', function (data) {
+            console.log('[ShopList RT] items reordered:', data);
+            if (isOwnRealtimeAction(data.actor)) return;
+            var orders = {};
+            data.data.items.forEach(function (it) {
+                orders[String(it.id)] = it.order;
+            });
+            var rows = Array.prototype.slice.call(document.querySelectorAll(
+                '#list-items-body tr[data-item-id]:not(#new-item-template):not(#empty-state-row)'));
+            if (!rows.length) return;
+            rows.sort(function (a, b) {
+                return (orders[a.getAttribute('data-item-id')] || 0) -
+                    (orders[b.getAttribute('data-item-id')] || 0);
+            });
+            var tbody = document.getElementById('list-items-body');
+            var anchor = Array.prototype.find.call(tbody.children, function (tr) {
+                return tr.id === 'empty-state-row' || tr.id === 'new-item-template' ||
+                    !tr.hasAttribute('data-item-id') ||
+                    tr.getAttribute('data-item-id') === 'NEW';
+            }) || null;
+            rows.forEach(function (row) {
+                tbody.insertBefore(row, anchor);
+            });
+        });
+
+        console.log('[ShopList RT] Realtime item handlers registered');
     }
 });

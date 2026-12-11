@@ -153,6 +153,41 @@ def get_active_currency(request, family):
     return codes[0]
 
 
+def resolve_view_currency(request, family, query_period):
+    """Currency code for viewing a specific period (v1.8.1).
+
+    If the period being viewed has a Period row stamped with a currency that
+    is no longer active for the family (a removed currency), return THAT
+    currency so its historical data stays visible. An explicit ?currency=
+    pointing at an active currency always wins (chip navigation). When no
+    Period stamp matches but the period only carries data of one removed
+    currency, resolve to it too: chip-added secondary currencies are never
+    stamped into Period rows, so the data-presence check is the only signal
+    that keeps their past periods reachable after removal. View-only
+    resolution: the session is never written. Otherwise falls back to
+    get_active_currency.
+    """
+    from ..models import FlowGroup
+    from ..models import Period
+    from .period_utils import get_current_period_dates
+    active_codes = get_family_currencies(family)
+    if query_period and request.GET.get('currency') not in active_codes:
+        start_date, _unused_end, _unused_label = get_current_period_dates(family, query_period)
+        period = Period.objects.filter(
+            family=family, start_date=start_date).first()
+        if period and period.currency and period.currency not in active_codes:
+            return period.currency
+        removed = set(
+            FlowGroup.objects.filter(
+                family=family, period_start_date=start_date
+            ).exclude(currency='').values_list('currency', flat=True)
+            .distinct()
+        ) - set(active_codes)
+        if len(removed) == 1:
+            return removed.pop()
+    return get_active_currency(request, family)
+
+
 def set_session_currency(request, code):
     """Persists the chosen currency in the session (currency chip switch)."""
     request.session['currency'] = code

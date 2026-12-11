@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from decimal import Decimal, ROUND_DOWN
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse
@@ -7,6 +8,7 @@ from django.db.models import Sum, Q
 from django.db import transaction as db_transaction
 from django.contrib.auth import get_user_model
 from django.contrib import messages
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
 from moneyed import Money
@@ -14,7 +16,7 @@ from django.core.exceptions import ObjectDoesNotExist
 
 # Relative imports from the app (.. moves up one level, from /views/ to /finances/)
 from ..models import (
-    FamilyMember, FlowGroup, Transaction, Investment, BankBalance,
+    CreditCardBillPayment, FamilyMember, FlowGroup, Transaction, Investment, BankBalance,
     ShopList, ShopListItem,
     FLOW_TYPE_INCOME, FLOW_TYPE_EXPENSE, EXPENSE_MAIN, EXPENSE_SECONDARY
 )
@@ -57,8 +59,17 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
     """Builds the Credit Cards box data for the dashboard (cards + bill totals)."""
     from ..models import FlowGroup
     from ..utils.credit_card_utils import (
-        get_card_bill_total, get_card_next_bill_total, is_card_bill_overdue
+        build_card_cycle_context, get_card_bill_total, get_card_mode,
+        get_card_next_bill_total, is_card_bill_overdue,
     )
+
+    card_mode = get_card_mode(family, start_date)
+    if card_mode != 'cycle':
+        return {
+            'cards': [],
+            'can_manage': False,
+            'card_mode': 'legacy',
+        }
 
     cards_qs = FlowGroup.objects.filter(
         family=family,
@@ -76,8 +87,7 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
     for card in cards_qs:
         bill_total = get_card_bill_total(card, start_date)
         linked_count = card.linked_groups.count()
-        budgeted = money_to_decimal(card.budgeted_amount)
-        cards_data.append({
+        card_entry = {
             'id': card.id,
             'name': card.name,
             'due_day': card.due_day,
@@ -87,15 +97,18 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
             'bill_total': bill_total,
             'next_bill_total': get_card_next_bill_total(card, start_date),
             'bill_overdue': is_card_bill_overdue(card, start_date),
-            'over_budget': bool(budgeted) and bill_total > budgeted,
-            'budgeted_amount': budgeted,
+            'over_budget': False,
+            'budgeted_amount': Decimal('0.00'),
             'linked_count': linked_count,
             'can_access': can_manage or card.is_shared,
-        })
+        }
+        card_entry.update(build_card_cycle_context(card, family, start_date))
+        cards_data.append(card_entry)
 
     return {
         'cards': [c for c in cards_data if c['can_access']] if not can_manage else cards_data,
         'can_manage': can_manage,
+        'card_mode': card_mode,
     }
 
 
@@ -111,7 +124,9 @@ def dashboard_view(request):
 
     query_period = request.GET.get('period')
     start_date, end_date, current_period_label = get_current_period_dates(family, query_period)
-    
+
+    from ..utils.currency_utils import resolve_view_currency
+    active_currency = resolve_view_currency(request, family, query_period)
     config = getattr(family, 'configuration', None)
     if config:
         ensure_period_exists(family, start_date, end_date, config.period_type)
@@ -121,17 +136,15 @@ def dashboard_view(request):
     ensure_recurring_data_for_period(family, start_date)
 
     member_role_for_period = get_member_role_for_period(current_member, start_date)
-
-    # Multi-currency silo for this request (?currency= wins over session)
-    from ..utils.currency_utils import get_active_currency
-    active_currency = get_active_currency(request, family)
+    from ..utils.credit_card_utils import get_card_mode
+    card_mode = get_card_mode(family, start_date)
 
     accessible_expense_groups, display_only_expense_groups = get_visible_flow_groups_for_dashboard(
         family,
         current_member,
         start_date,
         group_type_filter=FLOW_TYPE_EXPENSE,
-        exclude_cards=True,
+        exclude_cards=(card_mode == 'cycle'),
         currency=active_currency
     )
     
@@ -197,8 +210,8 @@ def dashboard_view(request):
         group.credit_card_pending = group.credit_card_pending.quantize(Decimal('0.01'), rounding=ROUND_DOWN)
         group.is_accessible = True
 
-        # Issue #44 (comment 322): next-bill split for open credit-card groups
-        group.credit_card_next = get_group_next_bill_total(group, start_date)
+        # Cycle isolation: no cross-cycle next-bill projection
+        group.credit_card_next = None
 
         # Card link indicator for groups attached to a credit card
         group.linked_card_name = group.linked_card.name if group.linked_card_id else None
@@ -233,8 +246,8 @@ def dashboard_view(request):
         group.credit_card_pending = group.credit_card_pending.quantize(Decimal('0.01'), rounding=ROUND_DOWN)
         group.is_accessible = False
 
-        # Issue #44 (comment 322): next-bill split for open credit-card groups
-        group.credit_card_next = get_group_next_bill_total(group, start_date)
+        # Cycle isolation: no cross-cycle next-bill projection
+        group.credit_card_next = None
 
         # Card link indicator for groups attached to a credit card
         group.linked_card_name = group.linked_card.name if group.linked_card_id else None
@@ -299,9 +312,11 @@ def dashboard_view(request):
         'ytd_metrics': ytd_metrics,
         'credit_cards': credit_cards_data['cards'],
         'can_manage_credit_cards': credit_cards_data['can_manage'],
+        'card_mode': card_mode,
     }
         
     context['currency_symbol'] = get_currency_symbol(active_currency)
+    context['active_currency'] = active_currency
     context.update(get_base_template_context(family, query_period, start_date))
     
     return render(request, 'finances/dashboard.html', context)
@@ -654,9 +669,11 @@ def bank_reconciliation_view(request):
     query_period = request.GET.get('period')
     start_date, end_date, _unused = get_current_period_dates(family, query_period)
 
-    # Restrict everything to the requester's active currency silo (v1.8.0)
-    from ..utils.currency_utils import get_active_currency, flowgroup_currency_q
-    active_currency = get_active_currency(request, family)
+    # Restrict everything to the viewed period's currency silo (v1.8.1:
+    # past periods of a removed currency stay reachable)
+    from ..utils.currency_utils import resolve_view_currency, flowgroup_currency_q
+    from ..utils.reconciliation_utils import compute_discrepancy_percentage
+    active_currency = resolve_view_currency(request, family, query_period)
     fcq_trans = flowgroup_currency_q(family, active_currency, prefix='flow_group__')
 
     member_role_for_period = get_member_role_for_period(current_member, start_date)
@@ -715,10 +732,8 @@ def bank_reconciliation_view(request):
             total_bank_balance = Decimal(str(tot_bank))
 
         discrepancy = total_bank_balance - calculated_balance
-        #discrepancy_percentage = abs(discrepancy / calculated_balance * 100) if calculated_balance != 0 else 0
-        #Discrepancy percentage for Bank Statment should be agains the total income.
-        discrepancy_percentage = (discrepancy / total_income_calculated)*100
-        has_warning = discrepancy_percentage > tolerance
+        discrepancy_percentage, has_warning = compute_discrepancy_percentage(
+            discrepancy, calculated_balance, tolerance)
         
         reconciliation_data = {
             'mode': 'general',
@@ -727,7 +742,7 @@ def bank_reconciliation_view(request):
             'calculated_balance': calculated_balance.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
             'total_bank_balance': total_bank_balance.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
             'discrepancy': discrepancy.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
-            'discrepancy_percentage': discrepancy_percentage.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
+            'discrepancy_percentage': discrepancy_percentage,
             'has_warning': has_warning,
         }
     else:
@@ -769,8 +784,8 @@ def bank_reconciliation_view(request):
                 member_bank_balance = Decimal(str(mem_bank))
             
             member_discrepancy = member_bank_balance - member_calculated_balance
-            member_discrepancy_percentage = ((member_discrepancy/member_income)*100) if member_calculated_balance != 0 else Decimal('0.00')
-            member_has_warning = member_discrepancy_percentage > tolerance
+            member_discrepancy_percentage, member_has_warning = compute_discrepancy_percentage(
+                member_discrepancy, member_calculated_balance, tolerance)
             
             members_data.append({
                 'member': member,
@@ -779,7 +794,7 @@ def bank_reconciliation_view(request):
                 'calculated_balance': member_calculated_balance.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
                 'bank_balance': member_bank_balance.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
                 'discrepancy': member_discrepancy.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
-                'discrepancy_percentage': member_discrepancy_percentage.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
+                'discrepancy_percentage': member_discrepancy_percentage,
                 'has_warning': member_has_warning,
             })
         
@@ -848,9 +863,11 @@ def create_flow_group_view(request):
             ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
             child_max_budget = money_to_decimal(child_sum)
 
+        from ..utils.credit_card_utils import get_card_mode
         context = {
             'form': form,
             'is_new': True,
+            'card_mode': get_card_mode(family, start_date),
             'family_members': family_members,
             'current_member': current_member,
             'current_user_id': request.user.id,
@@ -858,6 +875,7 @@ def create_flow_group_view(request):
             'start_date': start_date,
             'end_date': end_date,
             'child_max_budget': child_max_budget,
+            'active_currency': active_currency,
         }
         context.update(get_base_template_context(family, query_period, start_date))
         return context
@@ -980,11 +998,30 @@ def edit_flow_group_view(request, group_id):
         messages.error(request, _("You don't have permission to access this group."))
         return redirect('dashboard')
 
-    # Card containers get the simplified credit-card view (no group-type
-    # checkboxes; bill closing date shown instead)
-    is_card_view = group.is_credit_card and group.linked_card_id is None
+    from ..utils.credit_card_utils import (
+        _bill_label, get_bill_closing_date, get_card_bill_total,
+        get_card_bill_transactions, get_card_legacy_migration_sections,
+        get_card_mode, get_card_next_bill_total,
+        get_card_next_bill_transactions, has_next_period_card_copy,
+        is_card_bill_locked,
+    )
+    card_mode = get_card_mode(family, group.period_start_date)
 
-    query_period = request.GET.get('period') or group.period_start_date.strftime('%Y-%m-%d')
+    # Card containers get the simplified credit-card view only in cycle mode
+    # (legacy periods keep the v1.7.X CLOSED view).
+    is_card_view = (
+        card_mode == 'cycle'
+        and group.is_credit_card
+        and group.linked_card_id is None
+    )
+
+    # Opening a card bill directly always synchronizes the selected period to
+    # the bill's own period.
+    group_period_str = group.period_start_date.strftime('%Y-%m-%d')
+    if group.is_credit_card and group.linked_card_id is None:
+        query_period = group_period_str
+    else:
+        query_period = request.GET.get('period') or group_period_str
     start_date, end_date, _unused = get_current_period_dates(family, query_period)
 
     # Ensure recurring FlowGroups and fixed transactions are created for this period
@@ -1005,10 +1042,16 @@ def edit_flow_group_view(request, group_id):
         current_period = group.period_start_date
 
         # Bug 3.1 (v1.8.0): due_day of a closed card bill is locked on the
-        # detail page; clamp any submitted value back to the stored one.
-        if is_card_view and group.closed:
+        # detail page unless explicitly unlocked via the Edit Bill button.
+        allow_closed_edit = (
+            request.POST.get('allow_closed_edit') == '1'
+            and current_member.role in ['ADMIN', 'PARENT']
+        )
+        if is_card_view:
             post_data = request.POST.copy()
-            post_data['due_day'] = '' if group.due_day is None else str(group.due_day)
+            post_data['budgeted_amount'] = '0.00'
+            if is_card_bill_locked(group, family, start_date) and not allow_closed_edit:
+                post_data['due_day'] = '' if group.due_day is None else str(group.due_day)
             form = FlowGroupForm(post_data, instance=group, family=family, period=start_date)
         else:
             form = FlowGroupForm(request.POST, instance=group, family=family, period=start_date)
@@ -1065,8 +1108,11 @@ def edit_flow_group_view(request, group_id):
             group_currency = flow_group.currency or get_period_currency(family, start_date)
             if not flow_group.currency:
                 flow_group.currency = group_currency
-            budget_decimal = form.cleaned_data.get('budgeted_amount')
-            flow_group.budgeted_amount = Money(budget_decimal, group_currency)
+            if is_card_view:
+                flow_group.budgeted_amount = Money(Decimal('0.00'), group_currency)
+            else:
+                budget_decimal = form.cleaned_data.get('budgeted_amount')
+                flow_group.budgeted_amount = Money(budget_decimal, group_currency)
 
             if flow_group.is_kids_group:
                 flow_group.is_shared = True
@@ -1078,6 +1124,14 @@ def edit_flow_group_view(request, group_id):
 
             flow_group.save()
             form.save_m2m()
+
+            if is_card_view and name_changed:
+                CreditCardBillPayment.objects.filter(
+                    family=family,
+                    card_name=old_name,
+                    currency=group_currency,
+                    bill_month=current_period,
+                ).update(card_name=new_name)
 
             # RESTORE: If current user was in assigned_members but was removed, add them back
             # This can happen when the current user (non-owner) edits the group and their
@@ -1113,60 +1167,125 @@ def edit_flow_group_view(request, group_id):
         budget_initial = group.budgeted_amount.amount if hasattr(group.budgeted_amount, 'amount') else group.budgeted_amount
         form = FlowGroupForm(instance=group, family=family, period=start_date, initial={'budgeted_amount': budget_initial})
 
-    transactions = Transaction.objects.filter(flow_group=group).select_related('member__user').order_by('order', '-date')
-
-    # Sum ALL transactions for this FlowGroup, regardless of transaction date
-    # The FlowGroup's period determines which period the transaction belongs to
-    total_est = transactions.aggregate(
-        total=Sum('amount')
-    )['total'] or Decimal('0.00')
-
-    # Calculate total realized (only realized transactions)
-    total_real = transactions.filter(realized=True).aggregate(
-        total=Sum('amount')
-    )['total'] or Decimal('0.00')
-
-    total_estimated = money_to_decimal(total_est)
-    total_realized = money_to_decimal(total_real)
+    transactions_qs = Transaction.objects.filter(flow_group=group).select_related('member__user').order_by('order', '-date')
 
     linked_transactions = []
+    legacy_migration_sections = []
+    card_bill_label = _bill_label(family, start_date) if is_card_view else ''
     card_bill_current = None
     card_bill_next = None
     card_has_next_bill = False
-    if is_card_view:
-        from ..utils.credit_card_utils import (
-            get_card_bill_transactions, get_card_bill_total, get_card_next_bill_total
+    next_bill_tx_ids = set()
+    closing_date = None
+    can_add_next_bill = False
+
+    if is_card_view and group.due_day is not None:
+        closing_date = get_bill_closing_date(group.due_day, start_date)
+        next_copy_exists = has_next_period_card_copy(group, start_date)
+        can_add_next_bill = bool(not next_copy_exists)
+
+        bill_all = get_card_bill_transactions(group, start_date)
+        next_all = get_card_next_bill_transactions(group, start_date)
+        current_direct_txs = sorted(
+            [t for t in bill_all if t.flow_group.linked_card_id is None],
+            key=lambda t: (t.order, -t.date.toordinal(), t.id),
         )
-        # Issue #44 (comment 230): explicit current/next bill split for the
-        # card detail screen (comment 230, S4 — cards interface).
+        next_direct_txs = sorted(
+            [t for t in next_all if t.flow_group.linked_card_id is None],
+            key=lambda t: (t.order, -t.date.toordinal(), t.id),
+        )
+        transactions = current_direct_txs + next_direct_txs
+        next_bill_tx_ids = {t.id for t in next_direct_txs}
+
+        total_estimated = sum(
+            (money_to_decimal(t.amount) for t in current_direct_txs),
+            Decimal('0.00'),
+        )
+        total_realized = sum(
+            (money_to_decimal(t.amount) for t in current_direct_txs if t.realized),
+            Decimal('0.00'),
+        )
+    else:
+        transactions = transactions_qs
+        total_est = transactions.aggregate(
+            total=Sum('amount')
+        )['total'] or Decimal('0.00')
+        total_real = transactions.filter(realized=True).aggregate(
+            total=Sum('amount')
+        )['total'] or Decimal('0.00')
+        total_estimated = money_to_decimal(total_est)
+        total_realized = money_to_decimal(total_real)
+
+    if is_card_view:
         card_bill_current = get_card_bill_total(group, start_date)
         card_bill_next = get_card_next_bill_total(group, start_date)
         card_has_next_bill = card_bill_next is not None
         direct_ids = {t.id for t in transactions}
-        bill_transactions = [
-            t for t in get_card_bill_transactions(group, start_date)
-            if t.flow_group_id != group.id and t.id not in direct_ids
-        ]
-        bill_transactions.sort(key=lambda t: (t.date, t.id))
-        for t in bill_transactions:
+        seen_linked_ids = set()
+
+        def _to_linked_entry(t, bucket):
             origin = t.flow_group if t.flow_group.linked_card_id is not None else None
             origin_url = ''
             if origin is not None:
                 origin_url = f"/flow-group/{origin.id}/edit/"
-                if request.GET.get('period'):
-                    origin_url += f"?period={request.GET.get('period')}"
-            linked_transactions.append({
+                if origin.period_start_date:
+                    origin_url += f"?period={origin.period_start_date.isoformat()}"
+            return {
                 'transaction': t,
                 'origin_group': origin,
                 'origin_url': origin_url,
+                'bill_bucket': bucket,
+            }
+
+        def _append_linked(tx_list, bucket):
+            nonlocal total_estimated, total_realized
+            for t in tx_list:
+                if t.flow_group.linked_card_id is None:
+                    continue
+                if t.id in direct_ids or t.id in seen_linked_ids:
+                    continue
+                seen_linked_ids.add(t.id)
+                linked_transactions.append(_to_linked_entry(t, bucket))
+                if bucket == 'current':
+                    total_estimated += money_to_decimal(t.amount)
+                    if t.realized:
+                        total_realized += money_to_decimal(t.amount)
+
+        bill_transactions = sorted(
+            get_card_bill_transactions(group, start_date),
+            key=lambda t: (t.date, t.id),
+        )
+        _append_linked(bill_transactions, 'current')
+
+        if card_has_next_bill:
+            next_transactions = sorted(
+                get_card_next_bill_transactions(group, start_date),
+                key=lambda t: (t.date, t.id),
+            )
+            _append_linked(next_transactions, 'next')
+
+        for sec in get_card_legacy_migration_sections(group, start_date):
+            legacy_migration_sections.append({
+                'bill_month': sec['bill_month'],
+                'bill_label': sec['bill_label'],
+                'transactions': sec['transactions'],
+                'linked_transactions': [
+                    _to_linked_entry(t, 'legacy_migration')
+                    for t in sec['linked_transactions']
+                ],
+                'total': sec['total'],
             })
-            total_estimated += money_to_decimal(t.amount)
-            if t.realized:
-                total_realized += money_to_decimal(t.amount)
 
     budg_amt_val = money_to_decimal(group.budgeted_amount)
 
-    budget_warning = total_estimated > budg_amt_val if budg_amt_val else False
+    budget_warning = False if is_card_view else (total_estimated > budg_amt_val if budg_amt_val else False)
+
+    card_cycle = None
+    if is_card_view:
+        from ..utils.credit_card_utils import build_card_cycle_context
+        card_cycle = build_card_cycle_context(group, family, start_date)
+
+    is_bill_locked = is_card_bill_locked(group, family, start_date, card_cycle=card_cycle)
 
     default_date = get_default_date_for_period(start_date, end_date)
     group_currency = group.currency or get_period_currency(family, start_date)
@@ -1176,10 +1295,14 @@ def edit_flow_group_view(request, group_id):
         'form': form,
         'is_new': False,
         'is_card_view': is_card_view,
+        'is_bill_locked': is_bill_locked,
+        'card_mode': card_mode,
         'flow_group': group,
         'flow_group_owner': group.owner,  # Owner of the FlowGroup
         'transactions': transactions,
         'linked_transactions': linked_transactions,
+        'legacy_migration_sections': legacy_migration_sections,
+        'card_bill_label': card_bill_label,
         'family_members': family_members,
         'current_member': current_member,
         'current_user_id': request.user.id,  # Current user ID for comparison
@@ -1189,6 +1312,11 @@ def edit_flow_group_view(request, group_id):
         'card_bill_current': money_to_decimal(card_bill_current) if card_bill_current is not None else None,
         'card_bill_next': money_to_decimal(card_bill_next) if card_bill_next is not None else None,
         'card_has_next_bill': card_has_next_bill,
+        'next_bill_tx_ids': next_bill_tx_ids,
+        'card_closing_date': closing_date.isoformat() if closing_date else '',
+        'card_next_bill_default_date': max(timezone.localdate(), closing_date + timedelta(days=1)).isoformat() if closing_date else '',
+        'can_add_next_bill': can_add_next_bill,
+        'card_cycle': card_cycle,
         'budget_warning': budget_warning,
         'start_date': start_date,
         'end_date': end_date,
@@ -1196,6 +1324,7 @@ def edit_flow_group_view(request, group_id):
         'can_edit_budget': can_edit_budget,
         'member_role_for_period' : member_role_for_period,
         'currency_symbol': currency_symbol,
+        'active_currency': group_currency,
     }
     context.update(get_base_template_context(family, query_period, start_date))
     return render(request, 'finances/FlowGroup.html', context)
@@ -1454,11 +1583,8 @@ def remove_member_view(request, member_id):
 
 @login_required
 def investments_view(request):
-    """Investments screen: global grid (all currencies), silo-scoped summaries.
-
-    v1.8.0: the list shows every family investment with its currency badge
-    (Manager decision #218); the Available Balance and Total Invested cards
-    are scoped to the active currency silo.
+    """Investments screen: global grid (all currencies) plus one summary-card
+    pair per currency that has investments (active silo first, v1.8.1).
     """
     family, current_member, _unused2 = get_family_context(request.user)
     if not family:
@@ -1471,20 +1597,33 @@ def investments_view(request):
 
     from ..utils.currency_utils import get_active_currency, get_family_currencies
     from ..investments.registry import PLUGINS
+    from ..views.views_utils import get_total_invested
 
     query_period = request.GET.get('period')
     start_date, end_date, _unused = get_current_period_dates(family, query_period)
     active_currency = get_active_currency(request, family)
 
     investments = Investment.objects.filter(family=family).order_by('name')
-    total_invested = Decimal('0.00')
     for investment in investments:
         investment.plugin_label = str(investment.plugin.name) if investment.plugin else investment.plugin_code
         investment.currency_symbol = get_currency_symbol(investment.currency)
-        if investment.currency == active_currency:
-            total_invested += money_to_decimal(investment.balance)
 
-    available_balance = get_available_investment_balance(family, active_currency, end_date)
+    # Summary cards: one pair per currency with investments, active silo
+    # first (v1.8.1). Available = stored editable balance; Total = sum of
+    # the silo's investment records.
+    silo_currencies = sorted(set(
+        investments.values_list('currency', flat=True).exclude(currency='')))
+    ordered_silos = [active_currency] + [
+        code for code in silo_currencies if code != active_currency]
+    silo_summaries = [
+        {
+            'currency': code,
+            'symbol': get_currency_symbol(code),
+            'available_balance': get_available_investment_balance(family, code),
+            'total_invested': get_total_invested(family, code),
+        }
+        for code in ordered_silos
+    ]
 
     currency_symbols = {
         code: get_currency_symbol(code) for code in get_family_currencies(family)
@@ -1512,8 +1651,9 @@ def investments_view(request):
         'start_date': start_date,
         'end_date': end_date,
         'currency_symbol': get_currency_symbol(active_currency),
-        'available_balance': available_balance,
-        'total_invested': total_invested.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
+        'silo_summaries': silo_summaries,
+        'available_balance': silo_summaries[0]['available_balance'],
+        'total_invested': silo_summaries[0]['total_invested'],
         'currency_symbols_json': json.dumps(currency_symbols),
         'plugins_json': plugins_json,
     }
@@ -1667,6 +1807,17 @@ def create_shop_list_view(request):
             shop_list.owner = request.user
             shop_list.save()
             form.save_m2m()
+
+            # v1.8.1 (T23): broadcast the new list so other clients see it
+            # on the lists dashboard without a reload (the save above has
+            # already committed).
+            try:
+                from ..websocket_utils import WebSocketBroadcaster
+                WebSocketBroadcaster.broadcast_shoplist_created(
+                    shop_list, actor_user=request.user)
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on shoplist create: {e}")
+
             return redirect('edit_shop_list', list_id=shop_list.id)
         elif request.headers.get('x-requested-with') == 'XMLHttpRequest':
             return JsonResponse({'error': form.errors.as_json()}, status=400)
@@ -1712,6 +1863,16 @@ def edit_shop_list_view(request, list_id):
         form = ShopListForm(request.POST, instance=shop_list, family=family, current_member=current_member)
         if form.is_valid():
             form.save()
+
+            # v1.8.1 (T23): broadcast list metadata changes (name/sharing)
+            # so other clients update their cards/rows without a reload.
+            try:
+                from ..websocket_utils import WebSocketBroadcaster
+                WebSocketBroadcaster.broadcast_shoplist_updated(
+                    shop_list, actor_user=request.user)
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on shoplist update: {e}")
+
             request.session.pop('pending_clone_id', None)
             return redirect('edit_shop_list', list_id=shop_list.id)
         elif request.headers.get('x-requested-with') == 'XMLHttpRequest':

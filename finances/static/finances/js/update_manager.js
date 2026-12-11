@@ -1,5 +1,6 @@
 // finances/static/finances/js/update_manager.js
-// Version: 20261014-001 - Local updates handled by post-update screen; admin password for OTA
+// Version: 20261205-001 - OTA hardening: GenericModal CSP compliance (no native
+// alert/confirm/prompt); release content is verified server-side pre-copy.
 
 class UpdateManager {
     constructor() {
@@ -176,7 +177,7 @@ class UpdateManager {
             }
         } catch (error) {
             console.error('[UpdateManager] Error checking updates:', error);
-            alert(this.t('failedToCheckUpdates') || 'Failed to check for updates. Please try again.');
+            window.GenericModal.alert(this.t('failedToCheckUpdates') || 'Failed to check for updates. Please try again.');
         } finally {
             btn.disabled = false;
             btn.innerHTML = originalText;
@@ -375,11 +376,11 @@ class UpdateManager {
             });
             const data = await response.json();
             if (data.success) return true;
-            alert(data.error || (this.t('incorrectAdminPassword') || 'Incorrect admin password.'));
+            window.GenericModal.alert(data.error || (this.t('incorrectAdminPassword') || 'Incorrect admin password.'));
             return false;
         } catch (error) {
             console.error('[UpdateManager] Admin password verification failed:', error);
-            alert(this.t('networkError') || 'Network error. Please try again.');
+            window.GenericModal.alert(this.t('networkError') || 'Network error. Please try again.');
             return false;
         }
     }
@@ -398,9 +399,11 @@ class UpdateManager {
             const icon = document.getElementById('modal-icon');
 
             if (!modal) {
-                // Fallback to native prompt if generic modal not available
-                const pw = prompt(this.t('enterAdminPassword') || 'Enter admin password to proceed with the update:');
-                resolve(pw);
+                // The generic modal element is part of every page that loads
+                // this script (base.html include); without it there is no
+                // CSP-compliant way to collect the password.
+                console.error('[UpdateManager] Generic modal element not found');
+                resolve(null);
                 return;
             }
 
@@ -495,7 +498,7 @@ class UpdateManager {
 
         const backupConfirmed = document.getElementById('backup-confirmed');
         if (!backupConfirmed || !backupConfirmed.checked) {
-            alert(this.t('pleaseConfirmBackup') || 'Please confirm that you have created a backup before proceeding.');
+            window.GenericModal.alert(this.t('pleaseConfirmBackup') || 'Please confirm that you have created a backup before proceeding.');
             return;
         }
 
@@ -569,7 +572,7 @@ class UpdateManager {
         const btn = document.getElementById('btn-create-backup');
         if (!btn) {
             console.error('[UpdateManager] Backup button not found!');
-            alert('Error: Backup button not found');
+            window.GenericModal.alert('Error: Backup button not found');
             return;
         }
 
@@ -597,14 +600,14 @@ class UpdateManager {
             if (data.success) {
                 console.log('[UpdateManager] Backup successful, filename:', data.filename);
                 window.location.href = `/download-backup/${data.filename}/`;
-                alert(this.t('backupCreatedSuccessfully') || 'Backup created successfully! File will be downloaded.');
+                window.GenericModal.alert(this.t('backupCreatedSuccessfully') || 'Backup created successfully! File will be downloaded.');
             } else {
                 console.error('[UpdateManager] Backup failed:', data.error);
-                alert((this.t('failedToCreateBackup') || 'Failed to create backup: ') + data.error);
+                window.GenericModal.alert((this.t('failedToCreateBackup') || 'Failed to create backup: ') + data.error);
             }
         } catch (error) {
             console.error('[UpdateManager] Error creating backup:', error);
-            alert((this.t('failedToCreateBackup') || 'Failed to create backup: ') + error.message);
+            window.GenericModal.alert((this.t('failedToCreateBackup') || 'Failed to create backup: ') + error.message);
         } finally {
             btn.disabled = false;
             btn.innerHTML = originalText;
@@ -613,7 +616,10 @@ class UpdateManager {
 
 
     async skipUpdate() {
-        if (!confirm(this.t('confirmSkipUpdate') || 'Are you sure you want to skip this update? You won\'t be notified about this version again until a newer version is released.')) {
+        const confirmed = await window.GenericModal.confirm(
+            this.t('confirmSkipUpdate') || 'Are you sure you want to skip this update? You won\'t be notified about this version again until a newer version is released.'
+        );
+        if (!confirmed) {
             return;
         }
 
@@ -635,11 +641,11 @@ class UpdateManager {
             if (data.success) {
                 document.getElementById('update-modal').classList.add('hidden');
             } else {
-                alert((this.t('failedToSkipUpdate2') || 'Failed to skip update: ') + (data.error || this.t('unknownError') || 'Unknown error'));
+                window.GenericModal.alert((this.t('failedToSkipUpdate2') || 'Failed to skip update: ') + (data.error || this.t('unknownError') || 'Unknown error'));
             }
         } catch (error) {
             console.error('[UpdateManager] Error skipping update:', error);
-            alert(this.t('failedToSkipUpdate') || 'Failed to skip update. Please try again.');
+            window.GenericModal.alert(this.t('failedToSkipUpdate') || 'Failed to skip update. Please try again.');
         }
     }
     
@@ -838,13 +844,13 @@ class UpdateManager {
 
         if (!logsModal) {
             console.error('[UpdateManager] logs-modal element not found!');
-            alert(this.t('logsModalNotFound') || 'Logs modal element not found in the page.');
+            window.GenericModal.alert(this.t('logsModalNotFound') || 'Logs modal element not found in the page.');
             return;
         }
 
         if (!logsContent) {
             console.error('[UpdateManager] logs-content element not found!');
-            alert(this.t('logsContentNotFound') || 'Logs content element not found in the page.');
+            window.GenericModal.alert(this.t('logsContentNotFound') || 'Logs content element not found in the page.');
             return;
         }
 

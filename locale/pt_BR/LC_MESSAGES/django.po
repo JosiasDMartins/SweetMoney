@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: SweetMoney 1.8.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-17 02:27+0000\n"
+"POT-Creation-Date: 2026-11-30 18:04+0000\n"
 "PO-Revision-Date: 2026-11-10 12:00-0500\n"
 "Last-Translator: OpenClaw <openclaw@noreply.localhost>\n"
 "Language-Team: pt_BR <LL@li.org>\n"
@@ -41,7 +41,7 @@ msgstr "Compartilhar com"
 
 #: finances/forms.py:461 finances/templates/finances/ShopLists.html:63
 #: finances/templates/finances/base.html:676
-#: finances/templates/finances/invest.html:91
+#: finances/templates/finances/invest.html:101
 msgid "Currency"
 msgstr "Atual"
 
@@ -308,7 +308,7 @@ msgstr "Moeda para este período"
 
 #: finances/models.py:317
 #: finances/templates/finances/bank_reconciliation.html:266
-#: finances/templates/finances/dashboard.html:556
+#: finances/templates/finances/dashboard.html:558
 msgid "Income"
 msgstr "Renda"
 
@@ -432,8 +432,8 @@ msgstr "Data de vencimento opcional (GIC)."
 msgid "Simplified income-tax rate in percent (RDB)."
 msgstr "Alíquota simplificada de imposto de renda, em percentual (RDB)."
 
-#: finances/models.py:583 finances/templates/finances/invest.html:48
-#: finances/templates/finances/invest.html:86
+#: finances/models.py:583 finances/templates/finances/invest.html:57
+#: finances/templates/finances/invest.html:96
 msgid "Deposit"
 msgstr "Aporte"
 
@@ -454,74 +454,74 @@ msgstr "Ajuste"
 msgid "Deducted from available balance"
 msgstr "Deduzido do saldo disponível"
 
-#: finances/models.py:619
+#: finances/models.py:660
 msgid ""
 "Currency of this list (per-record; blank means the family base currency)."
 msgstr "Moeda desta lista (por registro; vazia = moeda padrão da família)."
 
-#: finances/models.py:630 finances/templates/finances/ShopLists.html:8
+#: finances/models.py:671 finances/templates/finances/ShopLists.html:8
 msgid "Shopping List"
 msgstr "Lista de Compras"
 
 # --- Shopping Lists (v1.7.0) ---
-#: finances/models.py:631 finances/templates/finances/ShopListDashboard.html:8
+#: finances/models.py:672 finances/templates/finances/ShopListDashboard.html:8
 #: finances/templates/finances/ShopListDashboard.html:25
 msgid "Shopping Lists"
 msgstr "Listas de Compras"
 
-#: finances/models.py:654
+#: finances/models.py:695
 msgid "Shopping List Item"
 msgstr "Item da Lista"
 
-#: finances/models.py:655
+#: finances/models.py:696
 msgid "Shopping List Items"
 msgstr "Itens da Lista de Compras"
 
-#: finances/models.py:668
+#: finances/models.py:709
 msgid "Description of the bank account"
 msgstr "Descrição da conta bancária"
 
-#: finances/models.py:675
+#: finances/models.py:716
 msgid "Current bank balance"
 msgstr "Saldo bancário atual"
 
-#: finances/models.py:678
+#: finances/models.py:719
 msgid "Date of balance check"
 msgstr "Data da verificação do saldo"
 
-#: finances/models.py:679
+#: finances/models.py:720
 msgid "Period this balance belongs to"
 msgstr "Período ao qual este saldo pertence"
 
-#: finances/models.py:696 finances/templates/finances/profile.html:212
+#: finances/models.py:737 finances/templates/finances/profile.html:212
 msgid "Overdue Transaction"
 msgstr "Transação vencida"
 
-#: finances/models.py:697
+#: finances/models.py:738
 msgid "Upcoming Due Date"
 msgstr "Data de vencimento próxima"
 
-#: finances/models.py:698 finances/templates/finances/profile.html:242
+#: finances/models.py:739 finances/templates/finances/profile.html:242
 msgid "Over Budget"
 msgstr "Acima do orçamento"
 
-#: finances/models.py:699 finances/templates/finances/profile.html:252
+#: finances/models.py:740 finances/templates/finances/profile.html:252
 msgid "New Transaction"
 msgstr "Nova transação"
 
-#: finances/models.py:738
+#: finances/models.py:779
 msgid "User clicked 'stop receiving emails' for this notification"
 msgstr "O usuário clicou em 'parar de receber e-mails' para esta notificação"
 
-#: finances/models.py:743
+#: finances/models.py:784
 msgid "When user opted out of emails for this notification"
 msgstr "Quando o usuário optou por não receber e-mails desta notificação"
 
-#: finances/models.py:750
+#: finances/models.py:791
 msgid "Token for email unsubscribe link"
 msgstr "Token para o link de cancelamento de inscrição por e-mail"
 
-#: finances/models.py:809
+#: finances/models.py:850
 msgid "5-digit verification code sent to user's email"
 msgstr "Código de verificação de 5 dígitos enviado para o e-mail do usuário"
 
@@ -537,7 +537,7 @@ msgid "Back"
 msgstr "Voltar"
 
 #: finances/templates/finances/FlowGroup.html:23
-#: finances/templates/finances/dashboard.html:133
+#: finances/templates/finances/dashboard.html:135
 msgid "Group"
 msgstr "Grupo"
 
@@ -547,8 +547,8 @@ msgstr "Descartar"
 
 #: finances/templates/finances/FlowGroup.html:31
 #: finances/templates/finances/ShopLists.html:32
-#: finances/templates/finances/dashboard.html:594
-#: finances/templates/finances/invest.html:98
+#: finances/templates/finances/dashboard.html:596
+#: finances/templates/finances/invest.html:107
 msgid "Save"
 msgstr "Salvar"
 
@@ -627,7 +627,7 @@ msgid "Please correct the errors below:"
 msgstr "Corrija os erros abaixo:"
 
 #: finances/templates/finances/FlowGroup.html:335
-#: finances/templates/finances/FlowGroup.html:721
+#: finances/templates/finances/FlowGroup.html:722
 msgid "Budget Warning:"
 msgstr "Aviso de Orçamento:"
 
@@ -639,14 +639,14 @@ msgstr "Despesas estimadas ($ %(estimated)s) excedem o valor orçado"
 #: finances/templates/finances/FlowGroup.html:347
 #: finances/templates/finances/ShopLists.html:163
 #: finances/templates/finances/bank_reconciliation.html:63
-#: finances/templates/finances/dashboard.html:322
-#: finances/templates/finances/dashboard.html:492
+#: finances/templates/finances/dashboard.html:324
+#: finances/templates/finances/dashboard.html:494
 msgid "Description"
 msgstr "Descrição"
 
 #: finances/templates/finances/FlowGroup.html:348
 #: finances/templates/finances/bank_reconciliation.html:64
-#: finances/templates/finances/dashboard.html:323
+#: finances/templates/finances/dashboard.html:325
 #: finances/templates/finances/investment_detail.html:52
 msgid "Date"
 msgstr "Data"
@@ -657,10 +657,10 @@ msgid "Member"
 msgstr "Membro"
 
 #: finances/templates/finances/FlowGroup.html:350
-#: finances/templates/finances/FlowGroup.html:743
+#: finances/templates/finances/FlowGroup.html:744
 #: finances/templates/finances/ShopLists.html:165
-#: finances/templates/finances/dashboard.html:137
-#: finances/templates/finances/dashboard.html:553
+#: finances/templates/finances/dashboard.html:139
+#: finances/templates/finances/dashboard.html:555
 msgid "Realized"
 msgstr "Realizado"
 
@@ -671,8 +671,8 @@ msgstr "Fixo"
 #: finances/templates/finances/FlowGroup.html:352
 #: finances/templates/finances/ShopLists.html:166
 #: finances/templates/finances/bank_reconciliation.html:68
-#: finances/templates/finances/dashboard.html:324
-#: finances/templates/finances/invest.html:94
+#: finances/templates/finances/dashboard.html:326
+#: finances/templates/finances/invest.html:104
 #: finances/templates/finances/investment_detail.html:54
 msgid "Amount"
 msgstr "Quantia"
@@ -681,8 +681,8 @@ msgstr "Quantia"
 #: finances/templates/finances/ShopLists.html:167
 #: finances/templates/finances/bank_reconciliation.html:69
 #: finances/templates/finances/configurations.html:263
-#: finances/templates/finances/dashboard.html:226
-#: finances/templates/finances/dashboard.html:326
+#: finances/templates/finances/dashboard.html:228
+#: finances/templates/finances/dashboard.html:328
 msgid "Actions"
 msgstr "Ações"
 
@@ -726,7 +726,7 @@ msgstr "Fatura atual:"
 #: finances/templates/finances/FlowGroup.html:668
 #: finances/templates/finances/ShopLists.html:316
 #: finances/templates/finances/ShopLists.html:327
-#: finances/templates/finances/dashboard.html:470
+#: finances/templates/finances/dashboard.html:472
 msgid "Total:"
 msgstr "Total:"
 
@@ -735,130 +735,130 @@ msgstr "Total:"
 #: finances/templates/finances/FlowGroup.html:672
 #: finances/templates/finances/ShopLists.html:320
 #: finances/templates/finances/ShopLists.html:331
-#: finances/templates/finances/dashboard.html:474
+#: finances/templates/finances/dashboard.html:476
 msgid "Realized:"
 msgstr "Realizado:"
 
 #: finances/templates/finances/FlowGroup.html:625
 #: finances/templates/finances/FlowGroup.html:643
 #: finances/templates/finances/FlowGroup.html:677
-#: finances/templates/finances/FlowGroup.html:708
-#: finances/templates/finances/dashboard.html:144
+#: finances/templates/finances/FlowGroup.html:709
+#: finances/templates/finances/dashboard.html:146
 msgid "Next bill:"
 msgstr "Próxima fatura:"
 
-#: finances/templates/finances/FlowGroup.html:722
+#: finances/templates/finances/FlowGroup.html:723
 msgid "Estimated expenses"
 msgstr "Despesas estimadas"
 
-#: finances/templates/finances/FlowGroup.html:723
+#: finances/templates/finances/FlowGroup.html:724
 msgid "exceed the budgeted amount"
 msgstr "excedem o valor orçado"
 
-#: finances/templates/finances/FlowGroup.html:724
-#: finances/templates/finances/dashboard.html:45
-#: finances/templates/finances/dashboard.html:168
-#: finances/templates/finances/dashboard.html:270
-#: finances/templates/finances/dashboard.html:606
+#: finances/templates/finances/FlowGroup.html:725
+#: finances/templates/finances/dashboard.html:47
+#: finances/templates/finances/dashboard.html:170
+#: finances/templates/finances/dashboard.html:272
+#: finances/templates/finances/dashboard.html:608
 msgid "⚠ Over budget"
 msgstr "⚠ Acima do orçamento"
 
-#: finances/templates/finances/FlowGroup.html:725
+#: finances/templates/finances/FlowGroup.html:726
 msgid "✓ Marked as given"
 msgstr "✓ Marcado como dado"
 
-#: finances/templates/finances/FlowGroup.html:726
+#: finances/templates/finances/FlowGroup.html:727
 msgid "Not given yet"
 msgstr "Ainda não foi dado"
 
-#: finances/templates/finances/FlowGroup.html:727
+#: finances/templates/finances/FlowGroup.html:728
 msgid "Budget marked as given to child"
 msgstr "Orçamento marcado como dado à criança"
 
-#: finances/templates/finances/FlowGroup.html:728
+#: finances/templates/finances/FlowGroup.html:729
 msgid "Budget marked as not given"
 msgstr "Orçamento marcado como não fornecido"
 
-#: finances/templates/finances/FlowGroup.html:729
+#: finances/templates/finances/FlowGroup.html:730
 msgid "Error updating status:"
 msgstr "Erro ao atualizar o status:"
 
-#: finances/templates/finances/FlowGroup.html:730
+#: finances/templates/finances/FlowGroup.html:731
 #: finances/templates/finances/ShopListDashboard.html:108
 #: finances/templates/finances/ShopLists.html:366
-#: finances/templates/finances/dashboard.html:35
+#: finances/templates/finances/dashboard.html:37
 msgid "A network error occurred."
 msgstr "Ocorreu um erro de rede."
 
-#: finances/templates/finances/FlowGroup.html:731
+#: finances/templates/finances/FlowGroup.html:732
 msgid "Group marked as recurring - will be copied to new periods"
 msgstr "Grupo marcado como recorrente – será copiado para novos períodos"
 
-#: finances/templates/finances/FlowGroup.html:732
+#: finances/templates/finances/FlowGroup.html:733
 msgid "Group is no longer recurring"
 msgstr "O grupo não é mais recorrente"
 
-#: finances/templates/finances/FlowGroup.html:733
+#: finances/templates/finances/FlowGroup.html:734
 msgid "Error updating recurring status:"
 msgstr "Erro ao atualizar o status recorrente:"
 
-#: finances/templates/finances/FlowGroup.html:734
+#: finances/templates/finances/FlowGroup.html:735
 msgid "Bill Closed"
 msgstr "Fatura Fechada"
 
-#: finances/templates/finances/FlowGroup.html:735
+#: finances/templates/finances/FlowGroup.html:736
 msgid "Bill marked as closed and paid"
 msgstr "Fatura marcada como fechada e paga"
 
-#: finances/templates/finances/FlowGroup.html:736
+#: finances/templates/finances/FlowGroup.html:737
 msgid "Bill marked as not closed"
 msgstr "Projeto de lei marcado como não fechado"
 
-#: finances/templates/finances/FlowGroup.html:737
+#: finances/templates/finances/FlowGroup.html:738
 msgid "Bill Open"
 msgstr "Fatura Aberta"
 
-#: finances/templates/finances/FlowGroup.html:738
+#: finances/templates/finances/FlowGroup.html:739
 msgid "items marked as realized"
 msgstr "itens marcados como realizados"
 
-#: finances/templates/finances/FlowGroup.html:739
+#: finances/templates/finances/FlowGroup.html:740
 msgid "Please save the Flow Group first before marking it as closed."
 msgstr "Salve o grupo de fluxo antes de marcá-lo como fechado."
 
-#: finances/templates/finances/FlowGroup.html:740
+#: finances/templates/finances/FlowGroup.html:741
 msgid "Please save the Flow Group first before marking it as realized."
 msgstr "Salve o grupo de fluxo antes de marcá-lo como realizado."
 
-#: finances/templates/finances/FlowGroup.html:741
+#: finances/templates/finances/FlowGroup.html:742
 msgid "Please save the Flow Group first before marking it as recurring."
 msgstr "Salve o grupo de fluxo antes de marcá-lo como recorrente."
 
-#: finances/templates/finances/FlowGroup.html:742
+#: finances/templates/finances/FlowGroup.html:743
 msgid "Please save the transaction first before marking it as fixed."
 msgstr "Salve a transação antes de marcá-la como fixa."
 
-#: finances/templates/finances/FlowGroup.html:744
+#: finances/templates/finances/FlowGroup.html:745
 msgid "Not Realized"
 msgstr "Não Realizado"
 
-#: finances/templates/finances/FlowGroup.html:745
+#: finances/templates/finances/FlowGroup.html:746
 msgid "Recurring"
 msgstr "Recorrente"
 
-#: finances/templates/finances/FlowGroup.html:746
+#: finances/templates/finances/FlowGroup.html:747
 msgid "Not Recurring"
 msgstr "Não Recorrente"
 
-#: finances/templates/finances/FlowGroup.html:747
+#: finances/templates/finances/FlowGroup.html:748
 msgid "Transaction marked as fixed - will be copied to new periods"
 msgstr "Transação marcada como fixa – será copiada para novos períodos"
 
-#: finances/templates/finances/FlowGroup.html:748
+#: finances/templates/finances/FlowGroup.html:749
 msgid "Transaction is no longer fixed"
 msgstr "A transação não é mais fixa"
 
-#: finances/templates/finances/FlowGroup.html:749
+#: finances/templates/finances/FlowGroup.html:750
 msgid ""
 "WARNING: All transactions in this group for the current period will be "
 "permanently deleted. This action cannot be undone."
@@ -866,55 +866,55 @@ msgstr ""
 "AVISO: Todas as transações neste grupo para o período atual serão excluídas "
 "permanentemente. Esta ação não pode ser desfeita."
 
-#: finances/templates/finances/FlowGroup.html:750
+#: finances/templates/finances/FlowGroup.html:751
 msgid "Are you sure you want to delete this Flow Group?"
 msgstr "Tem certeza de que deseja excluir este Grupo de Fluxo?"
 
-#: finances/templates/finances/FlowGroup.html:751
+#: finances/templates/finances/FlowGroup.html:752
 msgid "Flow Group deleted successfully"
 msgstr "Grupo de fluxo excluído com sucesso"
 
-#: finances/templates/finances/FlowGroup.html:752
+#: finances/templates/finances/FlowGroup.html:753
 msgid "Error deleting Flow Group:"
 msgstr "Erro ao excluir o Grupo de Fluxo:"
 
-#: finances/templates/finances/FlowGroup.html:753
+#: finances/templates/finances/FlowGroup.html:754
 #: finances/templates/finances/ShopLists.html:363
-#: finances/templates/finances/dashboard.html:31
+#: finances/templates/finances/dashboard.html:33
 msgid "Are you sure you want to delete this item?"
 msgstr "Tem certeza de que deseja excluir este item?"
 
-#: finances/templates/finances/FlowGroup.html:754
-#: finances/templates/finances/dashboard.html:32
+#: finances/templates/finances/FlowGroup.html:755
+#: finances/templates/finances/dashboard.html:34
 msgid "Description, Amount, and Date are required."
 msgstr "Descrição, valor e data são obrigatórios."
 
-#: finances/templates/finances/FlowGroup.html:755
+#: finances/templates/finances/FlowGroup.html:756
 #: finances/templates/finances/ShopLists.html:365
 msgid "Description is required."
 msgstr "A descrição é obrigatória."
 
-#: finances/templates/finances/FlowGroup.html:756
+#: finances/templates/finances/FlowGroup.html:757
 msgid "Duplicate Name"
 msgstr "Nome Duplicado"
 
-#: finances/templates/finances/FlowGroup.html:757
+#: finances/templates/finances/FlowGroup.html:758
 msgid "another user"
 msgstr "outro usuário"
 
-#: finances/templates/finances/FlowGroup.html:758
+#: finances/templates/finances/FlowGroup.html:759
 msgid "This FlowGroup was deleted by"
 msgstr "Este FlowGroup foi excluído por"
 
-#: finances/templates/finances/FlowGroup.html:759
+#: finances/templates/finances/FlowGroup.html:760
 msgid "FlowGroup Deleted"
 msgstr "FlowGroup Excluído"
 
-#: finances/templates/finances/FlowGroup.html:760
+#: finances/templates/finances/FlowGroup.html:761
 msgid "FlowGroup Deleted Successfully"
 msgstr "FlowGroup Excluído"
 
-#: finances/templates/finances/FlowGroup.html:761
+#: finances/templates/finances/FlowGroup.html:762
 #: finances/templates/finances/ShopLists.html:371
 #: finances/templates/finances/base.html:103
 #: finances/templates/finances/base_simple.html:74
@@ -924,8 +924,8 @@ msgstr "FlowGroup Excluído"
 msgid "OK"
 msgstr "OK"
 
-#: finances/templates/finances/FlowGroup.html:762
-#: finances/templates/finances/dashboard.html:37
+#: finances/templates/finances/FlowGroup.html:763
+#: finances/templates/finances/dashboard.html:39
 msgid "A network error occurred while saving order."
 msgstr "Ocorreu um erro de rede ao salvar o pedido."
 
@@ -955,8 +955,8 @@ msgstr "Excluir"
 
 #: finances/templates/finances/ShopListDashboard.html:73
 #: finances/templates/finances/configurations.html:284
-#: finances/templates/finances/invest.html:52
-#: finances/templates/finances/invest.html:83
+#: finances/templates/finances/invest.html:61
+#: finances/templates/finances/invest.html:93
 msgid "Edit"
 msgstr "Editar"
 
@@ -1082,7 +1082,7 @@ msgid "Back to Dashboard"
 msgstr "Voltar ao painel"
 
 #: finances/templates/finances/bank_reconciliation.html:41
-#: finances/templates/finances/dashboard.html:544
+#: finances/templates/finances/dashboard.html:546
 msgid "Bank Reconciliation"
 msgstr "Reconciliação Bancária"
 
@@ -1129,7 +1129,7 @@ msgid "Total Income"
 msgstr "Renda total"
 
 #: finances/templates/finances/bank_reconciliation.html:189
-#: finances/templates/finances/dashboard.html:42
+#: finances/templates/finances/dashboard.html:44
 msgid "Total Expenses"
 msgstr "Despesas totais"
 
@@ -1153,7 +1153,7 @@ msgid "Detailed Reconciliation (by User)"
 msgstr "Reconciliação detalhada (por usuário)"
 
 #: finances/templates/finances/bank_reconciliation.html:270
-#: finances/templates/finances/dashboard.html:561
+#: finances/templates/finances/dashboard.html:563
 msgid "Expenses"
 msgstr "Despesas"
 
@@ -1228,8 +1228,8 @@ msgstr "Confirmar Ação"
 #: finances/templates/finances/configurations.html:365
 #: finances/templates/finances/configurations.html:403
 #: finances/templates/finances/configurations.html:438
-#: finances/templates/finances/dashboard.html:595
-#: finances/templates/finances/invest.html:99
+#: finances/templates/finances/dashboard.html:597
+#: finances/templates/finances/invest.html:108
 #: finances/templates/finances/period_change_confirmation_modal.html:155
 #: finances/templates/finances/profile.html:318
 #: finances/templates/finances/setup.html:208
@@ -1307,7 +1307,7 @@ msgid "Lists"
 msgstr "Listas"
 
 #: finances/templates/finances/base.html:189
-#: finances/templates/finances/dashboard.html:43
+#: finances/templates/finances/dashboard.html:45
 msgid "Investments"
 msgstr "Investimentos"
 
@@ -1464,24 +1464,33 @@ msgstr "Entendo as consequências e quero prosseguir."
 #: finances/templates/finances/base.html:677
 #: finances/templates/finances/configurations.html:40
 #: finances/templates/finances/configurations.html:248
-#: finances/templates/finances/invest.html:65
+#: finances/templates/finances/invest.html:74
 msgid "Add"
 msgstr "Adicionar"
 
 #: finances/templates/finances/base.html:680
-msgid "Remove this currency? Its chip will disappear; the data is kept."
-msgstr "Remover esta moeda? O atalho dela desaparece; os dados são mantidos."
+msgid ""
+"Remove this currency? Its current period data will be deleted; past periods "
+"stay available and it will not be recreated in future periods."
+msgstr ""
+"Remover esta moeda? Os dados do período atual serão excluídos; períodos "
+"anteriores permanecem disponíveis e ela não será recriada em períodos "
+"futuros."
 
 #: finances/templates/finances/base.html:681
-msgid "Removing a currency only hides its chip; its data is kept."
-msgstr "Remover uma moeda apenas esconde o atalho dela; os dados são mantidos."
+msgid ""
+"Removing a currency deletes its current period data; past periods stay "
+"available and it is not recreated in future periods."
+msgstr ""
+"Remover uma moeda exclui os dados do período atual; períodos anteriores "
+"permanecem disponíveis e ela não é recriada em períodos futuros."
 
 #: finances/templates/finances/base.html:682
 msgid "Currency limit reached: a family can have at most 3 currencies."
 msgstr "Limite de moedas atingido: uma família pode ter no máximo 3 moedas."
 
 #: finances/templates/finances/base.html:683
-#: finances/templates/finances/invest.html:103
+#: finances/templates/finances/invest.html:112
 msgid "A server error occurred."
 msgstr "Ocorreu um erro de rede."
 
@@ -1886,267 +1895,267 @@ msgstr "O sistema está atualizado!"
 msgid "Latest version:"
 msgstr "Versão mais recente:"
 
-#: finances/templates/finances/dashboard.html:33
+#: finances/templates/finances/dashboard.html:35
 msgid "Error saving item:"
 msgstr "Erro ao salvar o item:"
 
-#: finances/templates/finances/dashboard.html:34
+#: finances/templates/finances/dashboard.html:36
 msgid "Error deleting item:"
 msgstr "Erro ao excluir o item:"
 
-#: finances/templates/finances/dashboard.html:36
+#: finances/templates/finances/dashboard.html:38
 msgid "Error saving order:"
 msgstr "Erro ao salvar a ordem:"
 
-#: finances/templates/finances/dashboard.html:38
+#: finances/templates/finances/dashboard.html:40
 msgid "Error saving income:"
 msgstr "Erro ao salvar a renda:"
 
-#: finances/templates/finances/dashboard.html:39
+#: finances/templates/finances/dashboard.html:41
 msgid "Error updating income status:"
 msgstr "Erro ao atualizar o status da renda:"
 
-#: finances/templates/finances/dashboard.html:40
-#: finances/templates/finances/dashboard.html:345
+#: finances/templates/finances/dashboard.html:42
+#: finances/templates/finances/dashboard.html:347
 msgid "Only Parents/Admins can change this status"
 msgstr "Somente pais/administradores podem alterar esse status"
 
-#: finances/templates/finances/dashboard.html:41
+#: finances/templates/finances/dashboard.html:43
 msgid "Others"
 msgstr "Outros"
 
-#: finances/templates/finances/dashboard.html:44
+#: finances/templates/finances/dashboard.html:46
 msgid "Trend"
 msgstr "Tendência"
 
-#: finances/templates/finances/dashboard.html:46
+#: finances/templates/finances/dashboard.html:48
 msgid "No expense groups defined. Click \\\"Add Group\\\" to start."
 msgstr ""
 "Nenhum grupo de despesas definido. Clique em \"Adicionar Grupo\" para "
 "começar."
 
-#: finances/templates/finances/dashboard.html:55
+#: finances/templates/finances/dashboard.html:57
 msgid "Top Expenses"
 msgstr "Principais despesas"
 
-#: finances/templates/finances/dashboard.html:65
+#: finances/templates/finances/dashboard.html:67
 msgid "Expense History (Last 12 Periods)"
 msgstr "Histórico de despesas (últimos 12 períodos)"
 
-#: finances/templates/finances/dashboard.html:77
+#: finances/templates/finances/dashboard.html:79
 msgid "Key Metrics (YTD)"
 msgstr "Principais métricas (acumulado no ano)"
 
-#: finances/templates/finances/dashboard.html:80
+#: finances/templates/finances/dashboard.html:82
 msgid "YTD Income"
 msgstr "Renda acumulada no ano"
 
-#: finances/templates/finances/dashboard.html:85
+#: finances/templates/finances/dashboard.html:87
 msgid "YTD Savings"
 msgstr "Economia acumulada no ano"
 
-#: finances/templates/finances/dashboard.html:90
+#: finances/templates/finances/dashboard.html:92
 msgid "YTD Investments"
 msgstr "Investimentos acumulados no ano"
 
-#: finances/templates/finances/dashboard.html:95
+#: finances/templates/finances/dashboard.html:97
 msgid "Highest Expense"
 msgstr "Grupo de despesas mais alto"
 
-#: finances/templates/finances/dashboard.html:100
+#: finances/templates/finances/dashboard.html:102
 msgid "Income Commitment"
 msgstr "Compromisso de Renda"
 
-#: finances/templates/finances/dashboard.html:114
+#: finances/templates/finances/dashboard.html:116
 msgid "Expense Flow Groups"
 msgstr "Grupos de Despesas"
 
-#: finances/templates/finances/dashboard.html:119
-#: finances/templates/finances/dashboard.html:125
+#: finances/templates/finances/dashboard.html:121
+#: finances/templates/finances/dashboard.html:127
 msgid "Add Group"
 msgstr "Adicionar grupo"
 
-#: finances/templates/finances/dashboard.html:134
-#: finances/templates/finances/dashboard.html:552
+#: finances/templates/finances/dashboard.html:136
+#: finances/templates/finances/dashboard.html:554
 msgid "Estimated"
 msgstr "Estimado"
 
-#: finances/templates/finances/dashboard.html:139
+#: finances/templates/finances/dashboard.html:141
 msgid "Spent Total"
 msgstr "Total gasto"
 
-#: finances/templates/finances/dashboard.html:155
+#: finances/templates/finances/dashboard.html:157
 msgid "Child Group"
 msgstr "Grupo infantil"
 
-#: finances/templates/finances/dashboard.html:158
+#: finances/templates/finances/dashboard.html:160
 msgid "No Access"
 msgstr "Sem Acesso"
 
-#: finances/templates/finances/dashboard.html:187
-#: finances/templates/finances/dashboard.html:280
-#: finances/templates/finances/dashboard.html:607
+#: finances/templates/finances/dashboard.html:189
+#: finances/templates/finances/dashboard.html:282
+#: finances/templates/finances/dashboard.html:609
 msgid "Next bill"
 msgstr "Próxima fatura"
 
-#: finances/templates/finances/dashboard.html:197
+#: finances/templates/finances/dashboard.html:199
 msgid "No expense groups defined. Click \\"
 msgstr "Nenhum grupo de despesas definido. Clique em \\"
 
-#: finances/templates/finances/dashboard.html:212
+#: finances/templates/finances/dashboard.html:214
 msgid "Credit Cards"
 msgstr "Cartões de Crédito"
 
-#: finances/templates/finances/dashboard.html:216
-#: finances/templates/finances/dashboard.html:587
+#: finances/templates/finances/dashboard.html:218
+#: finances/templates/finances/dashboard.html:589
 msgid "Add Credit Card"
 msgstr "Adicionar Cartão de Crédito"
 
-#: finances/templates/finances/dashboard.html:224
+#: finances/templates/finances/dashboard.html:226
 msgid "Card"
 msgstr "Cartão"
 
-#: finances/templates/finances/dashboard.html:225
+#: finances/templates/finances/dashboard.html:227
 msgid "Current Bill"
 msgstr "Fatura Atual"
 
-#: finances/templates/finances/dashboard.html:251
-#: finances/templates/finances/dashboard.html:609
+#: finances/templates/finances/dashboard.html:253
+#: finances/templates/finances/dashboard.html:611
 #, python-format
 msgid "Closes on day %(day)s"
 msgstr "Fecha dia %(day)s"
 
-#: finances/templates/finances/dashboard.html:253
-#: finances/templates/finances/dashboard.html:605
+#: finances/templates/finances/dashboard.html:255
+#: finances/templates/finances/dashboard.html:607
 msgid "The bill closing date has passed. Review the bill and close it."
 msgstr "A data de fechamento da fatura passou. Revise a fatura e feche-a."
 
-#: finances/templates/finances/dashboard.html:254
-#: finances/templates/finances/dashboard.html:604
+#: finances/templates/finances/dashboard.html:256
+#: finances/templates/finances/dashboard.html:606
 msgid "Bill past due"
 msgstr "Fatura vencida"
 
-#: finances/templates/finances/dashboard.html:260
-#: finances/templates/finances/dashboard.html:602
+#: finances/templates/finances/dashboard.html:262
+#: finances/templates/finances/dashboard.html:604
 msgid "Set closing date"
 msgstr "Definir data de fechamento"
 
-#: finances/templates/finances/dashboard.html:265
-#: finances/templates/finances/dashboard.html:603
+#: finances/templates/finances/dashboard.html:267
+#: finances/templates/finances/dashboard.html:605
 msgid "Bill closed"
 msgstr "Fatura fechada"
 
-#: finances/templates/finances/dashboard.html:288
+#: finances/templates/finances/dashboard.html:290
 msgid "Edit card"
 msgstr "Editar cartão"
 
-#: finances/templates/finances/dashboard.html:291
+#: finances/templates/finances/dashboard.html:293
 msgid "Reopen bill"
 msgstr "Reabrir fatura"
 
-#: finances/templates/finances/dashboard.html:291
+#: finances/templates/finances/dashboard.html:293
 msgid "Close bill"
 msgstr "Fechar fatura"
 
-#: finances/templates/finances/dashboard.html:294
+#: finances/templates/finances/dashboard.html:296
 msgid "Delete card"
 msgstr "Excluir cartão"
 
-#: finances/templates/finances/dashboard.html:303
-#: finances/templates/finances/dashboard.html:608
+#: finances/templates/finances/dashboard.html:305
+#: finances/templates/finances/dashboard.html:610
 msgid "No credit cards yet."
 msgstr "Nenhum cartão de crédito ainda."
 
-#: finances/templates/finances/dashboard.html:312
+#: finances/templates/finances/dashboard.html:314
 msgid "Recent Income"
 msgstr "Renda recente"
 
-#: finances/templates/finances/dashboard.html:315
+#: finances/templates/finances/dashboard.html:317
 msgid "Add Income"
 msgstr "Adicionar renda"
 
-#: finances/templates/finances/dashboard.html:345
+#: finances/templates/finances/dashboard.html:347
 msgid "Only Parents/Admins can change this"
 msgstr "Somente pais/administradores podem alterar isso"
 
-#: finances/templates/finances/dashboard.html:356
+#: finances/templates/finances/dashboard.html:358
 msgid "Kids Budget"
 msgstr "Orçamento infantil"
 
-#: finances/templates/finances/dashboard.html:433
+#: finances/templates/finances/dashboard.html:435
 msgid "No income transactions recorded yet."
 msgstr "Nenhuma transação de renda registrada ainda."
 
-#: finances/templates/finances/dashboard.html:447
+#: finances/templates/finances/dashboard.html:449
 msgid "Manual"
 msgstr "Manual"
 
-#: finances/templates/finances/dashboard.html:456
+#: finances/templates/finances/dashboard.html:458
 msgid "Child Income"
 msgstr "Renda Infantil"
 
-#: finances/templates/finances/dashboard.html:462
+#: finances/templates/finances/dashboard.html:464
 #, python-format
 msgid "%(name)s's Manual Income:"
 msgstr "Renda manual de %(name)s:"
 
-#: finances/templates/finances/dashboard.html:540
+#: finances/templates/finances/dashboard.html:542
 msgid "Balance Sheet"
 msgstr "Balanço"
 
-#: finances/templates/finances/dashboard.html:566
+#: finances/templates/finances/dashboard.html:568
 msgid "Result"
 msgstr "Resultado"
 
-#: finances/templates/finances/dashboard.html:588
+#: finances/templates/finances/dashboard.html:590
 msgid "Edit Card"
 msgstr "Editar Cartão"
 
-#: finances/templates/finances/dashboard.html:589
+#: finances/templates/finances/dashboard.html:591
 msgid "Card name"
 msgstr "Nome do cartão"
 
-#: finances/templates/finances/dashboard.html:590
+#: finances/templates/finances/dashboard.html:592
 msgid "Shared"
 msgstr "Compartilhado"
 
-#: finances/templates/finances/dashboard.html:591
+#: finances/templates/finances/dashboard.html:593
 msgid "Due Date"
 msgstr "Data de fechamento"
 
-#: finances/templates/finances/dashboard.html:592
+#: finances/templates/finances/dashboard.html:594
 msgid "Day of the month the bill closes (1-31)"
 msgstr "Dia do mês em que a fatura fecha (1-31)"
 
-#: finances/templates/finances/dashboard.html:593
+#: finances/templates/finances/dashboard.html:595
 msgid "Budgeted amount (optional)"
 msgstr "Valor orçado (opcional)"
 
-#: finances/templates/finances/dashboard.html:596
+#: finances/templates/finances/dashboard.html:598
 msgid "Close the bill for this card?"
 msgstr "Fechar a fatura deste cartão?"
 
-#: finances/templates/finances/dashboard.html:597
+#: finances/templates/finances/dashboard.html:599
 msgid "Reopen the bill for this card?"
 msgstr "Reabrir a fatura deste cartão?"
 
-#: finances/templates/finances/dashboard.html:598
+#: finances/templates/finances/dashboard.html:600
 msgid "Delete this credit card and all its transactions?"
 msgstr "Excluir este cartão de crédito e todas as suas transações?"
 
-#: finances/templates/finances/dashboard.html:599
+#: finances/templates/finances/dashboard.html:601
 #: finances/templates/finances/post_update.html:201
 #: finances/templates/finances/profile.html:322
 #: finances/templates/finances/update_modal.html:44
 msgid "Network error. Please try again."
 msgstr "Erro de rede. Tente novamente."
 
-#: finances/templates/finances/dashboard.html:600
+#: finances/templates/finances/dashboard.html:602
 #: finances/views/views_ajax.py:517 finances/views/views_ajax.py:520
 msgid "Due day must be a number between 1 and 31."
 msgstr "O dia de fechamento deve ser um número entre 1 e 31."
 
-#: finances/templates/finances/dashboard.html:601
+#: finances/templates/finances/dashboard.html:603
 #: finances/views/views_ajax.py:510
 msgid "Card name is required."
 msgstr "O nome do cartão é obrigatório."
@@ -2155,118 +2164,119 @@ msgstr "O nome do cartão é obrigatório."
 msgid "Family Investments"
 msgstr "Investimentos Familiares"
 
-#: finances/templates/finances/invest.html:20
+#: finances/templates/finances/invest.html:22
 msgid "Available Investment Balance"
 msgstr "Saldo de Investimento Disponível"
 
-#: finances/templates/finances/invest.html:22
-msgid "From investment Flow Groups (realized transactions)"
-msgstr "De grupos de fluxo de investimento (transações realizadas)"
-
 #: finances/templates/finances/invest.html:25
+#: finances/templates/finances/invest.html:113
+msgid "Edit Available Investment Balance"
+msgstr "Editar Saldo de Investimento Disponível"
+
+#: finances/templates/finances/invest.html:30
+msgid "Money reserved for investing (editable)"
+msgstr "Dinheiro reservado para investir (editável)"
+
+#: finances/templates/finances/invest.html:33
 msgid "Total Invested in Currency"
 msgstr "Moeda base"
 
-#: finances/templates/finances/invest.html:27
+#: finances/templates/finances/invest.html:35
 #, python-format
 msgid "Sum of your %(code)s investment records"
 msgstr "Soma dos seus investimentos em %(code)s"
 
-#: finances/templates/finances/invest.html:42
+#: finances/templates/finances/invest.html:51
 msgid "Rate"
 msgstr "Taxa"
 
-#: finances/templates/finances/invest.html:42
-#: finances/templates/finances/invest.html:85
+#: finances/templates/finances/invest.html:51
+#: finances/templates/finances/invest.html:95
 #: finances/templates/finances/investment_detail.html:26
 #: finances/templates/finances/investment_detail.html:34
 msgid "n/a"
 msgstr "—"
 
-#: finances/templates/finances/invest.html:44
+#: finances/templates/finances/invest.html:53
 msgid "Maturity"
 msgstr "Vencimento"
 
-#: finances/templates/finances/invest.html:50
-#: finances/templates/finances/invest.html:87
+#: finances/templates/finances/invest.html:59
+#: finances/templates/finances/invest.html:97
 msgid "Withdraw"
 msgstr "Sacar"
 
-#: finances/templates/finances/invest.html:54
-#: finances/templates/finances/invest.html:84
+#: finances/templates/finances/invest.html:63
+#: finances/templates/finances/invest.html:94
 msgid "Details"
 msgstr "Detalhes:"
 
-#: finances/templates/finances/invest.html:58
+#: finances/templates/finances/invest.html:67
 msgid "No investments yet. Use the Add button below to create the first one."
 msgstr ""
 "Nenhum investimento ainda. Use o botão Adicionar abaixo para criar o "
 "primeiro."
 
-#: finances/templates/finances/invest.html:81
+#: finances/templates/finances/invest.html:91
 msgid "Add Investment"
 msgstr "Investimento"
 
-#: finances/templates/finances/invest.html:82
+#: finances/templates/finances/invest.html:92
 msgid "Edit Investment"
 msgstr "Investimento"
 
-#: finances/templates/finances/invest.html:88
+#: finances/templates/finances/invest.html:98
 msgid "Name"
 msgstr "Nome da Lista"
 
-#: finances/templates/finances/invest.html:89
+#: finances/templates/finances/invest.html:99
 msgid "Investment type"
 msgstr "Investimento"
 
-#: finances/templates/finances/invest.html:90
+#: finances/templates/finances/invest.html:100
 #, python-format
 msgid "Annual interest rate (%%)"
 msgstr "Taxa de juros anual (%%)"
 
-#: finances/templates/finances/invest.html:92
+#: finances/templates/finances/invest.html:102
 #: finances/templates/finances/investment_detail.html:33
 msgid "Maturity date"
 msgstr "Data de vencimento"
 
-#: finances/templates/finances/invest.html:93
+#: finances/templates/finances/invest.html:103
 #, python-format
 msgid "Income tax rate (%%)"
 msgstr "Renda (estimada)"
 
-#: finances/templates/finances/invest.html:95
-msgid "Deduct from Available Investment Balance?"
-msgstr "Saldo de Investimento Disponível"
-
-#: finances/templates/finances/invest.html:96
+#: finances/templates/finances/invest.html:105
 msgid "Total invested (overwrite)"
 msgstr "Total investido (sobrescrever)"
 
-#: finances/templates/finances/invest.html:97
+#: finances/templates/finances/invest.html:106
 msgid "Adjustment note"
 msgstr "Ajuste"
 
-#: finances/templates/finances/invest.html:100
+#: finances/templates/finances/invest.html:109
 #: finances/templates/finances/post_update.html:132
 #: finances/templates/finances/update_modal.html:42
 msgid "Confirm"
 msgstr "Confirmar"
 
-#: finances/templates/finances/invest.html:101
-#: finances/views/views_ajax.py:2437
+#: finances/templates/finances/invest.html:110
+#: finances/views/views_ajax.py:2446
 msgid "Name is required."
 msgstr "O nome do cartão é obrigatório."
 
-#: finances/templates/finances/invest.html:102
+#: finances/templates/finances/invest.html:111
 msgid "Enter a valid amount."
 msgstr "Formato de valor inválido."
 
-#: finances/templates/finances/invest.html:104
+#: finances/templates/finances/invest.html:114
 msgid "Maturity date applies to GIC."
 msgstr "A data de vencimento se aplica ao GIC."
 
-#: finances/templates/finances/invest.html:105
-#: finances/views/views_ajax.py:2456 finances/views/views_ajax.py:2524
+#: finances/templates/finances/invest.html:115
+#: finances/views/views_ajax.py:2465 finances/views/views_ajax.py:2533
 msgid "Interest rate must be XXX.YY: at most 999.99."
 msgstr "A taxa de juros deve estar no formato XXX.YY: no máximo 999.99."
 
@@ -2709,7 +2719,7 @@ msgid "Some emails could not be saved:"
 msgstr "Alguns e-mails não puderam ser salvos:"
 
 #: finances/templates/finances/post_update.html:206
-#: finances/views/views_pages.py:1386
+#: finances/views/views_pages.py:1387
 #: finances/views/views_password_reset.py:256
 msgid "Passwords do not match."
 msgstr "As senhas não coincidem."
@@ -3628,19 +3638,19 @@ msgstr ""
 msgid "Restored database cannot be read by Django. Safety backup restored."
 msgstr "O banco de dados restaurado não pode ser lido pelo Django"
 
-#: finances/utils/investment_utils.py:44
-msgid "Investment Transfer"
-msgstr "Investimentos"
-
-#: finances/utils/investment_utils.py:93 finances/utils/investment_utils.py:126
+#: finances/utils/investment_utils.py:81 finances/utils/investment_utils.py:111
 msgid "Amount must be positive."
 msgstr "O valor deve ser positivo."
 
-#: finances/utils/investment_utils.py:113
-msgid "Deducted from Available Investment Balance"
-msgstr "Saldo de Investimento Disponível"
+#: finances/utils/investment_utils.py:87
+msgid ""
+"Insufficient available investment balance: edit the Available Investment "
+"Balance first."
+msgstr ""
+"Saldo de investimento disponível insuficiente: edite o Saldo de "
+"Investimento Disponível primeiro."
 
-#: finances/utils/investment_utils.py:130
+#: finances/utils/investment_utils.py:115
 msgid "Insufficient balance: the withdrawal exceeds the investment total."
 msgstr "Saldo insuficiente: o saque excede o total do investimento."
 
@@ -3745,38 +3755,38 @@ msgstr ""
 #: finances/views/views_ajax.py:60 finances/views/views_ajax.py:113
 #: finances/views/views_ajax.py:367 finances/views/views_ajax.py:420
 #: finances/views/views_ajax.py:550 finances/views/views_ajax.py:631
-#: finances/views/views_ajax.py:714 finances/views/views_ajax.py:771
-#: finances/views/views_ajax.py:818 finances/views/views_ajax.py:939
-#: finances/views/views_ajax.py:986 finances/views/views_ajax.py:1660
-#: finances/views/views_ajax.py:1742 finances/views/views_ajax.py:1965
-#: finances/views/views_ajax.py:2009 finances/views/views_ajax.py:2048
-#: finances/views/views_ajax.py:2130 finances/views/views_ajax.py:2161
-#: finances/views/views_ajax.py:2199 finances/views/views_ajax.py:2228
-#: finances/views/views_ajax.py:2280 finances/views/views_ajax.py:2338
-#: finances/views/views_ajax.py:2425 finances/views/views_ajax.py:2501
-#: finances/views/views_ajax.py:2572 finances/views/views_ajax.py:2601
-#: finances/views/views_ajax.py:2630
+#: finances/views/views_ajax.py:714 finances/views/views_ajax.py:772
+#: finances/views/views_ajax.py:819 finances/views/views_ajax.py:911
+#: finances/views/views_ajax.py:958 finances/views/views_ajax.py:1634
+#: finances/views/views_ajax.py:1716 finances/views/views_ajax.py:1938
+#: finances/views/views_ajax.py:1983 finances/views/views_ajax.py:2020
+#: finances/views/views_ajax.py:2102 finances/views/views_ajax.py:2133
+#: finances/views/views_ajax.py:2171 finances/views/views_ajax.py:2200
+#: finances/views/views_ajax.py:2252 finances/views/views_ajax.py:2314
+#: finances/views/views_ajax.py:2434 finances/views/views_ajax.py:2510
+#: finances/views/views_ajax.py:2582 finances/views/views_ajax.py:2611
+#: finances/views/views_ajax.py:2640 finances/views/views_ajax.py:2670
 msgid "Not an AJAX request."
 msgstr "Não é uma solicitação AJAX."
 
 #: finances/views/views_ajax.py:64 finances/views/views_ajax.py:117
 #: finances/views/views_ajax.py:371 finances/views/views_ajax.py:424
 #: finances/views/views_ajax.py:554 finances/views/views_ajax.py:635
-#: finances/views/views_ajax.py:718 finances/views/views_ajax.py:775
-#: finances/views/views_ajax.py:822 finances/views/views_ajax.py:865
-#: finances/views/views_ajax.py:943 finances/views/views_ajax.py:990
-#: finances/views/views_ajax.py:1664 finances/views/views_ajax.py:1746
-#: finances/views/views_ajax.py:1969 finances/views/views_ajax.py:2013
-#: finances/views/views_ajax.py:2052 finances/views/views_ajax.py:2134
-#: finances/views/views_ajax.py:2165 finances/views/views_ajax.py:2203
-#: finances/views/views_ajax.py:2232 finances/views/views_ajax.py:2284
-#: finances/views/views_ajax.py:2342 finances/views/views_ajax.py:2395
-#: finances/views/views_pages.py:1233 finances/views/views_pages.py:1407
+#: finances/views/views_ajax.py:718 finances/views/views_ajax.py:776
+#: finances/views/views_ajax.py:823 finances/views/views_ajax.py:866
+#: finances/views/views_ajax.py:915 finances/views/views_ajax.py:962
+#: finances/views/views_ajax.py:1638 finances/views/views_ajax.py:1720
+#: finances/views/views_ajax.py:1942 finances/views/views_ajax.py:2024
+#: finances/views/views_ajax.py:2106 finances/views/views_ajax.py:2137
+#: finances/views/views_ajax.py:2175 finances/views/views_ajax.py:2204
+#: finances/views/views_ajax.py:2256 finances/views/views_ajax.py:2318
+#: finances/views/views_ajax.py:2388 finances/views/views_pages.py:1234
+#: finances/views/views_pages.py:1408
 msgid "User is not associated with a family."
 msgstr "O usuário não está associado a uma família."
 
-#: finances/views/views_ajax.py:71 finances/views/views_ajax.py:829
-#: finances/views/views_ajax.py:2172
+#: finances/views/views_ajax.py:71 finances/views/views_ajax.py:830
+#: finances/views/views_ajax.py:2144
 msgid "No items data provided."
 msgstr "Nenhum dado de item fornecido."
 
@@ -3787,11 +3797,12 @@ msgstr "Todos os itens devem pertencer ao mesmo grupo."
 #: finances/views/views_ajax.py:104 finances/views/views_ajax.py:358
 #: finances/views/views_ajax.py:411 finances/views/views_ajax.py:485
 #: finances/views/views_ajax.py:622 finances/views/views_ajax.py:707
-#: finances/views/views_ajax.py:762 finances/views/views_ajax.py:810
-#: finances/views/views_ajax.py:855 finances/views/views_ajax.py:2326
-#: finances/views/views_ajax.py:2381 finances/views/views_ajax.py:2493
-#: finances/views/views_ajax.py:2564 finances/views/views_ajax.py:2593
-#: finances/views/views_ajax.py:2623 finances/views/views_ajax.py:2652
+#: finances/views/views_ajax.py:763 finances/views/views_ajax.py:811
+#: finances/views/views_ajax.py:856 finances/views/views_ajax.py:2298
+#: finances/views/views_ajax.py:2374 finances/views/views_ajax.py:2502
+#: finances/views/views_ajax.py:2573 finances/views/views_ajax.py:2603
+#: finances/views/views_ajax.py:2633 finances/views/views_ajax.py:2661
+#: finances/views/views_ajax.py:2701
 #, python-format
 msgid "A server error occurred: %(error)s"
 msgstr "Ocorreu um erro no servidor: %(error)s"
@@ -3863,80 +3874,80 @@ msgstr ""
 "O dia de fechamento de uma fatura fechada só pode ser alterado pela edição "
 "da fatura na Dashboard."
 
-#: finances/views/views_ajax.py:782
+#: finances/views/views_ajax.py:783
 msgid "No groups data provided."
 msgstr "Nenhum dado de grupo fornecido."
 
-#: finances/views/views_ajax.py:871
+#: finances/views/views_ajax.py:872
 msgid "Permission denied."
 msgstr "Permissão negada."
 
-#: finances/views/views_ajax.py:926
+#: finances/views/views_ajax.py:898
 #, python-format
 msgid "Flow Group '%(name)s' and all its data have been deleted."
 msgstr "O grupo de fluxo '%(name)s' e todos os seus dados foram excluídos."
 
-#: finances/views/views_ajax.py:946
+#: finances/views/views_ajax.py:918
 msgid "Only Admins and Parents can copy period data."
 msgstr "Somente administradores e pais podem copiar dados do período."
 
-#: finances/views/views_ajax.py:950
+#: finances/views/views_ajax.py:922
 msgid "Current period already has data. Cannot copy."
 msgstr "O período atual já possui dados. Não é possível copiar."
 
-#: finances/views/views_ajax.py:972
+#: finances/views/views_ajax.py:944
 #, python-format
 msgid "Copied %(groups)s groups and %(transactions)s transactions."
 msgstr "Copiados %(groups)s grupos e %(transactions)s transações."
 
-#: finances/views/views_ajax.py:979
+#: finances/views/views_ajax.py:951
 #, python-format
 msgid "Error copying period: %(error)s"
 msgstr "Erro ao copiar período: %(error)s"
 
-#: finances/views/views_ajax.py:1002
+#: finances/views/views_ajax.py:974
 #, python-format
 msgid "Error checking period: %(error)s"
 msgstr "Período de verificação de erros: %(error)s"
 
-#: finances/views/views_ajax.py:1033 finances/views/views_ajax.py:1123
-#: finances/views/views_ajax.py:1174 finances/views/views_ajax.py:1238
-#: finances/views/views_ajax.py:1317 finances/views/views_ajax.py:1435
-#: finances/views/views_ajax.py:1572 finances/views/views_ajax.py:1618
-#: finances/views/views_ajax.py:1840
+#: finances/views/views_ajax.py:1005 finances/views/views_ajax.py:1095
+#: finances/views/views_ajax.py:1146 finances/views/views_ajax.py:1210
+#: finances/views/views_ajax.py:1289 finances/views/views_ajax.py:1407
+#: finances/views/views_ajax.py:1544 finances/views/views_ajax.py:1591
+#: finances/views/views_ajax.py:1814
 msgid "User not in family"
 msgstr "O usuário não é da família"
 
-#: finances/views/views_ajax.py:1178 finances/views/views_ajax.py:1242
+#: finances/views/views_ajax.py:1150 finances/views/views_ajax.py:1214
 msgid "Permission denied"
 msgstr "Permissão negada"
 
-#: finances/views/views_ajax.py:1188 finances/views/views_ajax.py:1252
+#: finances/views/views_ajax.py:1160 finances/views/views_ajax.py:1224
 msgid "End date must be after start date"
 msgstr "A data de término deve ser posterior à data de início"
 
-#: finances/views/views_ajax.py:1212 finances/views/views_ajax.py:1266
+#: finances/views/views_ajax.py:1184 finances/views/views_ajax.py:1238
 msgid "This period overlaps with existing periods"
 msgstr "Este período se sobrepõe a períodos existentes"
 
-#: finances/views/views_ajax.py:1219
+#: finances/views/views_ajax.py:1191
 msgid "No overlap detected"
 msgstr "Nenhuma sobreposição detectada"
 
-#: finances/views/views_ajax.py:1274
+#: finances/views/views_ajax.py:1246
 msgid "Family configuration not found"
 msgstr "Configuração familiar não encontrada"
 
-#: finances/views/views_ajax.py:1292
+#: finances/views/views_ajax.py:1264
 msgid "Period created successfully"
 msgstr "Período criado com sucesso"
 
-#: finances/views/views_ajax.py:1481
+#: finances/views/views_ajax.py:1453
 #, python-format
 msgid "Current period cleared by %(user)s"
 msgstr "Período atual limpo por %(user)s"
 
-#: finances/views/views_ajax.py:1492
+#: finances/views/views_ajax.py:1464
 #, python-format
 msgid ""
 "Current period cleared: %(groups)s flow groups and %(transactions)s "
@@ -3945,12 +3956,12 @@ msgstr ""
 "Período atual limpo: %(groups)s grupos de fluxo e %(transactions)s "
 "transações removidos"
 
-#: finances/views/views_ajax.py:1539
+#: finances/views/views_ajax.py:1511
 #, python-format
 msgid "Period deleted by %(user)s"
 msgstr "Período excluído por %(user)s"
 
-#: finances/views/views_ajax.py:1550
+#: finances/views/views_ajax.py:1522
 #, python-format
 msgid ""
 "Period deleted: %(groups)s flow groups and %(transactions)s transactions "
@@ -3959,133 +3970,142 @@ msgstr ""
 "Período excluído: %(groups)s grupos de fluxo e %(transactions)s transações "
 "removidos"
 
-#: finances/views/views_ajax.py:1668
+#: finances/views/views_ajax.py:1642
 msgid "Children cannot mark groups as recurring."
 msgstr "As crianças não podem marcar grupos como recorrentes."
 
-#: finances/views/views_ajax.py:1675
+#: finances/views/views_ajax.py:1649
 msgid "FlowGroup ID is required"
 msgstr "O ID do FlowGroup é obrigatório"
 
-#: finances/views/views_ajax.py:1681
+#: finances/views/views_ajax.py:1655
 msgid "You do not have permission to modify this FlowGroup."
 msgstr "Você não tem permissão para modificar este FlowGroup."
 
-#: finances/views/views_ajax.py:1726
+#: finances/views/views_ajax.py:1700
 msgid "Recurring status updated successfully"
 msgstr "Status recorrente atualizado com sucesso"
 
-#: finances/views/views_ajax.py:1750
+#: finances/views/views_ajax.py:1724
 msgid "Children cannot mark transactions as fixed."
 msgstr "Os filhos não podem marcar transações como fixas."
 
-#: finances/views/views_ajax.py:1757
+#: finances/views/views_ajax.py:1731
 msgid "Transaction ID is required"
 msgstr "O ID da transação é obrigatório"
 
-#: finances/views/views_ajax.py:1764
+#: finances/views/views_ajax.py:1738
 msgid "You do not have permission to modify this transaction."
 msgstr "Você não tem permissão para modificar esta transação."
 
-#: finances/views/views_ajax.py:1797
+#: finances/views/views_ajax.py:1771
 msgid "Fixed status updated successfully"
 msgstr "Status corrigido atualizado com sucesso"
 
-#: finances/views/views_ajax.py:1978
+#: finances/views/views_ajax.py:1951
 msgid "Invalid mode. Must be \"general\" or \"detailed\"."
 msgstr "Modo inválido. Deve ser \"general\" ou \"detailed\"."
 
-#: finances/views/views_ajax.py:2017 finances/views/views_ajax.py:2397
-#: finances/views/views_pages.py:1469 finances/views/views_pages.py:1533
-msgid "Child users cannot access investments."
-msgstr "Os usuários infantis não podem acessar investimentos."
-
-#: finances/views/views_ajax.py:2064
+#: finances/views/views_ajax.py:2036
 msgid "Description and Amount are required."
 msgstr "Descrição e Valor são obrigatórios."
 
-#: finances/views/views_ajax.py:2069 finances/views/views_ajax.py:2146
+#: finances/views/views_ajax.py:2041 finances/views/views_ajax.py:2118
 msgid "You don't have permission to edit this list."
 msgstr "Você não tem permissão para editar esta lista."
 
-#: finances/views/views_ajax.py:2074
+#: finances/views/views_ajax.py:2046
 msgid "Invalid amount format."
 msgstr "Formato de valor inválido."
 
-#: finances/views/views_ajax.py:2141
+#: finances/views/views_ajax.py:2113
 msgid "Item ID is required."
 msgstr "O ID do item é obrigatório."
 
-#: finances/views/views_ajax.py:2210
+#: finances/views/views_ajax.py:2182
 msgid "Permission denied. Only the list owner or an Admin can delete it."
 msgstr "Permissão negada. Apenas o dono da lista ou um Admin pode excluí-la."
 
-#: finances/views/views_ajax.py:2238
+#: finances/views/views_ajax.py:2210
 msgid "You don't have permission to clone this list."
 msgstr "Você não tem permissão para clonar esta lista."
 
-#: finances/views/views_ajax.py:2241
+#: finances/views/views_ajax.py:2213
 msgid "Copy"
 msgstr "Cópia"
 
-#: finances/views/views_ajax.py:2287 finances/views/views_ajax.py:2345
+#: finances/views/views_ajax.py:2259 finances/views/views_ajax.py:2321
 msgid "Only Parents and Admins can manage currencies."
 msgstr "Apenas Pais e Admins podem gerenciar moedas."
 
-#: finances/views/views_ajax.py:2295
+#: finances/views/views_ajax.py:2267
 msgid "Invalid currency code."
 msgstr "Código de moeda inválido."
 
-#: finances/views/views_ajax.py:2300
+#: finances/views/views_ajax.py:2272
 #, python-format
 msgid "Currency %(code)s is already enabled for this family."
 msgstr "A moeda %(code)s já está habilitada para esta família."
 
-#: finances/views/views_ajax.py:2303
+#: finances/views/views_ajax.py:2275
 #, python-format
 msgid "Currency limit reached: a family can have at most %(limit)d currencies."
 msgstr ""
 "Limite de moedas atingido: uma família pode ter no máximo %(limit)d moedas."
 
-#: finances/views/views_ajax.py:2353
+#: finances/views/views_ajax.py:2329
 msgid "The default currency cannot be removed."
 msgstr "A moeda padrão não pode ser removida."
 
-#: finances/views/views_ajax.py:2359
+#: finances/views/views_ajax.py:2335
 msgid "Currency not found."
 msgstr "Moeda não encontrada."
 
-#: finances/views/views_ajax.py:2439
-msgid "Invalid investment type."
-msgstr "Tipo de investimento inválido."
+#: finances/views/views_ajax.py:2390 finances/views/views_pages.py:1467
+#: finances/views/views_pages.py:1545
+msgid "Child users cannot access investments."
+msgstr "Os usuários infantis não podem acessar investimentos."
 
-#: finances/views/views_ajax.py:2447
+#: finances/views/views_ajax.py:2409 finances/views/views_ajax.py:2456
 msgid "Invalid currency."
 msgstr "Moeda inválida."
 
-#: finances/views/views_ajax.py:2453 finances/views/views_ajax.py:2521
+#: finances/views/views_ajax.py:2414
+msgid "Unknown currency for this family."
+msgstr "Moeda desconhecida para esta família."
+
+#: finances/views/views_ajax.py:2448
+msgid "Invalid investment type."
+msgstr "Tipo de investimento inválido."
+
+#: finances/views/views_ajax.py:2462 finances/views/views_ajax.py:2530
 msgid "Interest rate cannot be negative."
 msgstr "A taxa de juros não pode ser negativa."
 
-#: finances/views/views_ajax.py:2468 finances/views/views_ajax.py:2534
+#: finances/views/views_ajax.py:2477 finances/views/views_ajax.py:2543
 msgid "Invalid maturity date."
 msgstr "Data de vencimento inválida."
 
-#: finances/views/views_ajax.py:2472 finances/views/views_ajax.py:2540
+#: finances/views/views_ajax.py:2481 finances/views/views_ajax.py:2549
 msgid "Invalid income-tax rate."
 msgstr "Taxa de imposto de renda inválida."
 
-#: finances/views/views_ajax.py:2491 finances/views/views_ajax.py:2562
+#: finances/views/views_ajax.py:2500 finances/views/views_ajax.py:2571
 msgid "Invalid numeric value."
 msgstr "Valor numérico inválido."
 
-#: finances/views/views_ajax.py:2548
+#: finances/views/views_ajax.py:2557
 msgid "Balance cannot be negative."
 msgstr "O saldo não pode ser negativo."
 
-#: finances/views/views_ajax.py:2591 finances/views/views_ajax.py:2621
+#: finances/views/views_ajax.py:2601 finances/views/views_ajax.py:2631
+#: finances/views/views_ajax.py:2699
 msgid "Invalid amount."
 msgstr "Valor inválido."
+
+#: finances/views/views_ajax.py:2684
+msgid "Amount must be non-negative."
+msgstr "O valor não pode ser negativo."
 
 #: finances/views/views_auth.py:54
 msgid "Database setup required. Running migrations..."
@@ -4139,27 +4159,27 @@ msgstr "Modo admin ativado com sucesso."
 msgid "Profile editing is disabled in demo mode."
 msgstr "A edição de perfil está desabilitada no modo de demonstração."
 
-#: finances/views/views_auth.py:254 finances/views/views_pages.py:1324
+#: finances/views/views_auth.py:254 finances/views/views_pages.py:1325
 msgid "Admin accounts have no editable username or email."
 msgstr "Contas admin não têm nome de usuário ou e-mail editáveis."
 
-#: finances/views/views_auth.py:256 finances/views/views_pages.py:1326
+#: finances/views/views_auth.py:256 finances/views/views_pages.py:1327
 msgid "Username cannot be empty."
 msgstr "O nome de usuário não pode ficar vazio."
 
-#: finances/views/views_auth.py:258 finances/views/views_pages.py:1328
+#: finances/views/views_auth.py:258 finances/views/views_pages.py:1329
 msgid "This username is already taken in your family."
 msgstr "Este nome de usuário já está em uso na sua família."
 
-#: finances/views/views_auth.py:260 finances/views/views_pages.py:1330
+#: finances/views/views_auth.py:260 finances/views/views_pages.py:1331
 msgid "Email is required."
 msgstr "E-mail é obrigatório."
 
-#: finances/views/views_auth.py:262 finances/views/views_pages.py:1332
+#: finances/views/views_auth.py:262 finances/views/views_pages.py:1333
 msgid "This email is already in use by another account."
 msgstr "Este e-mail já está em uso por outra conta."
 
-#: finances/views/views_auth.py:267 finances/views/views_pages.py:1349
+#: finances/views/views_auth.py:267 finances/views/views_pages.py:1350
 msgid "Profile updated successfully."
 msgstr "Perfil atualizado com sucesso."
 
@@ -4175,7 +4195,7 @@ msgstr "A nova senha deve ter pelo menos 6 caracteres."
 msgid "New passwords do not match."
 msgstr "As novas senhas não coincidem."
 
-#: finances/views/views_auth.py:284 finances/views/views_pages.py:1384
+#: finances/views/views_auth.py:284 finances/views/views_pages.py:1385
 msgid "Password changed successfully."
 msgstr "Senha alterada com sucesso."
 
@@ -4292,19 +4312,19 @@ msgstr "ID da notificação é obrigatório"
 msgid "Notification not found"
 msgstr "Notificação não encontrada"
 
-#: finances/views/views_pages.py:318
+#: finances/views/views_pages.py:317
 msgid "You are not associated with any family."
 msgstr "Você não está associado a nenhuma família."
 
-#: finances/views/views_pages.py:323
+#: finances/views/views_pages.py:322
 msgid "Child users cannot access system settings."
 msgstr "Os usuários infantis não podem acessar as configurações do sistema."
 
-#: finances/views/views_pages.py:327
+#: finances/views/views_pages.py:326
 msgid "Only Admins and Parents can access configuration."
 msgstr "Somente administradores e pais podem acessar a configuração."
 
-#: finances/views/views_pages.py:488
+#: finances/views/views_pages.py:487
 #, python-format
 msgid ""
 "Period configuration updated successfully. Created %(periods)s new periods "
@@ -4313,7 +4333,7 @@ msgstr ""
 "Configuração de período atualizada com sucesso. Criados %(periods)s novos "
 "períodos e copiados %(groups)s grupos de fluxo."
 
-#: finances/views/views_pages.py:495
+#: finances/views/views_pages.py:494
 msgid ""
 "Period configuration updated. Changes will apply to the current and future "
 "periods."
@@ -4321,11 +4341,11 @@ msgstr ""
 "Configuração de período atualizada com sucesso. Criados %(periods)s novos "
 "períodos e copiados %(groups)s grupos de fluxo."
 
-#: finances/views/views_pages.py:502
+#: finances/views/views_pages.py:501
 msgid "Bank reconciliation tolerance updated successfully!"
 msgstr "Tolerância de reconciliação bancária atualizada com sucesso!"
 
-#: finances/views/views_pages.py:541
+#: finances/views/views_pages.py:540
 #, python-format
 msgid ""
 "Currency updated to %(currency)s for current period. Updated %(groups)s "
@@ -4336,7 +4356,7 @@ msgstr ""
 "grupos, %(transactions)s transações, %(balances)s saldos bancários e "
 "%(investments)s investimentos."
 
-#: finances/views/views_pages.py:561
+#: finances/views/views_pages.py:560
 #, python-format
 msgid ""
 "Currency updated to %(currency)s for selected period only. Updated "
@@ -4347,7 +4367,7 @@ msgstr ""
 "Atualizados %(groups)s grupos, %(transactions)s transações e %(balances)s "
 "saldos bancários."
 
-#: finances/views/views_pages.py:590
+#: finances/views/views_pages.py:589
 msgid "Configuration updated successfully!"
 msgstr "Configuração atualizada com sucesso!"
 
@@ -4370,75 +4390,75 @@ msgstr "Você não tem permissão para acessar este grupo."
 msgid "Flow Group '%(name)s' updated."
 msgstr "Grupo de fluxo '%(name)s' atualizado."
 
-#: finances/views/views_pages.py:1226
+#: finances/views/views_pages.py:1227
 msgid "User creation is disabled in demo mode."
 msgstr "A criação de usuários está desabilitada no modo de demonstração."
 
-#: finances/views/views_pages.py:1247
+#: finances/views/views_pages.py:1248
 msgid "Parents can only create CHILD users."
 msgstr "Os pais só podem criar usuários CHILD."
 
-#: finances/views/views_pages.py:1249
+#: finances/views/views_pages.py:1250
 msgid "You do not have permission to create users."
 msgstr "Você não tem permissão para criar usuários."
 
-#: finances/views/views_pages.py:1265
+#: finances/views/views_pages.py:1266
 #, python-format
 msgid "Member '%(username)s' added successfully!"
 msgstr "Membro '%(username)s' adicionado com sucesso!"
 
-#: finances/views/views_pages.py:1278
+#: finances/views/views_pages.py:1279
 #, python-format
 msgid "Error creating member: %(error)s"
 msgstr "Erro ao criar membro: %(error)s"
 
-#: finances/views/views_pages.py:1307
+#: finances/views/views_pages.py:1308
 msgid "User editing is disabled in demo mode."
 msgstr "A edição do usuário está desabilitada no modo de demonstração."
 
-#: finances/views/views_pages.py:1312
+#: finances/views/views_pages.py:1313
 msgid "You do not have permission to edit this user."
 msgstr "Você não tem permissão para editar este usuário."
 
-#: finances/views/views_pages.py:1343 finances/views/views_pages.py:1346
-#: finances/views/views_pages.py:1351
+#: finances/views/views_pages.py:1344 finances/views/views_pages.py:1347
+#: finances/views/views_pages.py:1352
 msgid "Member information updated successfully."
 msgstr "Informações do membro atualizadas com sucesso."
 
-#: finances/views/views_pages.py:1368
+#: finances/views/views_pages.py:1369
 msgid "Password changes are disabled in demo mode."
 msgstr "As alterações de senha são desativadas no modo de demonstração."
 
-#: finances/views/views_pages.py:1373
+#: finances/views/views_pages.py:1374
 msgid "You do not have permission to change this user's password."
 msgstr "Você não tem permissão para alterar a senha deste usuário."
 
-#: finances/views/views_pages.py:1380
+#: finances/views/views_pages.py:1381
 msgid "Password must be at least 6 characters long."
 msgstr "A senha deve ter pelo menos 6 caracteres."
 
-#: finances/views/views_pages.py:1400
+#: finances/views/views_pages.py:1401
 msgid "User deletion is disabled in demo mode."
 msgstr "A exclusão do usuário está desabilitada no modo de demonstração."
 
-#: finances/views/views_pages.py:1415
+#: finances/views/views_pages.py:1416
 msgid "You cannot remove yourself from the family."
 msgstr "Você não pode se afastar da família."
 
-#: finances/views/views_pages.py:1417
+#: finances/views/views_pages.py:1418
 msgid "Parents can only remove CHILD users."
 msgstr "Os pais só podem remover usuários CHILD."
 
-#: finances/views/views_pages.py:1419
+#: finances/views/views_pages.py:1420
 msgid "You do not have permission to remove this user."
 msgstr "Você não tem permissão para remover este usuário."
 
-#: finances/views/views_pages.py:1436
+#: finances/views/views_pages.py:1437
 #, python-format
 msgid "Member %(username)s has been removed from the family."
 msgstr "O membro %(username)s foi removido da família."
 
-#: finances/views/views_pages.py:1708
+#: finances/views/views_pages.py:1720
 msgid "You don't have permission to access this list."
 msgstr "Você não tem permissão para acessar esta lista."
 
@@ -4662,3 +4682,258 @@ msgid ""
 msgstr ""
 "A versão %(version)s não será exibida novamente até que uma versão mais "
 "recente esteja disponível"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Pay"
+msgstr "Pagar"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Paid"
+msgstr "Pago"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Paid in"
+msgstr "Pago em"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Bill"
+msgstr "Fatura"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Open"
+msgstr "Em aberto"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Paid here"
+msgstr "Pago aqui"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Open paid bill"
+msgstr "Abrir fatura paga"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "View payment period"
+msgstr "Ver período do pagamento"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Register or revert bill payment"
+msgstr "Registrar ou reverter pagamento da fatura"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Credit card bill payment"
+msgstr "Pagamento de fatura do cartão"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+#, python-format
+msgid "Select the bill(s) to mark as paid in %(period)s"
+msgstr "Selecione a(s) fatura(s) para marcar como paga(s) em %(period)s"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Save payment"
+msgstr "Salvar pagamento"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Revert payment"
+msgstr "Reverter pagamento"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Selected total"
+msgstr "Total selecionado"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "No bills selected (saving will revert payments in this period)"
+msgstr "Nenhuma fatura selecionada (salvar irá reverter os pagamentos deste período)"
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "No bills available for payment in this period."
+msgstr "Nenhuma fatura disponível para pagamento neste período."
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+#, python-format
+msgid "The bill for this period was already paid in %(period)s."
+msgstr "A fatura deste período já foi paga em %(period)s."
+
+#: finances/templates/finances/dashboard.html finances/templates/finances/FlowGroup.html
+msgid "Open payment period"
+msgstr "Abrir período do pagamento"
+
+#: finances/views/views_ajax.py
+msgid "Use the Paid button to settle bills in this cycle."
+msgstr "Use o botão Pago para quitar faturas neste ciclo."
+
+#: finances/views/views_ajax.py
+msgid "This period uses the legacy Closed credit card mode."
+msgstr "Este período usa o modo legado Fechado de cartão de crédito."
+
+#: finances/views/views_ajax.py
+msgid "One or more selected bills are not payable in this period."
+msgstr "Uma ou mais faturas selecionadas não podem ser pagas neste período."
+
+#: finances/templates/finances/post_update.html
+msgid "Credit Card Billing Model Migration"
+msgstr "Migração do Modelo de Cartão de Crédito"
+
+#: finances/templates/finances/post_update.html
+msgid ""
+"Select the LAST period that should remain in legacy mode (Closed button). "
+"Periods after the selected one will use the new cycle-isolated Paid toggle "
+"model. If you already used v1.8.0 last month and have a bill due this "
+"month, select the period BEFORE last month so that bill stays available to "
+"mark as Paid."
+msgstr ""
+"Selecione o ÚLTIMO período que deve permanecer no modo legado (botão "
+"Fechado). Os períodos posteriores usarão o novo modelo isolado por ciclo com "
+"botão Pago. Se você já usava a v1.8.0 no mês passado e tem uma fatura "
+"vencendo este mês, selecione o período ANTERIOR ao mês passado para que essa "
+"fatura continue disponível para marcar como Paga."
+
+#: finances/templates/finances/post_update.html
+msgid "Important: review your credit card bills after updating"
+msgstr "Importante: confira suas faturas de cartão após a atualização"
+
+#: finances/templates/finances/post_update.html
+msgid ""
+"This selection only marks the boundary between legacy (Closed button) and "
+"new cycle (Paid toggle) periods. No existing credit card transactions or "
+"settings will be modified or moved — please review your credit card bills "
+"after completing the update and adjust any items if needed."
+msgstr ""
+"Esta seleção apenas define o limite entre os períodos legados (botão Fechar) "
+"e os períodos do novo modelo de ciclo (botão Pago). Nenhuma transação ou "
+"configuração existente de cartão será modificada ou movida — confira suas "
+"faturas manualmente após concluir a atualização e ajuste os itens se necessário."
+
+#: finances/templates/finances/post_update.html
+msgid "Last legacy period"
+msgstr "Último período legado"
+
+#: finances/templates/finances/post_update.html
+msgid "None — use the new model for all periods"
+msgstr "Nenhum — usar o novo modelo para todos os períodos"
+
+#: finances/templates/finances/post_update.html
+msgid "Current period"
+msgstr "Período atual"
+
+#: finances/templates/finances/post_update.html
+msgid "card(s)"
+msgstr "cartão(ões)"
+
+#: finances/templates/finances/post_update.html
+msgid "Confirm & Apply"
+msgstr "Confirmar e Aplicar"
+
+#: finances/templates/finances/post_update.html
+msgid "Reminder:"
+msgstr "Lembrete:"
+
+#: finances/templates/finances/post_update.html
+msgid ""
+"No existing credit card data was altered. Please review your credit card "
+"bills after opening the system and adjust any items between periods if needed."
+msgstr ""
+"Nenhum dado existente de cartão de crédito foi alterado. Por favor, confira "
+"suas faturas após abrir o sistema e ajuste os itens entre períodos se necessário."
+
+#: finances/templates/finances/post_update.html
+msgid "All periods will use the new Paid toggle model."
+msgstr "Todos os períodos usarão o novo modelo com botão Pago."
+
+#: finances/templates/finances/post_update.html
+#, python-format
+msgid ""
+"Periods up to %(period)s stay in legacy Closed mode; later periods use the "
+"new Paid toggle model (no existing card data is modified)."
+msgstr ""
+"Os períodos até %(period)s ficam no modo legado Fechado; os períodos "
+"seguintes usam o novo modelo Pago (nenhum dado existente do cartão é alterado)."
+
+#: finances/views/views_post_update.py
+msgid "Select a period for every family."
+msgstr "Selecione um período para cada família."
+
+#: finances/views/views_post_update.py
+msgid "Invalid period selection."
+msgstr "Seleção de período inválida."
+
+#: finances/templates/finances/FlowGroup.html
+msgid "Edit Bill"
+msgstr "Editar Fatura"
+
+#: finances/templates/finances/FlowGroup.html
+msgid "Lock Bill"
+msgstr "Travar Fatura"
+
+#: finances/templates/finances/FlowGroup.html
+msgid "Unlock this closed or paid bill to make corrections"
+msgstr "Desbloquear esta fatura fechada ou paga para fazer correções"
+
+#: finances/templates/finances/FlowGroup.html
+msgid ""
+"Editing a closed/paid bill for corrections. Review the total after saving "
+"your changes."
+msgstr ""
+"Editando uma fatura fechada ou paga para correções. Confira o total após "
+"salvar suas alterações."
+
+#: finances/templates/finances/FlowGroup.html
+#, python-format
+msgid ""
+"This bill is closed. Choose a date after %(date)s for the next bill, or "
+"click Edit Bill to modify the closed bill."
+msgstr ""
+"Esta fatura está fechada. Escolha uma data após %(date)s para a próxima "
+"fatura, ou clique em Editar Fatura para alterar a fatura fechada."
+
+#: finances/templates/finances/FlowGroup.html
+#, python-format
+msgid "Item added to Next Bill (%(period)s)."
+msgstr "Item adicionado à Próxima Fatura (%(period)s)."
+
+#: finances/templates/finances/dashboard.html
+msgid "Paid bill"
+msgstr "Fatura paga"
+
+#: finances/templates/finances/dashboard.html
+msgid "Open bill"
+msgstr "Fatura aberta"
+
+#: finances/templates/finances/dashboard.html
+msgid "Closed bill"
+msgstr "Fatura fechada"
+
+#: finances/templates/finances/FlowGroup.html
+msgid "Locked"
+msgstr "Travado"
+
+#: finances/templates/finances/FlowGroup.html
+msgid ""
+"This bill is closed and locked for editing. Click \"Edit Bill\" above to "
+"make corrections."
+msgstr ""
+"Esta fatura está fechada e bloqueada para edição. Clique em \"Editar Fatura"
+"\" acima para fazer correções."
+
+#: finances/templates/finances/FlowGroup.html
+msgid "Legacy migration"
+msgstr "Migração legada"
+
+#~ msgid "From investment Flow Groups (realized transactions)"
+#~ msgstr "De grupos de fluxo de investimento (transações realizadas)"
+
+#~ msgid "Deduct from Available Investment Balance?"
+#~ msgstr "Saldo de Investimento Disponível"
+
+#~ msgid "Investment Transfer"
+#~ msgstr "Investimentos"
+
+#~ msgid "Deducted from Available Investment Balance"
+#~ msgstr "Saldo de Investimento Disponível"
+
+#~ msgid "Remove this currency? Its chip will disappear; the data is kept."
+#~ msgstr ""
+#~ "Remover esta moeda? O atalho dela desaparece; os dados são mantidos."
+
+#~ msgid "Removing a currency only hides its chip; its data is kept."
+#~ msgstr ""
+#~ "Remover uma moeda apenas esconde o atalho dela; os dados são mantidos."

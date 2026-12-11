@@ -39,7 +39,7 @@
                 </div>
                 <div>
                     <dt class="text-gray-500 dark:text-gray-400">{% trans "Total invested" %}</dt>
-                    <dd class="font-bold text-lg text-emerald-600 dark:text-emerald-400">{{ investment.currency_symbol }} {{ investment.balance|intcomma }}</dd>
+                    <dd class="font-bold text-lg text-emerald-600 dark:text-emerald-400">{{ investment.currency_symbol }} {{ investment.balance.amount|intcomma }}</dd>
                 </div>
             </dl>
         </div>

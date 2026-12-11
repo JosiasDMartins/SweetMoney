@@ -126,7 +126,8 @@ def initial_setup_view(request):
                         starting_day=form.cleaned_data['starting_day'],
                         period_type=form.cleaned_data['period_type'],
                         base_date=base_date,
-                        base_currency=base_currency
+                        base_currency=base_currency,
+                        card_cycle_migrated=True,
                     )
                     
                     SystemVersion.set_version(VERSION)

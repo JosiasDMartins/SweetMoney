@@ -1,7 +1,8 @@
 /**
  * Real-time Updates for Dashboard
  * Handles WebSocket broadcasts to update the income transactions list
- * Version: 20261112-001 - credit-card next-bill split in expense table rows
+ * Version: 20261209-001 - Handle credit_card_bill_paid WebSocket events
+ * Previous: 20261202-001 - T17: flowgroup_reordered handled via RealtimeUI (dead listener removed)
  */
 (function() {
     'use strict';
@@ -471,9 +472,11 @@
         addFlowGroup: function(flowgroupData) {
             console.log('[Dashboard RT] Adding new FlowGroup:', flowgroupData);
 
-            // Card containers render in the Credit Cards box (credit_cards.js),
-            // never in the expense table (server-side exclude_cards parity).
-            if (flowgroupData.is_credit_card &&
+            // In per-cycle mode, card containers render in the Credit Cards box
+            // (credit_cards.js); in legacy mode they render in Expense Flow Groups.
+            const dashCfg = document.getElementById('dashboard-config');
+            const cardMode = dashCfg ? (dashCfg.dataset.cardMode || 'cycle') : 'cycle';
+            if (cardMode === 'cycle' && flowgroupData.is_credit_card &&
                 !flowgroupData.linked_card_id) {
                 console.log('[Dashboard RT] Card group handled by the Credit Cards box');
                 return;
@@ -980,6 +983,53 @@
             });
 
             console.log('[Dashboard RT] FlowGroups reordered successfully');
+        },
+
+        /**
+         * v1.8.1 (T18): Re-sort the income widget rows after a remote (or
+         * own) reorder broadcast. data: {currency, items: [{id, order}]}.
+         * Idempotent: rows already in the target order stay put, and the
+         * re-append is what syncs the DOM order for everyone.
+         */
+        reorderIncomeItems: function(data, actor) {
+            console.log('[Dashboard RT] Reordering income items:', data);
+
+            if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+                console.warn('[Dashboard RT] Reorder payload missing items, skipping');
+                return;
+            }
+
+            const tbody = document.getElementById('income-items-body');
+            if (!tbody) {
+                console.warn('[Dashboard RT] Income tbody not found');
+                return;
+            }
+
+            // Keep payload order as the sequence; rows not in the payload
+            // keep their relative order after the reordered ones.
+            const rowById = {};
+            const touched = new Set();
+            data.items.forEach(function(item, index) {
+                const row = document.getElementById(`income-item-${item.id}`);
+                if (row) {
+                    row.dataset.order = index + 1;
+                    rowById[String(item.id)] = row;
+                    touched.add(row);
+                }
+            });
+
+            // Re-append payload rows first (in order), then the remaining rows
+            data.items.forEach(function(item) {
+                const row = rowById[String(item.id)];
+                if (row) tbody.appendChild(row);
+            });
+            Array.from(tbody.querySelectorAll('tr[id^="income-item-"]')).forEach(function(row) {
+                if (!touched.has(row)) {
+                    tbody.appendChild(row);
+                }
+            });
+
+            console.log('[Dashboard RT] Income items reordered successfully');
         }
     };
 
@@ -1033,13 +1083,20 @@
         }
     });
 
-    // Listen for FlowGroup reorder events
-    document.addEventListener('realtime:flowgroups:reordered', function(event) {
-        console.log('[Dashboard RT] Received flowgroups:reordered event:', event.detail);
-        if (window.DashboardRealtime && window.DashboardRealtime.reorderFlowGroups) {
-            window.DashboardRealtime.reorderFlowGroups(event.detail.data);
+    // v1.8.1 (T18): listen for income item reorder events
+    document.addEventListener('realtime:income:items:reordered', function(event) {
+        console.log('[Dashboard RT] Received income:items:reordered event:', event.detail);
+        if (window.DashboardRealtime && window.DashboardRealtime.reorderIncomeItems) {
+            window.DashboardRealtime.reorderIncomeItems(event.detail.data, event.detail.actor);
         }
     });
+
+    // NOTE (v1.8.1 T17): FlowGroup reorder broadcasts are handled through
+    // RealtimeUI.handleFlowGroupReordered, which calls
+    // DashboardRealtime.reorderFlowGroups(groupsData) directly. There is
+    // deliberately no 'realtime:flowgroups:reordered' DOM listener here:
+    // RealtimeUI triggers 'realtime:flowgroup:reordered' (singular) and a
+    // duplicate listener would apply the same reorder twice.
 
     console.log('[Dashboard RT] Real-time updates initialized');
 })();

@@ -258,6 +258,22 @@ class FamilyConfiguration(models.Model):
         help_text=_("Display mode for bank reconciliation: general (family total) or detailed (per user)")
     )
 
+    # Credit card billing model boundary (v1.8.2). Periods starting on or
+    # after this date use the per-cycle model (each period copy of a card is
+    # its own bill, settled through the Paid toggle and counted in the
+    # period of payment). Earlier periods keep the legacy v1.7.x model
+    # (CLOSED button adds the card total to that period's expenses).
+    # NULL = every period uses the per-cycle model (families created after
+    # the migration).
+    card_cycle_start = models.DateField(
+        null=True, blank=True,
+        help_text=_("First period using the per-cycle credit card model (earlier periods use the legacy CLOSED model)")
+    )
+    card_cycle_migrated = models.BooleanField(
+        default=False,
+        help_text=_("Whether the credit card billing model boundary has been finalized for this family")
+    )
+
     def __str__(self):
         return f"Config for {self.family.name}"
 
@@ -387,10 +403,11 @@ class FlowGroup(models.Model):
         help_text=_("If True, this is a credit card group with special billing cycle handling")
     )
 
-    # NEW: Closed flag - for credit card groups, indicates if the bill is closed and paid
+    # NEW: Closed flag - for credit card groups, indicates if the bill cycle
+    # was closed by the user. Payment tracking lives in CreditCardBillPayment.
     closed = models.BooleanField(
         default=False,
-        help_text=_("For credit card groups: marks if the bill has been closed and paid")
+        help_text=_("For credit card groups: marks the bill cycle as closed (payments are tracked separately)")
     )
 
     # NEW: Credit card bill fields (v1.7.2 Credit Cards feature)
@@ -606,6 +623,97 @@ class InvestmentEvent(models.Model):
 
     def __str__(self):
         return f"{self.investment.name} {self.event_type} {self.amount}"
+
+
+class InvestmentAvailableBalance(models.Model):
+    """Money reserved for investing, stored per (family, currency).
+
+    One-way card (v1.8.1): deposits consume the stored amount; withdrawals
+    do NOT credit it back (they return the money to the dashboard as
+    realized income). Adults edit the stored value on the investments
+    screen; there is no backfill from historical transactions.
+    """
+
+    family = models.ForeignKey(
+        Family,
+        on_delete=models.CASCADE,
+        related_name='investment_available_balances'
+    )
+    currency = models.CharField(max_length=3)
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal('0.00')
+    )
+    updated_by = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='investment_available_balance_updates'
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['family', 'currency'],
+                name='unique_investment_available_balance'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.family} {self.currency}: {self.amount}"
+
+
+# --- Credit Card Bill Payments ---
+class CreditCardBillPayment(models.Model):
+    """Registry of a PAID credit-card bill cycle (v1.8.1).
+
+    One record per paid cycle: identifies the card by (family, name,
+    currency) - the same identity the billing lineage uses, so the record
+    survives period copies - plus the billing month, the server-computed
+    amount and the period in which the payment happened. Registry only: a
+    payment never creates FlowGroups/transactions nor touches bank balances.
+    """
+
+    family = models.ForeignKey(
+        Family,
+        on_delete=models.CASCADE,
+        related_name='credit_card_bill_payments'
+    )
+    card_name = models.CharField(max_length=255)
+    currency = models.CharField(max_length=3)
+    # Start date of the period whose card copy (= bill) this payment
+    # settles (v1.8.2: one bill per period copy).
+    bill_month = models.DateField(
+        help_text=_('Start date of the period whose card bill this payment settles.')
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    paid_in_period = models.DateField(
+        help_text=_('Period (start date) in which the payment was recorded.')
+    )
+    paid_by = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='credit_card_bill_payments'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-bill_month']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['family', 'card_name', 'currency', 'bill_month'],
+                name='unique_credit_card_bill_payment'
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.card_name} {self.bill_month:%Y-%m}: {self.amount} {self.currency}"
 
 
 # --- Shopping List Models ---

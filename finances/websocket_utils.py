@@ -187,6 +187,28 @@ class WebSocketBroadcaster:
         )
 
     @staticmethod
+    def broadcast_credit_card_bill_paid(card, paid_in_period, cycle_context=None, actor_user=None):
+        """Broadcast a card bill payment / reversal update (v1.8.2)."""
+        from .utils.credit_card_utils import (
+            _card_currency_code, build_card_cycle_context,
+        )
+        ctx = cycle_context or build_card_cycle_context(
+            card, card.family, paid_in_period)
+        data = {
+            'card_id': card.id,
+            'card_name': card.name,
+            'currency': _card_currency_code(card),
+            'paid_in_period': paid_in_period.isoformat(),
+            'card_cycle': ctx,
+        }
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=card.family.id,
+            message_type='credit_card_bill_paid',
+            data=data,
+            actor_user=actor_user
+        )
+
+    @staticmethod
     def _flowgroup_payload(flowgroup):
         """Build the shared FlowGroup broadcast payload."""
         from decimal import Decimal
@@ -205,9 +227,21 @@ class WebSocketBroadcaster:
         assigned_members = list(flowgroup.assigned_members.values_list('id', flat=True))
         assigned_children = list(flowgroup.assigned_children.values_list('id', flat=True))
 
+        is_cycle_card_container = False
+        if (
+            getattr(flowgroup, 'is_credit_card', False)
+            and flowgroup.linked_card_id is None
+            and flowgroup.family_id
+            and flowgroup.period_start_date
+        ):
+            from .utils.credit_card_utils import uses_cycle_model
+            is_cycle_card_container = uses_cycle_model(
+                flowgroup.family, flowgroup.period_start_date
+            )
+
         budgeted = flowgroup.budgeted_amount.amount if flowgroup.budgeted_amount else Decimal('0.00')
         budget_warning = False
-        if flowgroup.group_type in ['EXPENSE_MAIN', 'EXPENSE_SECONDARY']:
+        if not is_cycle_card_container and flowgroup.group_type in ['EXPENSE_MAIN', 'EXPENSE_SECONDARY']:
             budget_warning = estimated_total > budgeted
 
         # Issue #44 (comment 322): next-bill commitment travels with every
@@ -305,6 +339,26 @@ class WebSocketBroadcaster:
             'maturity_date': investment.maturity_date.isoformat() if investment.maturity_date else None,
             'ir_rate': str(investment.ir_rate),
         }
+
+    @staticmethod
+    def available_balance_payload(currency, available_balance):
+        """Canonical serialized form of one currency silo's stored Available
+        Investment Balance (used by the WebSocket broadcast AND the AJAX
+        responses)."""
+        return {
+            'currency': currency,
+            'available_balance': str(available_balance.quantize(Decimal('0.01'))),
+        }
+
+    @staticmethod
+    def broadcast_investment_balance_updated(family, currency, available_balance, actor_user=None):
+        """Broadcast the stored Available Investment Balance of one silo."""
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=family.id,
+            message_type='investment_balance_updated',
+            data=WebSocketBroadcaster.available_balance_payload(currency, available_balance),
+            actor_user=actor_user
+        )
 
     @staticmethod
     def broadcast_bank_balance_updated(bank_balance, actor_user):
@@ -424,6 +478,165 @@ class WebSocketBroadcaster:
             data={
                 'id': member_id,
                 'username': username,
+            },
+            actor_user=actor_user
+        )
+
+    # ==============================================
+    # SHOPPING LISTS (v1.8.1 T23)
+    # ==============================================
+
+    @staticmethod
+    def _shoplist_payload(shop_list):
+        """Canonical serialized form of a shopping list (list-level).
+
+        Carries everything the lists dashboard needs to upsert a list
+        card/row client-side: identity, name, currency silo, item count
+        and total. Single source of truth for shoplist_created /
+        shoplist_updated broadcasts.
+        """
+        from .views.views_utils import get_currency_symbol, money_to_decimal
+
+        item_count = shop_list.items.count()
+        total_amount = sum(
+            money_to_decimal(item.amount) for item in shop_list.items.all()
+        )
+        config = getattr(shop_list.family, 'configuration', None)
+        currency_code = shop_list.currency or (
+            config.base_currency if config else 'USD')
+
+        return {
+            'id': shop_list.id,
+            'name': shop_list.name,
+            'currency': currency_code,
+            'currency_symbol': get_currency_symbol(currency_code),
+            'item_count': item_count,
+            'total_amount': str(total_amount),
+            'is_shared': shop_list.is_shared,
+        }
+
+    @staticmethod
+    def _shoplist_item_payload(item):
+        """Canonical serialized form of one shopping list item.
+
+        Mirrors the save_shop_list_item_ajax AJAX response shape and adds
+        the parent list id plus the list aggregates so the lists dashboard
+        can update counts/totals without a refetch.
+        """
+        from urllib.parse import urlparse
+        from .views.views_utils import money_to_decimal
+
+        link_domain = ''
+        if item.link:
+            parsed = urlparse(item.link)
+            link_domain = parsed.netloc
+
+        shop_list = item.shop_list
+        item_count = shop_list.items.count()
+        total_amount = sum(
+            money_to_decimal(i.amount) for i in shop_list.items.all()
+        )
+        config = getattr(shop_list.family, 'configuration', None)
+        currency_code = shop_list.currency or (
+            config.base_currency if config else 'USD')
+
+        return {
+            'shop_list_id': shop_list.id,
+            'item_id': item.id,
+            'description': item.description,
+            'amount': str(money_to_decimal(item.amount)),
+            'currency': currency_code,
+            'link': item.link,
+            'link_domain': link_domain,
+            'realized': item.realized,
+            'order': item.order,
+            'list_item_count': item_count,
+            'list_total_amount': str(total_amount),
+        }
+
+    @staticmethod
+    def broadcast_shoplist_created(shop_list, actor_user):
+        """Broadcast a new (or cloned) shopping list"""
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=shop_list.family.id,
+            message_type='shoplist_created',
+            data=WebSocketBroadcaster._shoplist_payload(shop_list),
+            actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_shoplist_updated(shop_list, actor_user):
+        """Broadcast a shopping list metadata update (name/sharing)"""
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=shop_list.family.id,
+            message_type='shoplist_updated',
+            data=WebSocketBroadcaster._shoplist_payload(shop_list),
+            actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_shoplist_deleted(list_id, family_id, actor_user):
+        """Broadcast a shopping list deletion"""
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=family_id,
+            message_type='shoplist_deleted',
+            data={'id': list_id},
+            actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_shoplist_item_saved(item, actor_user):
+        """Broadcast a shopping list item create/update"""
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=item.shop_list.family.id,
+            message_type='shoplist_item_saved',
+            data=WebSocketBroadcaster._shoplist_item_payload(item),
+            actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_shoplist_item_deleted(item_id, shop_list, actor_user):
+        """Broadcast a shopping list item deletion.
+
+        Carries the post-delete list aggregates so the lists dashboard can
+        update counts/totals.
+        """
+        from .views.views_utils import get_currency_symbol, money_to_decimal
+
+        item_count = shop_list.items.count()
+        total_amount = sum(
+            money_to_decimal(i.amount) for i in shop_list.items.all()
+        )
+        config = getattr(shop_list.family, 'configuration', None)
+        currency_code = shop_list.currency or (
+            config.base_currency if config else 'USD')
+
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=shop_list.family.id,
+            message_type='shoplist_item_deleted',
+            data={
+                'shop_list_id': shop_list.id,
+                'item_id': item_id,
+                'currency': currency_code,
+                'currency_symbol': get_currency_symbol(currency_code),
+                'list_item_count': item_count,
+                'list_total_amount': str(total_amount),
+            },
+            actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_shoplist_items_reordered(shop_list, items_data, actor_user):
+        """Broadcast a shopping list item reorder.
+
+        ``items_data`` is the [{id, order}] sequence as saved.
+        """
+        WebSocketBroadcaster.broadcast_to_family(
+            family_id=shop_list.family.id,
+            message_type='shoplist_items_reordered',
+            data={
+                'shop_list_id': shop_list.id,
+                'items': items_data,
             },
             actor_user=actor_user
         )

@@ -41,6 +41,39 @@ def _resolve_linked_card(family, source_group, new_period_start):
     return find_card_in_period(family, source_group, new_period_start)
 
 
+def suppress_group_recreation(family, flow_group):
+    """Neutralize the recurring-recreation chain for a group about to be
+    deleted: unmark the group itself, unmark its fixed transactions and
+    unmark the most recent same-(name, currency) recurring group in a
+    previous period (with its fixed transactions). Callers still delete
+    the group afterwards. Mirrors the semantics of delete_flow_group_view.
+    """
+    if flow_group.is_recurring:
+        flow_group.is_recurring = False
+        flow_group.save()
+
+    Transaction.objects.filter(
+        flow_group=flow_group,
+        is_fixed=True
+    ).update(is_fixed=False)
+
+    previous_group = FlowGroup.objects.filter(
+        family=family,
+        name=flow_group.name,
+        currency=flow_group.currency,
+        period_start_date__lt=flow_group.period_start_date,
+        is_recurring=True
+    ).order_by('-period_start_date').first()
+
+    if previous_group:
+        previous_group.is_recurring = False
+        previous_group.save()
+        Transaction.objects.filter(
+            flow_group=previous_group,
+            is_fixed=True
+        ).update(is_fixed=False)
+
+
 def _get_previous_period_date(family, current_period_start):
     """
     Gets the start date of the immediate previous period from the database.
@@ -63,6 +96,29 @@ def _get_previous_period_date(family, current_period_start):
     ).order_by('-period_start_date').values_list('period_start_date', flat=True).first()
 
     return previous_period
+
+def _move_post_closing_transactions_between_periods(family, prev_period_date, new_period_date):
+    """Move post-closing direct card items from ``prev_period_date`` to ``new_period_date``."""
+    if not prev_period_date:
+        return 0
+    from .utils.credit_card_utils import (
+        move_post_closing_card_transactions, resolve_card_copy, uses_cycle_model,
+    )
+    if not uses_cycle_model(family, prev_period_date):
+        return 0
+    moved = 0
+    prev_cards = FlowGroup.objects.filter(
+        family=family,
+        period_start_date=prev_period_date,
+        is_credit_card=True,
+        linked_card__isnull=True,
+        due_day__isnull=False,
+    )
+    for prev_card in prev_cards:
+        next_card = resolve_card_copy(prev_card, new_period_date)
+        if next_card is not None:
+            moved += move_post_closing_card_transactions(prev_card, next_card=next_card)
+    return moved
 
 
 def ensure_recurring_data_for_period(family, period_start_date):
@@ -195,11 +251,28 @@ def ensure_recurring_data_for_period(family, period_start_date):
 
         created_groups += 1
 
-        # Replicate fixed transactions
+        # Replicate fixed transactions (exclude post-closing cycle-mode card items;
+        # those are moved directly as the same DB row below)
         fixed_transactions = Transaction.objects.filter(
             flow_group=source_group,
             is_fixed=True
         )
+        card_to_transfer = None
+        if (
+            source_group.is_credit_card
+            and source_group.linked_card_id is None
+            and source_group.due_day is not None
+        ):
+            from .utils.credit_card_utils import (
+                get_bill_closing_date, move_post_closing_card_transactions,
+                uses_cycle_model,
+            )
+            if uses_cycle_model(family, source_group.period_start_date):
+                closing_cutoff = get_bill_closing_date(
+                    source_group.due_day, source_group.period_start_date)
+                if closing_cutoff is not None:
+                    fixed_transactions = fixed_transactions.exclude(date__gt=closing_cutoff)
+                card_to_transfer = (source_group, new_group, move_post_closing_card_transactions)
 
         for source_transaction in fixed_transactions:
             new_date = _adjust_transaction_date(
@@ -222,6 +295,12 @@ def ensure_recurring_data_for_period(family, period_start_date):
 
             total_transactions += 1
 
+        if card_to_transfer is not None:
+            src_card, dst_card, move_fn = card_to_transfer
+            move_fn(src_card, next_card=dst_card)
+
+    _move_post_closing_transactions_between_periods(
+        family, previous_period_date, period_start_date)
     credit_interest_for_previous_period(family, period_start_date)
 
     return {
@@ -336,11 +415,28 @@ def replicate_recurring_flowgroups(family, new_period_start_date):
 
         created_groups.append(new_group)
 
-        # Now replicate fixed transactions from this group
+        # Now replicate fixed transactions from this group (exclude post-closing
+        # cycle-mode card items, which are transferred directly as the same DB row)
         fixed_transactions = Transaction.objects.filter(
             flow_group=source_group,
             is_fixed=True
         )
+        card_to_transfer = None
+        if (
+            source_group.is_credit_card
+            and source_group.linked_card_id is None
+            and source_group.due_day is not None
+        ):
+            from .utils.credit_card_utils import (
+                get_bill_closing_date, move_post_closing_card_transactions,
+                uses_cycle_model,
+            )
+            if uses_cycle_model(family, source_group.period_start_date):
+                closing_cutoff = get_bill_closing_date(
+                    source_group.due_day, source_group.period_start_date)
+                if closing_cutoff is not None:
+                    fixed_transactions = fixed_transactions.exclude(date__gt=closing_cutoff)
+                card_to_transfer = (source_group, new_group, move_post_closing_card_transactions)
 
         for source_transaction in fixed_transactions:
             # Calculate new date: preserve day, update month/year
@@ -364,6 +460,10 @@ def replicate_recurring_flowgroups(family, new_period_start_date):
             )
 
             total_transactions += 1
+
+        if card_to_transfer is not None:
+            src_card, dst_card, move_fn = card_to_transfer
+            move_fn(src_card, next_card=dst_card)
 
     credit_interest_for_previous_period(family, new_period_start_date)
 

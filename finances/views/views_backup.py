@@ -353,6 +353,14 @@ def restore_backup(request):
     if not result['success']:
         return JsonResponse(result, status=400 if 'corrupted' in result.get('error', '') else 500)
 
+    # Ensure post-update phase markers are cleared after any restore engine
+    # (SQLite / PostgreSQL .sql / JSON) so older backups run update scripts.
+    try:
+        from finances.models import UpdatePhaseState
+        UpdatePhaseState.objects.all().delete()
+    except Exception:
+        pass
+
     # Create JSON response
     response = JsonResponse(result)
 

@@ -1,9 +1,10 @@
 // finances/static/finances/js/currency_menu.js
-// Version: 20261114-001 - click-only menu on every device (issue #44
+// Version: 20261120-001 - default currency has no remove button (issue
+// #47); the remove handler also refuses the default code (backend 400s)
+// Previous: 20261114-001 - click-only menu on every device (issue #44
 // comment 324): hover no longer opens/closes; the menu opens by clicking
 // the multi-currency toggle inside the Dashboard pill and stays open
 // until a currency is picked or any other element is clicked
-// Previous: 20261112-001
 /**
  * Sidebar multi-currency menu (v1.8.0, reworked per issue #44 comments
  * 230 and 324).
@@ -133,10 +134,24 @@
         );
     }
 
+    function getDefaultCurrency() {
+        var cfg = document.getElementById('base-config');
+        return cfg ? (cfg.dataset.defaultCurrency || '') : '';
+    }
+
     function buildRemoveSection(current) {
         var i18n = getI18N();
         if (!current.length) return '';
+        var defaultCode = getDefaultCurrency();
         var rows = current.map(function (code) {
+            // Backend rejects default-currency removal; hide its remove button.
+            if (code === defaultCode) {
+                return (
+                    '<div class="flex items-center justify-between py-1">' +
+                    '<span class="text-sm font-semibold text-slate-700 dark:text-slate-200">' + code + '</span>' +
+                    '</div>'
+                );
+            }
             return (
                 '<div class="flex items-center justify-between py-1">' +
                 '<span class="text-sm font-semibold text-slate-700 dark:text-slate-200">' + code + '</span>' +
@@ -256,7 +271,8 @@
             openAddModal();
             return true;
         }
-        if (action === 'remove-currency' && canManage()) {
+        if (action === 'remove-currency' && canManage() &&
+            target.getAttribute('data-currency') !== getDefaultCurrency()) {
             removeCurrency(target.getAttribute('data-currency'));
             return true;
         }

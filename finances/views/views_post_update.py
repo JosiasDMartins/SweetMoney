@@ -27,6 +27,7 @@ The screen works without login because users may be unable to log in
 (login is strictly by email and emails may be missing at this point).
 """
 
+from datetime import date
 import json
 
 from django.contrib.auth import get_user_model
@@ -40,7 +41,7 @@ from django.utils.translation import gettext as _
 from django.views.decorators.http import require_GET, require_POST
 
 from ..context_processors import VERSION
-from ..models import Family, FamilyMember, SystemVersion, UpdatePhaseState
+from ..models import Family, FamilyConfiguration, FamilyMember, SystemVersion, UpdatePhaseState
 from ..post_update_steps import get_pending_steps
 from ..utils_user import build_admin_username, email_taken_by_non_admin
 from .views_updater import (
@@ -149,6 +150,7 @@ def post_update_view(request):
         'admins': _admins_payload(),
         'authed': bool(request.session.get('post_update_authed')),
         'family_id': request.session.get('post_update_family_id'),
+        'show_card_review_notice': bool(request.session.get('post_update_card_cycle_notice')),
     }
     return render(request, 'finances/post_update.html', context)
 
@@ -384,6 +386,54 @@ def post_update_save_emails(request):
 
 
 @require_POST
+def post_update_save_card_cycle(request):
+    """Apply the user-selected last legacy period for credit-card migration."""
+    from ..utils.credit_card_utils import apply_credit_card_cycle_boundary
+
+    data, error = _parse_json_body(request)
+    if error:
+        return error
+
+    selections = data.get('selections') or {}
+    if not isinstance(selections, dict):
+        return _json_error(_('Invalid period selection.'))
+
+    pending_configs = list(
+        FamilyConfiguration.objects
+        .filter(card_cycle_migrated=False, family__flow_groups__is_credit_card=True)
+        .select_related('family')
+        .distinct()
+        .order_by('id')
+    )
+
+    parsed = []
+    for cfg in pending_configs:
+        raw_val = selections.get(str(cfg.family_id))
+        if not raw_val:
+            return _json_error(_('Select a period for every family.'))
+        if raw_val == 'none':
+            last_legacy = None
+        else:
+            try:
+                last_legacy = date.fromisoformat(str(raw_val))
+            except ValueError:
+                return _json_error(_('Invalid period selection.'))
+        parsed.append((cfg.family, last_legacy))
+
+    with db_transaction.atomic():
+        for family, last_legacy in parsed:
+            apply_credit_card_cycle_boundary(family, last_legacy)
+
+    request.session['post_update_card_cycle_notice'] = True
+    pending = get_pending_steps()
+    return JsonResponse({
+        'success': True,
+        'pending_steps': [p['id'] for p in pending],
+        'complete': not pending,
+    })
+
+
+@require_POST
 def post_update_finalize(request):
     """Write the code version to the DB and unlock the system."""
     pending = get_pending_steps()
@@ -400,6 +450,9 @@ def post_update_finalize(request):
         return _redirect_to_post_update()
 
     with db_transaction.atomic():
+        FamilyConfiguration.objects.filter(card_cycle_migrated=False).update(
+            card_cycle_migrated=True
+        )
         SystemVersion.set_version(VERSION)
 
     for key in (
@@ -409,6 +462,7 @@ def post_update_finalize(request):
         'post_update_attempts',
         'post_update_results',
         'post_update_phase_ok',
+        'post_update_card_cycle_notice',
     ):
         request.session.pop(key, None)
 

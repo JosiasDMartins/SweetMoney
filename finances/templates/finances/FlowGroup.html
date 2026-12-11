@@ -37,6 +37,7 @@
           action="{% if flow_group.id %}{% url 'edit_flow_group' flow_group.id %}{% else %}{% url 'add_flow_group' %}{% endif %}" 
           data-flow-group-id="{{ flow_group.id|default:'NEW' }}" novalidate>
         {% csrf_token %}
+        <input type="hidden" name="allow_closed_edit" id="id_allow_closed_edit" value="0">
         {% if selected_period %}
         <input type="hidden" name="period" value="{{ selected_period }}">
         {% endif %}
@@ -84,8 +85,46 @@
                     </div>
                     {% endif %}
 
-                    {% if flow_group.is_credit_card and not is_new %}
-                    <!-- Closed Button -->
+                    {% if is_card_view and not is_new %}
+                    <!-- Paid Toggle Button + clickable paid bill indicator (cycle mode) -->
+                    {% if current_member.role != 'CHILD' %}
+                    <button type="button"
+                            data-action="pay-credit-card-bill"
+                            data-card-id="{{ flow_group.id }}"
+                            data-paid-state="{{ card_cycle.paid_toggle_on|yesno:'true,false' }}"
+                            id="pay-bill-btn"
+                            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 {% if card_cycle and card_cycle.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
+                            title="{% trans 'Register or revert bill payment' %}">
+                        <span class="material-symbols-outlined text-lg">payments</span>
+                        <span class="pay-bill-label text-sm font-medium">{% if card_cycle and card_cycle.paid_toggle_on %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
+                    </button>
+                    {% endif %}
+                    <span id="card-paid-bills-container" class="inline-flex items-center gap-1.5 flex-wrap">
+                        {% if card_cycle %}
+                            {% for p in card_cycle.payments_here %}
+                            <a href="{{ p.bill_url }}"
+                               data-paid-bill-link="{{ p.bill_period }}"
+                               class="card-paid-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300 border border-green-300 dark:border-green-700 font-medium text-xs hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors"
+                               title="{% trans 'Open paid bill' %}">
+                                <span class="material-symbols-outlined text-sm">check_circle</span>
+                                <span>{% trans "Paid" %}: {% trans "Bill" %} {{ p.bill_label }} ({{ currency_symbol }} {{ p.amount }})</span>
+                                <span class="material-symbols-outlined text-xs">open_in_new</span>
+                            </a>
+                            {% empty %}
+                            {% if card_cycle.bill_paid and card_cycle.bill_paid.paid_in_period != selected_period %}
+                            <a href="{{ card_cycle.bill_paid.paid_in_url }}"
+                               data-paid-period-link="{{ card_cycle.bill_paid.paid_in_period }}"
+                               class="card-bill-settled-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 font-medium text-xs hover:underline"
+                               title="{% trans 'View payment period' %}">
+                                <span class="material-symbols-outlined text-sm">task_alt</span>
+                                <span>{% trans "Paid in" %} {{ card_cycle.bill_paid.paid_in_label }}</span>
+                            </a>
+                            {% endif %}
+                            {% endfor %}
+                        {% endif %}
+                    </span>
+                    {% elif card_mode == 'legacy' and flow_group.is_credit_card and not is_new %}
+                    <!-- Legacy v1.7.X Closed Button -->
                     <button type="button"
                             data-action="toggle-creditcard-closed" data-current-state="{{ flow_group.closed|yesno:'true,false' }}"
                             id="closed-btn"
@@ -101,6 +140,19 @@
                         </span>
                     </button>
                     {% endif %}
+
+                    {% if is_bill_locked and not is_new and current_member.role != 'CHILD' %}
+                    <!-- Edit Closed/Paid Bill Button (desktop) -->
+                    <button type="button"
+                            data-action="toggle-edit-closed-bill"
+                            data-editing="false"
+                            id="edit-closed-bill-btn"
+                            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-amber-600 bg-transparent text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-all duration-200"
+                            title="{% trans 'Unlock this closed or paid bill to make corrections' %}">
+                        <span class="material-symbols-outlined text-lg">edit</span>
+                        <span class="edit-bill-label">{% trans "Edit Bill" %}</span>
+                    </button>
+                    {% endif %}
                 </div>
             </div>
             
@@ -114,6 +166,7 @@
                             {{ form.name }}
                         </div>
                     </div>
+                    {% if not is_card_view %}
                     <div style="flex: 0 1 150px; max-width: 100%; min-width: 0;">
                         <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.budgeted_amount.id_for_label }}">
                             {% trans "Budgeted Amount" %} ($)
@@ -125,6 +178,7 @@
                             {{ form.budgeted_amount }}
                         </div>
                     </div>
+                    {% endif %}
                     {% if is_card_view %}
                     <div style="flex: 0 1 110px; max-width: 100%; min-width: 0;">
                         <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.due_day.id_for_label }}">
@@ -156,8 +210,46 @@
                     </button>
                     {% endif %}
 
-                    {% if flow_group.is_credit_card and not is_new %}
-                    <!-- Closed Button -->
+                    {% if is_card_view and not is_new %}
+                    <!-- Paid Toggle Button + clickable paid bill indicator (cycle mode) -->
+                    {% if current_member.role != 'CHILD' %}
+                    <button type="button"
+                            data-action="pay-credit-card-bill"
+                            data-card-id="{{ flow_group.id }}"
+                            data-paid-state="{{ card_cycle.paid_toggle_on|yesno:'true,false' }}"
+                            id="pay-bill-btn-mobile"
+                            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 {% if card_cycle and card_cycle.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
+                            title="{% trans 'Register or revert bill payment' %}">
+                        <span class="material-symbols-outlined text-lg">payments</span>
+                        <span class="pay-bill-label text-sm font-medium">{% if card_cycle and card_cycle.paid_toggle_on %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
+                    </button>
+                    {% endif %}
+                    <span id="card-paid-bills-container-mobile" class="inline-flex items-center gap-1.5 flex-wrap">
+                        {% if card_cycle %}
+                            {% for p in card_cycle.payments_here %}
+                            <a href="{{ p.bill_url }}"
+                               data-paid-bill-link="{{ p.bill_period }}"
+                               class="card-paid-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300 border border-green-300 dark:border-green-700 font-medium text-xs hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors"
+                               title="{% trans 'Open paid bill' %}">
+                                <span class="material-symbols-outlined text-sm">check_circle</span>
+                                <span>{% trans "Paid" %}: {% trans "Bill" %} {{ p.bill_label }} ({{ currency_symbol }} {{ p.amount }})</span>
+                                <span class="material-symbols-outlined text-xs">open_in_new</span>
+                            </a>
+                            {% empty %}
+                            {% if card_cycle.bill_paid and card_cycle.bill_paid.paid_in_period != selected_period %}
+                            <a href="{{ card_cycle.bill_paid.paid_in_url }}"
+                               data-paid-period-link="{{ card_cycle.bill_paid.paid_in_period }}"
+                               class="card-bill-settled-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 font-medium text-xs hover:underline"
+                               title="{% trans 'View payment period' %}">
+                                <span class="material-symbols-outlined text-sm">task_alt</span>
+                                <span>{% trans "Paid in" %} {{ card_cycle.bill_paid.paid_in_label }}</span>
+                            </a>
+                            {% endif %}
+                            {% endfor %}
+                        {% endif %}
+                    </span>
+                    {% elif card_mode == 'legacy' and flow_group.is_credit_card and not is_new %}
+                    <!-- Legacy v1.7.X Closed Button -->
                     <button type="button"
                             data-action="toggle-creditcard-closed" data-current-state="{{ flow_group.closed|yesno:'true,false' }}"
                             id="closed-btn-mobile"
@@ -171,6 +263,19 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
                             </svg>
                         </span>
+                    </button>
+                    {% endif %}
+
+                    {% if is_bill_locked and not is_new and current_member.role != 'CHILD' %}
+                    <!-- Edit Closed/Paid Bill Button (mobile) -->
+                    <button type="button"
+                            data-action="toggle-edit-closed-bill"
+                            data-editing="false"
+                            id="edit-closed-bill-btn-mobile"
+                            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-amber-600 bg-transparent text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-all duration-200"
+                            title="{% trans 'Unlock this closed or paid bill to make corrections' %}">
+                        <span class="material-symbols-outlined text-lg">edit</span>
+                        <span class="edit-bill-label">{% trans "Edit Bill" %}</span>
                     </button>
                     {% endif %}
                 </div>
@@ -292,10 +397,12 @@
                             <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Credit Card" %}</span>
                         </label>
 
+                        {% if card_mode != 'legacy' %}
                         <div id="linked-card-container" class="w-full flex items-center gap-2 flex-wrap" style="display: {% if flow_group.is_credit_card and not is_card_view %}flex{% else %}none{% endif %};">
                             <label class="text-sm font-medium text-slate-700 dark:text-slate-300" for="id_linked_card">{% trans "Credit card" %}</label>
                             {{ form.linked_card }}
                         </div>
+                        {% endif %}
                     </div>
                     {% endif %}
                 </div>
@@ -319,6 +426,19 @@
 
 
             {% if flow_group %}
+            <div id="closed-bill-locked-banner" class="{% if not is_bill_locked %}hidden {% endif %}bg-slate-100 dark:bg-gray-800 border-l-4 border-slate-500 dark:border-slate-400 p-4 mb-6 rounded">
+                <div class="flex items-center gap-2 text-slate-700 dark:text-slate-200 text-sm font-medium">
+                    <span class="material-symbols-outlined text-lg text-slate-500 dark:text-slate-400">lock</span>
+                    <span>{% trans 'This bill is closed and locked for editing. Click "Edit Bill" above to make corrections.' %}</span>
+                </div>
+            </div>
+            <div id="editing-closed-bill-banner" class="hidden bg-amber-50 dark:bg-amber-900/20 border-l-4 border-amber-500 p-4 mb-6 rounded">
+                <div class="flex items-center gap-2 text-amber-800 dark:text-amber-200 text-sm font-medium">
+                    <span class="material-symbols-outlined text-lg">edit_note</span>
+                    <span>{% trans "Editing a closed/paid bill for corrections. Review the total after saving your changes." %}</span>
+                </div>
+            </div>
+            {% if not is_card_view %}
             <div id="budget-warning-container" class="{% if not budget_warning %}hidden{% endif %} bg-yellow-50 dark:bg-yellow-900/20 border-l-4 border-yellow-400 dark:border-yellow-500 p-4 mb-6 rounded">
                 <div class="flex">
                     <div class="flex-shrink-0">
@@ -331,6 +451,7 @@
                     </div>
                 </div>
             </div>
+            {% endif %}
 
             <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
 
@@ -348,6 +469,193 @@
                         </tr>
                     </thead>
                     <tbody id="expense-items-body" class="divide-y divide-gray-200 dark:divide-gray-700">
+                        {% if legacy_migration_sections %}
+                            {% for section in legacy_migration_sections %}
+                            <tr class="bill-section-header-row legacy-migration-header-row" data-legacy-header="{{ section.bill_month|date:'Y-m-d' }}">
+                                <td colspan="8" class="px-6 py-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2">
+                                            <span class="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">{% trans "Bill" %} {{ section.bill_label }}</span>
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">{% trans "Legacy migration" %}</span>
+                                        </div>
+                                        <span class="text-xs font-bold text-amber-800 dark:text-amber-300" data-legacy-subtotal="{{ section.bill_month|date:'Y-m-d' }}">{{ currency_symbol }} {{ section.total|floatformat:2|intcomma }}</span>
+                                    </div>
+                                </td>
+                            </tr>
+                            {% for transaction in section.transactions %}
+                            <tr id="item-{{ transaction.id }}"
+                                data-item-id="{{ transaction.id }}"
+                                data-mode="display"
+                                data-realized="{{ transaction.realized|yesno:'true,false' }}"
+                                data-fixed="{{ transaction.is_fixed|yesno:'true,false' }}"
+                                data-amount="{{ transaction.amount.amount|default:transaction.amount|default:'0.00' }}"
+                                data-bill-bucket="legacy_migration"
+                                data-legacy-month="{{ section.bill_month|date:'Y-m-d' }}"
+                                data-order="{{ forloop.counter }}"
+                                draggable="true"
+                                class="draggable-row swipeable-row legacy-migration-expense-row {% if transaction.realized %}row-realized{% else %}row-not-realized{% endif %} {% if transaction.is_fixed %}row-fixed{% endif %} hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                                <td class="px-2 py-4 text-center drag-handle-cell" data-row-id="item-{{ transaction.id }}">
+                                    {% if current_member.role != 'CHILD' %}
+                                    <div class="mobile-fixed-btn-container">
+                                        <button type="button"
+                                                data-action="toggle-transaction-fixed" data-row-id="item-{{ transaction.id }}"
+                                                class="mobile-fixed-btn {% if transaction.is_fixed %}active{% endif %}"
+                                                title="{% trans 'Mark as recurring expense' %}">
+                                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+                                                    d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
+                                            </svg>
+                                        </button>
+                                    </div>
+                                    {% endif %}
+                                    <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 drag-handle cursor-grab active:cursor-grabbing">drag_indicator</span>
+                                    <button type="button" data-action="save" data-row-id="item-{{ transaction.id }}" class="edit-save-icon" style="display: none;">
+                                        <span class="material-symbols-outlined text-green-500 text-2xl">check_circle</span>
+                                    </button>
+                                </td>
+                                <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">
+                                    {{ transaction.description }}
+                                </td>
+                                <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-edit hidden">
+                                    <input type="text" value="{{ transaction.description }}" data-field="description" maxlength="35" size="" class="border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
+                                </td>
+                                <td class="px-6 py-4 text-sm text-gray-500 cell-date-display">
+                                    <span class="date-full">{{ transaction.date|date:"Y-m-d" }}</span>
+                                    <span class="date-short">{{ transaction.date|date:"d/m" }}</span>
+                                </td>
+                                <td class="px-6 py-4 text-sm text-gray-500 cell-date-edit hidden">
+                                    <input type="date" value="{{ transaction.date|date:'Y-m-d' }}" data-field="date" class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-sm p-1 date-input-field">
+                                </td>
+                                <td class="px-6 py-4 text-sm text-gray-500 cell-member-display" data-member-id="{{ transaction.member.id }}">
+                                    {{ transaction.member.user.username }}
+                                </td>
+                                <td class="px-6 py-2 cell-member-edit hidden">
+                                    <select data-field="member_id" class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:ring-0 focus:border-primary text-sm p-1">
+                                        {% for member in family_members %}
+                                            {% if member_role_for_period == 'ADMIN' or member.role != 'ADMIN' %}
+                                                <option value="{{ member.id }}" {% if member.id == transaction.member.id %}selected{% endif %}>{{ member.user.username }}</option>
+                                            {% endif %}
+                                        {% endfor %}
+                                    </select>
+                                </td>
+                                <td class="px-6 py-4 mobile-hide-column">
+                                    <div class="flex items-center justify-center w-full">
+                                        <button type="button" data-toggle="realized" data-item-id="item-{{ transaction.id }}" data-current-state="{{ transaction.realized|yesno:'true,false' }}" class="realized-toggle relative inline-block w-10 h-6 transition duration-200 ease-in-out rounded-full cursor-pointer {% if transaction.realized %}bg-green-500{% else %}bg-gray-300 dark:bg-gray-600{% endif %}">
+                                            <span class="absolute left-1 top-1 inline-block w-4 h-4 transition-transform duration-200 ease-in-out transform bg-white rounded-full {% if transaction.realized %}translate-x-4{% endif %}"></span>
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="px-6 py-4 mobile-hide-column">
+                                    <div class="flex items-center justify-center w-full">
+                                        {% if current_member.role != 'CHILD' %}
+                                        <button type="button"
+                                                data-action="toggle-fixed" data-item-id="item-{{ transaction.id }}"
+                                                class="fixed-toggle-btn inline-flex items-center justify-center w-8 h-8 rounded transition-all duration-200 {% if transaction.is_fixed %}bg-blue-600 text-white hover:bg-blue-700{% else %}bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 hover:bg-blue-200 dark:hover:bg-blue-900/30{% endif %}"
+                                                title="{% trans 'Mark as recurring expense' %}">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
+                                            </svg>
+                                        </button>
+                                        {% endif %}
+                                    </div>
+                                </td>
+                                <td class="px-6 py-4 text-right text-primary cell-budget-display amount-cell-with-actions">
+                                    {{ transaction.amount|format_money:currency_symbol }}
+                                    <div class="mobile-actions-btns">
+                                        <button type="button" data-action="edit" data-row-id="item-{{ transaction.id }}" class="mobile-action-btn edit-btn">
+                                            <span class="material-symbols-outlined">edit</span>
+                                        </button>
+                                        <button type="button" data-action="delete" data-row-id="item-{{ transaction.id }}" class="mobile-action-btn delete-btn">
+                                            <span class="material-symbols-outlined">delete</span>
+                                        </button>
+                                    </div>
+                                </td>
+                                <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
+                                    <input type="text" inputmode="decimal" value="{{ transaction.amount.amount|default:transaction.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
+                                    <div class="actions-display">
+                                        <button type="button" data-action="edit" data-row-id="item-{{ transaction.id }}" class="p-1 text-slate-500 hover:text-primary"><span class="material-symbols-outlined text-lg">edit</span></button>
+                                        <button type="button" data-action="delete" data-row-id="item-{{ transaction.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">delete</span></button>
+                                    </div>
+                                    <div class="actions-edit hidden space-x-2">
+                                        <button type="button" data-action="save" data-row-id="item-{{ transaction.id }}" class="p-1 text-primary hover:text-primary/80"><span class="material-symbols-outlined text-lg">check</span></button>
+                                        <button type="button" data-action="cancel" data-row-id="item-{{ transaction.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
+                                    </div>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                            {% for item in section.linked_transactions %}
+                            {% with t=item.transaction %}
+                            <tr id="item-{{ t.id }}"
+                                data-item-id="{{ t.id }}"
+                                data-mode="display"
+                                data-readonly="true"
+                                data-realized="{{ t.realized|yesno:'true,false' }}"
+                                data-bill-bucket="legacy_migration"
+                                data-legacy-month="{{ section.bill_month|date:'Y-m-d' }}"
+                                data-amount="{{ t.amount.amount|default:t.amount|default:'0.00' }}"
+                                draggable="false"
+                                class="linked-expense-row legacy-migration-expense-row {% if t.realized %}row-realized{% else %}row-not-realized{% endif %}">
+                                <td class="px-2 py-4 text-center"></td>
+                                <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">
+                                    {{ t.description }}
+                                    {% if item.origin_group %}
+                                    <a href="{{ item.origin_url }}" class="linked-origin-badge block text-xs text-amber-600 dark:text-amber-400 font-medium mt-1" title="{% trans 'Open origin Flow Group' %}">
+                                        <span class="material-symbols-outlined text-sm align-middle">folder</span>
+                                        <span class="align-middle">&larr; {{ item.origin_group.name }}</span>
+                                    </a>
+                                    {% endif %}
+                                </td>
+                                <td class="px-6 py-4 text-sm text-gray-500 cell-date-display">
+                                    <span class="date-full">{{ t.date|date:"Y-m-d" }}</span>
+                                    <span class="date-short">{{ t.date|date:"d/m" }}</span>
+                                </td>
+                                <td class="px-6 py-4 text-sm text-gray-500 cell-member-display" data-member-id="{{ t.member.id }}">
+                                    {{ t.member.user.username }}
+                                </td>
+                                <td class="px-6 py-4 mobile-hide-column">
+                                    <div class="flex items-center justify-center w-full">
+                                        {% if t.realized %}
+                                        <span class="material-symbols-outlined text-green-500">check_circle</span>
+                                        {% else %}
+                                        <span class="material-symbols-outlined text-gray-400">cancel</span>
+                                        {% endif %}
+                                    </div>
+                                </td>
+                                <td class="px-6 py-4 mobile-hide-column"></td>
+                                <td class="px-6 py-4 text-right text-primary cell-budget-display amount-cell-with-actions">
+                                    {{ t.amount|format_money:currency_symbol }}
+                                </td>
+                                <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
+                                    <input type="text" inputmode="decimal" value="{{ t.amount.amount|default:t.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" tabindex="-1" readonly>
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
+                                    <div class="actions-display">
+                                        <span class="material-symbols-outlined text-lg text-slate-400" title="{% trans 'Read-only transaction' %}">lock</span>
+                                        {% if item.origin_url %}
+                                        <a href="{{ item.origin_url }}" class="p-1 text-slate-500 hover:text-primary" title="{% trans 'Open origin Flow Group' %}"><span class="material-symbols-outlined text-lg">north_east</span></a>
+                                        {% endif %}
+                                    </div>
+                                </td>
+                            </tr>
+                            {% endwith %}
+                            {% endfor %}
+                            {% endfor %}
+                            <tr class="bill-section-header-row current-bill-header-row">
+                                <td colspan="8" class="px-6 py-2.5">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2">
+                                            <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{% trans "Bill" %} {{ card_bill_label }}</span>
+                                            {% if card_closing_date %}
+                                            <span class="text-xs text-slate-500 dark:text-slate-400">({{ card_closing_date }})</span>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endif %}
                         {% for transaction in transactions %}
                         <tr id="item-{{ transaction.id }}"
                             data-item-id="{{ transaction.id }}"
@@ -355,9 +663,11 @@
                             data-realized="{{ transaction.realized|yesno:'true,false' }}"
                             data-fixed="{{ transaction.is_fixed|yesno:'true,false' }}"
                             data-amount="{{ transaction.amount.amount|default:transaction.amount|default:'0.00' }}"
+                            data-bill-bucket="{% if transaction.id in next_bill_tx_ids %}next{% else %}current{% endif %}"
                             data-order="{{ forloop.counter }}"
                             draggable="true"
-                            class="draggable-row swipeable-row {% if transaction.realized %}row-realized{% else %}row-not-realized{% endif %} {% if transaction.is_fixed %}row-fixed{% endif %} hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                            {% if transaction.id in next_bill_tx_ids %}title="{% trans 'Next bill' %}"{% endif %}
+                            class="draggable-row swipeable-row {% if transaction.id in next_bill_tx_ids %}next-bill-expense-row{% endif %} {% if transaction.realized %}row-realized{% else %}row-not-realized{% endif %} {% if transaction.is_fixed %}row-fixed{% endif %} hover:bg-slate-50 dark:hover:bg-gray-700/50">
 
                             <td class="px-2 py-4 text-center drag-handle-cell" data-row-id="item-{{ transaction.id }}">
                                 <!-- Mobile Fixed Button (hidden behind row, revealed on swipe right) -->
@@ -379,7 +689,9 @@
                                     <span class="material-symbols-outlined text-green-500 text-2xl">check_circle</span>
                                 </button>
                             </td>
-                            <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">{{ transaction.description }}</td>
+                            <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">
+                                {{ transaction.description }}
+                            </td>
                             <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-edit hidden">
                                 <input type="text" value="{{ transaction.description }}" data-field="description" maxlength="35" size="" class="border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
                             </td>
@@ -457,7 +769,7 @@
                             </td>
                         </tr>
                         {% empty %}
-                        {% if not linked_transactions %}
+                        {% if not linked_transactions and not legacy_migration_sections %}
                         <tr id="empty-state-row">
                             <td colspan="8" class="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
                                 {% trans "No transactions found for this Flow Group." %}
@@ -473,9 +785,11 @@
                             data-mode="display"
                             data-readonly="true"
                             data-realized="{{ t.realized|yesno:'true,false' }}"
+                            data-bill-bucket="{{ item.bill_bucket|default:'current' }}"
                             data-amount="{{ t.amount.amount|default:t.amount|default:'0.00' }}"
                             draggable="false"
-                            class="{% if item.origin_group %}linked-expense-row{% else %}carryover-expense-row{% endif %} {% if t.realized %}row-realized{% else %}row-not-realized{% endif %}">
+                            {% if item.bill_bucket == 'next' %}title="{% trans 'Next bill' %}"{% endif %}
+                            class="linked-expense-row {% if item.bill_bucket == 'next' %}next-bill-expense-row{% endif %} {% if t.realized %}row-realized{% else %}row-not-realized{% endif %}">
                             <td class="px-2 py-4 text-center"></td>
                             <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">
                                 {{ t.description }}
@@ -694,12 +1008,25 @@
      data-currency-symbol="{{ currency_symbol|default:'$' }}"
      data-member-role-for-period="{{ member_role_for_period }}"
      data-selected-period="{{ selected_period|default:'' }}"
+     data-active-currency="{{ active_currency|default:'' }}"
      data-flow-group-id="{{ flow_group.id|default:'NEW' }}"
      data-owner-id="{% if flow_group_owner %}{{ flow_group_owner.id }}{% endif %}"
      data-is-credit-card="{% if flow_group.is_credit_card %}true{% else %}false{% endif %}"
      data-is-card-view="{% if is_card_view %}true{% else %}false{% endif %}"
+     data-card-mode="{{ card_mode|default:'cycle' }}"
+     data-card-closing-date="{{ card_closing_date|default:'' }}"
+     data-card-next-bill-default-date="{{ card_next_bill_default_date|default:'' }}"
+     data-can-add-next-bill="{% if can_add_next_bill %}true{% else %}false{% endif %}"
+     data-is-bill-locked="{% if is_bill_locked %}true{% else %}false{% endif %}"
+     data-can-edit-closed-bill="{% if not is_new and current_member.role != 'CHILD' %}true{% else %}false{% endif %}"
      data-is-closed="{% if flow_group.is_credit_card and flow_group.closed %}true{% else %}false{% endif %}"
+     data-i18n-edit-bill="{% trans 'Edit Bill' %}"
+     data-i18n-edit-bill-title="{% trans 'Unlock this closed or paid bill to make corrections' %}"
+     data-i18n-lock-bill="{% trans 'Lock Bill' %}"
+     data-i18n-locked="{% trans 'Locked' %}"
      data-i18n-next-bill="{% trans 'Next bill:' %}"
+     data-i18n-closed-bill-date-error="{% trans 'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.' %}"
+     data-i18n-moved-to-next-bill="{% trans 'Item added to Next Bill (%(period)s).' %}"
 
      data-url-toggle-kids-group-realized="{% url 'toggle_kids_group_realized_ajax' %}"
      data-url-toggle-flowgroup-recurring="{% url 'toggle_flowgroup_recurring_ajax' %}"
@@ -710,6 +1037,8 @@
      data-url-reorder-flow-items="{% url 'reorder_flow_items_ajax' %}"
      data-url-delete-flow-group="{% url 'delete_flow_group' flow_group.id|default:0 %}"
      data-url-credit-card-list="{% url 'list_credit_cards_ajax' %}"
+     data-url-credit-card-closed-cycles="{% url 'list_credit_card_closed_cycles_ajax' %}"
+     data-url-credit-card-mark-bill-paid="{% url 'mark_credit_card_bill_paid_ajax' %}"
      data-url-dashboard="{% url 'dashboard' %}{% if selected_period %}?period={{ selected_period }}{% endif %}"
 
      data-i18n-budget-warning="{% trans 'Budget Warning:' %}"
@@ -759,17 +1088,110 @@
 
 <!-- Mobile-specific CSS -->
 <style>
-    /* Inherited read-only rows (linked groups + other-period card copies).
+    /* Inherited read-only rows (same-period linked groups).
        !important beats Tailwind divide-* border colors and row status backgrounds. */
-    .linked-expense-row,
-    .carryover-expense-row {
+    .linked-expense-row {
         border-left: 4px solid #F59E0B !important;
         background-color: rgba(245, 158, 11, 0.06) !important;
     }
 
-    .dark .linked-expense-row,
-    .dark .carryover-expense-row {
+    .dark .linked-expense-row {
         background-color: rgba(245, 158, 11, 0.08) !important;
+    }
+
+    /* Post-closing items staged for Next Bill before the next period opens */
+    .next-bill-expense-row {
+        border-left: 4px solid #D4AF37 !important;
+        background-color: rgba(234, 179, 8, 0.14) !important;
+    }
+
+    .next-bill-expense-row .cell-description-display,
+    .next-bill-expense-row .cell-budget-display {
+        color: #A16207 !important;
+    }
+
+    .dark .next-bill-expense-row {
+        border-left: 4px solid #FACC15 !important;
+        background-color: rgba(234, 179, 8, 0.18) !important;
+    }
+
+    .dark .next-bill-expense-row .cell-description-display,
+    .dark .next-bill-expense-row .cell-budget-display {
+        color: #FDE047 !important;
+    }
+
+    .bill-section-header-row {
+        background-color: #f8fafc;
+        border-top: 1px solid #e2e8f0;
+        border-bottom: 1px solid #e2e8f0;
+    }
+
+    .dark .bill-section-header-row {
+        background-color: rgba(30, 41, 59, 0.85);
+        border-color: #334155;
+    }
+
+    .legacy-migration-header-row {
+        background-color: rgba(245, 158, 11, 0.12);
+        border-left: 4px solid #d97706 !important;
+    }
+
+    .dark .legacy-migration-header-row {
+        background-color: rgba(217, 119, 6, 0.18);
+        border-left: 4px solid #f59e0b !important;
+    }
+
+    .current-bill-header-row {
+        border-left: 4px solid #0284c7 !important;
+    }
+
+    .legacy-migration-expense-row {
+        border-left: 4px solid #f59e0b !important;
+        background-color: rgba(245, 158, 11, 0.05) !important;
+    }
+
+    .dark .legacy-migration-expense-row {
+        border-left: 4px solid #d97706 !important;
+        background-color: rgba(217, 119, 6, 0.08) !important;
+    }
+
+    /* Visually unmistakable locked rows on closed/paid bills */
+    .row-bill-locked {
+        border-left: 4px solid #94a3b8 !important;
+        background-color: rgba(148, 163, 184, 0.16) !important;
+        cursor: not-allowed !important;
+    }
+
+    .dark .row-bill-locked {
+        border-left: 4px solid #64748b !important;
+        background-color: rgba(15, 23, 42, 0.55) !important;
+    }
+
+    .row-bill-locked td {
+        opacity: 0.72;
+    }
+
+    .row-bill-locked td:last-child {
+        opacity: 1;
+    }
+
+    .row-lock-indicator {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        padding: 0.15rem 0.45rem;
+        border-radius: 0.375rem;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background-color: rgba(148, 163, 184, 0.25);
+        color: #475569;
+        border: 1px solid rgba(100, 116, 139, 0.35);
+    }
+
+    .dark .row-lock-indicator {
+        background-color: rgba(71, 85, 105, 0.5);
+        color: #cbd5e1;
+        border-color: rgba(148, 163, 184, 0.35);
     }
 
     /* Hide Realized and Actions columns on mobile */
@@ -1207,8 +1629,36 @@
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external files -->
 <script src="{% static 'finances/js/utils.js' %}?v=20260219-6" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261110-001" defer></script>
-<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261112-001" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261111-001" defer></script>
+<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261211-001" defer></script>
+<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261209-006" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261209-005" defer></script>
+
+<script type="application/json" id="credit-cards-i18n">
+{
+    "save": "{% trans 'Save' %}",
+    "cancel": "{% trans 'Cancel' %}",
+    "errorNetwork": "{% trans 'Network error. Please try again.' %}",
+    "billPaid": "{% trans 'Paid' %}",
+    "payAction": "{% trans 'Pay' %}",
+    "paidIn": "{% trans 'Paid in' %}",
+    "billLabel": "{% trans 'Bill' %}",
+    "unpaid": "{% trans 'unpaid' %}",
+    "billOpen": "{% trans 'Open' %}",
+    "billPaidHere": "{% trans 'Paid here' %}",
+    "openPaidBill": "{% trans 'Open paid bill' %}",
+    "viewPaymentPeriod": "{% trans 'View payment period' %}",
+    "payBill": "{% trans 'Register or revert bill payment' %}",
+    "payBillTitle": "{% trans 'Credit card bill payment' %}",
+    "selectBillsTitle": "{% trans 'Select the bill(s) to mark as paid in %(period)s' %}",
+    "confirmPayment": "{% trans 'Save payment' %}",
+    "revertAllPayments": "{% trans 'Revert payment' %}",
+    "selectedTotal": "{% trans 'Selected total' %}",
+    "noneSelectedRevert": "{% trans 'No bills selected (saving will revert payments in this period)' %}",
+    "noPayableBills": "{% trans 'No bills available for payment in this period.' %}",
+    "alreadyPaidInOtherPeriod": "{% trans 'The bill for this period was already paid in %(period)s.' %}",
+    "openPaymentPeriod": "{% trans 'Open payment period' %}",
+    "errorMissingPeriod": "{% trans 'Could not determine the payment period.' %}"
+}
+</script>
 
 {% endblock content %}

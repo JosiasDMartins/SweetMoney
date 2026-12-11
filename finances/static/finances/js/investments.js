@@ -3,7 +3,14 @@
 // ============================================
 // Grid rendering helpers, Add/Edit/Deposit/Withdraw modals (GenericModal),
 // realtime updates. CSP compliant: no inline handlers, no native alert().
-// Version: 20261116-001 - rate/IR inputs hard-capped at XXX.YY (issue #44
+// Version: 20261130-002 - deposits consume the stored Available Investment
+// Balance (no dashboard FlowGroup; modal checkbox removed); summary cards
+// one pair per currency with investments (keyed ids, ?currency= refresh);
+// edit-available modal updates the actor's cards from the AJAX response
+// Previous: 20261130-001 - money inputs open the shared calculator (T10:
+// calculator.js loaded by invest.html + FinancesCalculator.init on the
+// amount selector, same contract as dashboard/FlowGroup)
+// Previous: 20261116-001 - rate/IR inputs hard-capped at XXX.YY (issue #44
 // comment 333): max 3 integer digits + 2 decimals, plus card/detail rate
 // display normalized to 2 decimals
 // Previous: 20261114-002 - country-fixed currency field hard-locked (disabled
@@ -73,6 +80,9 @@
         }
         if (input && window.initializeCursorPositioning) {
             window.initializeCursorPositioning('input[data-field="amount"]');
+        }
+        if (window.FinancesCalculator) {
+            window.FinancesCalculator.init('input[data-field="amount"]');
         }
         capRateFields();
         return input;
@@ -214,34 +224,98 @@
     }
 
     // ============================================================
-    // Summaries: active-currency silo only
+    // Available Investment Balance editor (stored value, v1.8.1)
+    // ============================================================
+
+    function updateAvailableCard(currency, value) {
+        updateSiloCards(currency, value, null);
+    }
+
+    function openEditAvailableModal(currency) {
+        var suffix = '?currency=' + encodeURIComponent(currency);
+        ajaxGet(config.dataset.ajaxUrl + suffix).then(function (res) {
+            var current = (res.ok && res.data && res.data.available_balance) || '0.00';
+            window.GenericModal.show({
+                type: 'info',
+                title: i18n.editAvailableBalance + ' (' + currency + ')',
+                message: inlineErrorBox()
+                    + fieldRow(i18n.amount, moneyInput('invest-available-amount', current)),
+                buttons: [
+                    {
+                        text: i18n.save,
+                        className: 'bg-green-600 hover:bg-green-700 text-white',
+                        primary: true,
+                        onClick: function () { submitEditAvailable(currency); }
+                    },
+                    cancelBtn()
+                ]
+            });
+            mountMoneyField(document);
+        }).catch(function () {
+            window.GenericModal.alert(i18n.networkError);
+        });
+    }
+
+    function submitEditAvailable(currency) {
+        var raw = rawAmount(document.getElementById('invest-available-amount'));
+        if (isNaN(raw) || raw < 0) {
+            showFormError(i18n.amountRequired);
+            return;
+        }
+        ajaxPost(config.dataset.urlEditAvailable, { currency: currency, amount: raw })
+            .then(function (res) {
+                if (!res.ok) {
+                    showFormError((res.data && res.data.error) || i18n.networkError);
+                    return;
+                }
+                // Actor's own card updates from the AJAX response, not the broadcast
+                updateAvailableCard(currency, res.data.available_balance);
+                window.GenericModal.close();
+            }).catch(function () {
+                showFormError(i18n.networkError);
+            });
+    }
+
+    // ============================================================
+    // Summaries: one card pair per currency silo (v1.8.1)
     // ============================================================
 
     function activeCurrency() {
         return config.dataset.activeCurrency || '';
     }
 
+    function updateSiloCards(currency, availableBalance, totalInvested) {
+        var symbol = symbolFor(currency);
+        var available = document.getElementById('available-balance-' + currency);
+        if (available && availableBalance !== undefined && availableBalance !== null) {
+            available.textContent = symbol + ' ' + formatNumber(availableBalance);
+        }
+        var total = document.getElementById('total-invested-' + currency);
+        if (total && totalInvested !== undefined && totalInvested !== null) {
+            total.textContent = symbol + ' ' + formatNumber(totalInvested);
+        }
+    }
+
     function refreshSummaries(changedCurrency) {
-        if (changedCurrency && changedCurrency !== activeCurrency()) return;
-        var periodParam = new URLSearchParams(window.location.search).get('period');
-        var suffix = periodParam ? '?period=' + encodeURIComponent(periodParam) : '';
-        var symbol = symbolFor(activeCurrency());
-        ajaxGet(config.dataset.ajaxUrl + suffix)
-            .then(function (res) {
+        function refreshOne(currency) {
+            var query = '?currency=' + encodeURIComponent(currency);
+            ajaxGet(config.dataset.ajaxUrl + query).then(function (res) {
                 if (!res.ok || !res.data || res.data.status !== 'success') return;
-                var el = document.getElementById('available-balance');
-                if (el) {
-                    el.textContent = symbol + ' ' + formatNumber(res.data.available_balance);
-                }
+                updateSiloCards(res.data.currency, res.data.available_balance, res.data.total_invested);
             }).catch(function () { /* realtime-only refresh */ });
-        ajaxGet(config.dataset.urlList).then(function (res) {
-            if (!res.ok || !res.data || res.data.status !== 'success') return;
-            var el = document.getElementById('total-invested');
-            if (el) {
-                el.textContent = (res.data.currency_symbol || symbol) + ' '
-                    + formatNumber(res.data.total_invested);
-            }
-        }).catch(function () { /* realtime-only refresh */ });
+        }
+        if (changedCurrency) {
+            refreshOne(changedCurrency);
+            return;
+        }
+        var seen = {};
+        var silos = document.querySelectorAll('[data-silo-currency]');
+        for (var i = 0; i < silos.length; i++) {
+            var code = silos[i].getAttribute('data-silo-currency');
+            if (!code || seen[code]) continue;
+            seen[code] = true;
+            refreshOne(code);
+        }
     }
 
     // ============================================================
@@ -567,12 +641,7 @@
             type: 'info',
             title: i18n.deposit + ' (' + currency + ')',
             message: inlineErrorBox()
-                + fieldRow(i18n.amount, moneyInput('invest-amount', ''))
-                + '<div class="flex items-center gap-2 text-left mb-1">'
-                + '<input type="checkbox" id="invest-deduct" checked '
-                + 'class="h-4 w-4 rounded border-slate-300 text-green-600 focus:ring-green-500">'
-                + '<label for="invest-deduct" class="text-sm text-slate-700 dark:text-slate-200">' + esc(i18n.deduct) + '</label>'
-                + '</div>',
+                + fieldRow(i18n.amount, moneyInput('invest-amount', '')),
             buttons: [
                 {
                     text: i18n.confirm,
@@ -592,20 +661,17 @@
             showFormError(i18n.amountRequired);
             return;
         }
-        var deduct = !!(document.getElementById('invest-deduct') || {}).checked;
-        ajaxPost('/api/investments/deposit/' + id + '/', {
-            amount: amount,
-            deduct_from_available: deduct
-        }).then(function (res) {
-            if (!res.ok) {
-                showFormError((res.data && res.data.error) || i18n.networkError);
-                return;
-            }
-            upsertCard(res.data.investment);
-            window.GenericModal.close();
-        }).catch(function () {
-            showFormError(i18n.networkError);
-        });
+        ajaxPost('/api/investments/deposit/' + id + '/', { amount: amount })
+            .then(function (res) {
+                if (!res.ok) {
+                    showFormError((res.data && res.data.error) || i18n.networkError);
+                    return;
+                }
+                upsertCard(res.data.investment);
+                window.GenericModal.close();
+            }).catch(function () {
+                showFormError(i18n.networkError);
+            });
     }
 
     function openWithdrawModal(id, currency) {
@@ -667,6 +733,10 @@
             openWithdrawModal(target.getAttribute('data-id'), target.getAttribute('data-currency'));
             return true;
         }
+        if (action === 'invest-edit-available') {
+            openEditAvailableModal(target.getAttribute('data-currency'));
+            return true;
+        }
         return false;
     }
 
@@ -682,6 +752,11 @@
             var inv = payload && payload.data ? payload.data : payload;
             if (!inv || !inv.id) return;
             upsertCard(inv);
+        });
+        window.wsManager.registerHandler('investment_balance_updated', function (payload) {
+            var data = payload && payload.data ? payload.data : payload;
+            if (!data || !data.currency) return;
+            updateAvailableCard(data.currency, data.available_balance);
         });
     }
 

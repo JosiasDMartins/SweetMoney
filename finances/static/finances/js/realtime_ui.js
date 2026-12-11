@@ -1,6 +1,7 @@
 /**
  * Real-time UI Updates Handler
  * Handles WebSocket broadcast messages and updates the UI accordingly
+ * Version: 20261202-001 - T18: dispatch flow item / income item reorder events
  *
  * Security: Uses textContent (never innerHTML) to prevent XSS attacks
  * Compatibility: Works with all pages (dashboard, flowgroup, bank_reconciliation)
@@ -344,6 +345,20 @@
         if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.reorderFlowGroups) {
             window.DashboardRealtime.reorderFlowGroups(data.data.groups);
         }
+    };
+
+    // v1.8.1 (T18): items reordered inside a FlowGroup. Page module
+    // (FlowGroup_realtime.js) listens for the DOM event below.
+    window.RealtimeUI.handleFlowItemsReordered = function(data) {
+        console.log('[RealtimeUI] Flow items reordered:', data);
+        triggerCustomEvent('realtime:flowgroup:items:reordered', data);
+    };
+
+    // v1.8.1 (T18): income items reordered on the dashboard. Page module
+    // (dashboard_realtime.js) listens for the DOM event below.
+    window.RealtimeUI.handleIncomeItemsReordered = function(data) {
+        console.log('[RealtimeUI] Income items reordered:', data);
+        triggerCustomEvent('realtime:income:items:reordered', data);
     };
 
     // ==============================================

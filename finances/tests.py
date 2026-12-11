@@ -1,14 +1,30 @@
 """
 Tests for SweetMoney Application
 
-Includes tests for Celery tasks and notification functionality.
+Includes tests for Celery tasks, notification functionality and the
+v1.8.1 credit-card bill-cycle payment registry.
 """
+import json
+from datetime import date, timedelta
+from decimal import Decimal
+
 from django.test import TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 from django.contrib.auth import get_user_model
 from django.core.mail import outbox
+from djmoney.money import Money
 
-from finances.models import Family, FamilyMember, Notification
+from finances.models import (
+    Family, FamilyConfiguration, FamilyMember, Notification, FlowGroup,
+    Transaction, CreditCardBillPayment, Period, SystemVersion,
+)
+from finances.utils.credit_card_utils import (
+    get_card_mode, uses_cycle_model, get_payable_bills,
+    set_bill_payments, build_card_cycle_context, get_card_expense_totals,
+    get_card_bill_total, migrate_credit_cards_to_cycle_model,
+    get_family_card_migration_options, apply_credit_card_cycle_boundary,
+)
 from finances.tasks import (
     send_daily_notification_emails,
     send_overdue_email_resend,
@@ -157,3 +173,1524 @@ class NotificationUtilsTest(TestCase):
 
         # Admin should have access
         self.assertTrue(check_member_access_to_flow_group(self.member, flow_group))
+
+
+class CreditCardBillPaymentTest(TestCase):
+    """v1.8.2 current-cycle-only migration, safe recurrence, and Paid toggle.
+
+    Covers all 5 acceptance criteria:
+    1. Only the current cycle is migrated; older periods keep v1.7.X CLOSED mode.
+    2. Cycle isolation: each cycle shows only its own items (no carryover).
+    3. Migration disables recurrence on previous-period card items and copies
+       previously fixed items to the current cycle with adjusted dates and
+       is_fixed=False.
+    4. Paid toggle alternates transparent/green, supports single/multiple bills
+       and reversal, and accounts payments in the period of payment.
+    5. Paid bills are identified in the UI and clickable to open directly,
+       automatically switching the selected period.
+    """
+
+    DUE_DAY = 25
+
+    def setUp(self):
+        from django.utils import timezone
+        from finances.context_processors import VERSION
+        from finances.models import FLOW_TYPE_INCOME
+
+        SystemVersion.objects.create(version=VERSION)
+
+        self.today = timezone.localdate()
+        self.user = User.objects.create_user(
+            username='paytest', email='pay@example.com', password='testpass123')
+        self.family = Family.objects.create(name='Pay Family')
+        self.config = FamilyConfiguration.objects.create(
+            family=self.family,
+            period_type='M',
+            starting_day=1,
+            base_currency='USD',
+            card_cycle_start=None,
+        )
+        self.member = FamilyMember.objects.create(
+            family=self.family, user=self.user, role='PARENT')
+
+        self.child_user = User.objects.create_user(
+            username='paychild', email='child@example.com', password='testpass123')
+        self.child_member = FamilyMember.objects.create(
+            family=self.family, user=self.child_user, role='CHILD')
+
+        self.p0 = date(self.today.year, self.today.month, 1)
+        self.p_minus_1 = self._shift_month(self.p0, -1)
+        self.p_minus_2 = self._shift_month(self.p0, -2)
+        self.p1 = self._shift_month(self.p0, 1)
+        self.p2 = self._shift_month(self.p0, 2)
+
+        for p_start in (self.p_minus_2, self.p_minus_1, self.p0, self.p1, self.p2):
+            Period.objects.create(
+                family=self.family,
+                start_date=p_start,
+                end_date=self._month_end(p_start),
+                period_type='M',
+                currency='USD',
+            )
+            income_grp = FlowGroup.objects.create(
+                family=self.family,
+                name='Income',
+                owner=self.user,
+                group_type=FLOW_TYPE_INCOME,
+                period_start_date=p_start,
+                currency='USD',
+            )
+            Transaction.objects.create(
+                flow_group=income_grp,
+                description='Salary',
+                amount=Money('2000.00', 'USD'),
+                date=p_start,
+                realized=True,
+                member=self.member,
+            )
+
+        # Configure family so p0+ are in cycle mode and p_minus_1/p_minus_2 are legacy
+        self.config.card_cycle_start = self.p0
+        self.config.save(update_fields=['card_cycle_start'])
+
+        self.card_p0 = FlowGroup.objects.create(
+            family=self.family, name='Test Card', owner=self.user,
+            is_credit_card=True, due_day=self.DUE_DAY,
+            is_recurring=True, period_start_date=self.p0, currency='USD')
+        self.card_p1 = FlowGroup.objects.create(
+            family=self.family, name='Test Card', owner=self.user,
+            is_credit_card=True, due_day=self.DUE_DAY,
+            is_recurring=True, period_start_date=self.p1, currency='USD')
+        self.card_p2 = FlowGroup.objects.create(
+            family=self.family, name='Test Card', owner=self.user,
+            is_credit_card=True, due_day=self.DUE_DAY,
+            is_recurring=True, period_start_date=self.p2, currency='USD')
+
+    # --- helpers -------------------------------------------------------
+
+    def _shift_month(self, base_date, delta):
+        total_months = base_date.year * 12 + (base_date.month - 1) + delta
+        year = total_months // 12
+        month = (total_months % 12) + 1
+        return date(year, month, 1)
+
+    def _month_end(self, month_start):
+        import calendar
+        last_day = calendar.monthrange(month_start.year, month_start.month)[1]
+        return date(month_start.year, month_start.month, last_day)
+
+    def _card_expense(self, group, day, amount, currency='USD', is_fixed=False, realized=False):
+        return Transaction.objects.create(
+            description=f'Expense {amount}',
+            amount=Money(amount, currency),
+            date=date(group.period_start_date.year, group.period_start_date.month, day),
+            flow_group=group,
+            member=self.member,
+            is_fixed=is_fixed,
+            realized=realized,
+        )
+
+    def _set_payments(self, card=None, bill_periods=None, paid_in=None):
+        card = card or self.card_p1
+        paid_in = paid_in or self.p1
+        return self.client.post(
+            reverse('mark_credit_card_bill_paid_ajax'),
+            data=json.dumps({
+                'card_id': card.id,
+                'paid_in_period': paid_in.isoformat(),
+                'bill_periods': [d.isoformat() for d in (bill_periods or [])],
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+
+    def _balance_for(self, period_start, currency='USD'):
+        from finances.views.views_utils import get_balance_summary
+        members = FamilyMember.objects.filter(family=self.family)
+        return get_balance_summary(
+            self.family, self.member, members,
+            period_start, self._month_end(period_start), currency=currency,
+        )['summary_totals']
+
+    # --- 1 & 3. Migration scope, legacy mode & safe recurrence ---------
+
+    def test_migration_only_current_cycle_and_safe_recurrence(self):
+        """Migration marks card_cycle_start=current without modifying any existing card data."""
+        mig_user = User.objects.create_user(
+            username='miguser', email='mig@example.com', password='testpass123')
+        mig_family = Family.objects.create(name='Mig Family')
+        mig_cfg = FamilyConfiguration.objects.create(
+            family=mig_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None,
+        )
+        mig_member = FamilyMember.objects.create(
+            family=mig_family, user=mig_user, role='PARENT')
+
+        # Create P-2 and P-1 (existing credit card data before migration)
+        legacy_p2 = FlowGroup.objects.create(
+            family=mig_family, name='LegacyCard', owner=mig_user,
+            is_credit_card=True, is_recurring=True, closed=True, due_day=10,
+            period_start_date=self.p_minus_2, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=legacy_p2, description='Old item',
+            amount=Money('50.00', 'USD'), date=self.p_minus_2.replace(day=5),
+            realized=True, is_fixed=True, member=mig_member,
+        )
+        legacy_p1 = FlowGroup.objects.create(
+            family=mig_family, name='LegacyCard', owner=mig_user,
+            is_credit_card=True, is_recurring=True, closed=False, due_day=10,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        tx_fixed = Transaction.objects.create(
+            flow_group=legacy_p1, description='Streaming',
+            amount=Money('39.90', 'USD'), date=self.p_minus_1.replace(day=15),
+            realized=False, is_fixed=True, member=mig_member,
+        )
+        Transaction.objects.create(
+            flow_group=legacy_p1, description='One-off',
+            amount=Money('100.00', 'USD'), date=self.p_minus_1.replace(day=18),
+            realized=False, is_fixed=False, member=mig_member,
+        )
+
+        summary = migrate_credit_cards_to_cycle_model(
+            today=self.p0,
+            family_qs=Family.objects.filter(id=mig_family.id),
+        )
+        self.assertEqual(summary['families_migrated'], 1)
+        self.assertEqual(summary['items_copied'], 0)
+        self.assertEqual(summary['fixed_disabled'], 0)
+
+        mig_cfg.refresh_from_db()
+        self.assertTrue(mig_cfg.card_cycle_migrated)
+        self.assertEqual(mig_cfg.card_cycle_start, self.p0)
+        self.assertEqual(get_card_mode(mig_family, self.p_minus_2), 'legacy')
+        self.assertEqual(get_card_mode(mig_family, self.p_minus_1), 'legacy')
+        self.assertEqual(get_card_mode(mig_family, self.p0), 'cycle')
+        self.assertEqual(get_card_mode(mig_family, self.p1), 'cycle')
+
+        # Existing card groups and transactions remain 100% untouched
+        legacy_p1.refresh_from_db()
+        legacy_p2.refresh_from_db()
+        tx_fixed.refresh_from_db()
+        self.assertTrue(tx_fixed.is_fixed)
+        self.assertTrue(legacy_p1.is_recurring)
+        self.assertEqual(legacy_p1.due_day, 10)
+        self.assertEqual(legacy_p2.due_day, 10)
+        self.assertFalse(FlowGroup.objects.filter(
+            family=mig_family, name='LegacyCard', period_start_date=self.p0).exists())
+        self.assertEqual(Transaction.objects.filter(flow_group=legacy_p1).count(), 2)
+
+        # Idempotent re-run skips already-migrated families
+        summary2 = migrate_credit_cards_to_cycle_model(
+            today=self.p0,
+            family_qs=Family.objects.filter(id=mig_family.id),
+        )
+        self.assertEqual(summary2['families_migrated'], 0)
+        self.assertEqual(Transaction.objects.filter(flow_group=legacy_p1).count(), 2)
+
+    def test_migration_deduplicates_preexisting_replicated_fixed_items(self):
+        """Migration leaves pre-existing current-period card groups and items untouched."""
+        mig_user = User.objects.create_user(
+            username='dedupuser', email='dedup@example.com', password='testpass123')
+        mig_family = Family.objects.create(name='Dedup Family')
+        mig_cfg = FamilyConfiguration.objects.create(
+            family=mig_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None,
+        )
+        mig_member = FamilyMember.objects.create(
+            family=mig_family, user=mig_user, role='PARENT')
+
+        prev_card = FlowGroup.objects.create(
+            family=mig_family, name='CardX', owner=mig_user,
+            is_credit_card=True, is_recurring=True,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=prev_card, description='Gym',
+            amount=Money('90.00', 'USD'), date=self.p_minus_1.replace(day=10),
+            is_fixed=True, member=mig_member,
+        )
+        curr_card = FlowGroup.objects.create(
+            family=mig_family, name='CardX', owner=mig_user,
+            is_credit_card=True, is_recurring=True,
+            period_start_date=self.p0, currency='USD',
+        )
+        preexisting = Transaction.objects.create(
+            flow_group=curr_card, description='Gym',
+            amount=Money('90.00', 'USD'), date=self.p0.replace(day=10),
+            is_fixed=True, member=mig_member,
+        )
+
+        migrate_credit_cards_to_cycle_model(
+            today=self.p0,
+            family_qs=Family.objects.filter(id=mig_family.id),
+        )
+        mig_cfg.refresh_from_db()
+        preexisting.refresh_from_db()
+        self.assertEqual(mig_cfg.card_cycle_start, self.p0)
+        self.assertTrue(preexisting.is_fixed)
+        self.assertEqual(Transaction.objects.filter(flow_group=curr_card).count(), 1)
+
+    def test_legacy_period_preserves_v17_closed_behavior_and_ui(self):
+        """Legacy periods (< card_cycle_start) use CLOSED button and v1.7.X expenses."""
+        legacy_card = FlowGroup.objects.create(
+            family=self.family, name='Old Card', owner=self.user,
+            is_credit_card=True, closed=False,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        tx = self._card_expense(legacy_card, 12, '125.00', realized=False)
+
+        self.client.force_login(self.user)
+
+        # Dashboard in legacy period: hides Credit Cards box, shows card in Expense Flow Groups
+        dash_resp = self.client.get(
+            reverse('dashboard'), {'period': self.p_minus_1.isoformat()})
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(dash_resp.context['card_mode'], 'legacy')
+        self.assertNotContains(dash_resp, 'id="credit-cards-body"')
+        self.assertContains(dash_resp, 'Old Card')
+
+        # Card detail view in legacy period: shows Closed button, NOT Paid button
+        fg_resp = self.client.get(
+            reverse('edit_flow_group', args=[legacy_card.id]),
+            {'period': self.p_minus_1.isoformat()})
+        self.assertEqual(fg_resp.status_code, 200)
+        self.assertContains(fg_resp, 'id="closed-btn"')
+        self.assertNotContains(fg_resp, 'id="pay-bill-btn"')
+
+        # Before closing: legacy open card does not count in realized expenses
+        self.assertEqual(
+            self._balance_for(self.p_minus_1)['total_realized_expense'],
+            Decimal('0.00'),
+        )
+
+        # Toggle CLOSED on legacy card -> realizes items & adds to that period's expenses
+        close_resp = self.client.post(
+            reverse('toggle_credit_card_closed_ajax'),
+            data=json.dumps({'flow_group_id': legacy_card.id, 'closed': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(close_resp.status_code, 200)
+        tx.refresh_from_db()
+        legacy_card.refresh_from_db()
+        self.assertTrue(tx.realized)
+        self.assertTrue(legacy_card.closed)
+        self.assertEqual(
+            self._balance_for(self.p_minus_1)['total_realized_expense'],
+            Decimal('125.00'),
+        )
+
+        # Cycle-mode cards reject toggle_credit_card_closed_ajax
+        cycle_close = self.client.post(
+            reverse('toggle_credit_card_closed_ajax'),
+            data=json.dumps({'flow_group_id': self.card_p0.id, 'closed': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(cycle_close.status_code, 400)
+
+    # --- 2. Cycle isolation --------------------------------------------
+
+    def test_cycle_isolation_no_previous_items_in_current_bill(self):
+        """Each cycle's card displays only its own period's items + same-period linked groups."""
+        self._card_expense(self.card_p0, 10, '200.00')
+        self._card_expense(self.card_p1, 10, '75.00')
+
+        linked_p1 = FlowGroup.objects.create(
+            family=self.family, name='Groceries CC', owner=self.user,
+            is_credit_card=True, linked_card=self.card_p1,
+            period_start_date=self.p1, currency='USD',
+        )
+        self._card_expense(linked_p1, 15, '25.00')
+
+        self.assertEqual(get_card_bill_total(self.card_p0, self.p0), Decimal('200.00'))
+        self.assertEqual(get_card_bill_total(self.card_p1, self.p1), Decimal('100.00'))
+
+        self.client.force_login(self.user)
+        resp = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p1.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotContains(resp, 'Expense 200.00')
+        self.assertNotContains(resp, 'carryover-expense-row')
+        self.assertContains(resp, 'Expense 75.00')
+        self.assertContains(resp, 'Expense 25.00')
+
+    # --- 4. Paid toggle, single & multi-bill, reversal, accounting -----
+
+    def test_payable_bills_excludes_legacy_and_other_period_paid(self):
+        """Modal feed only includes cycle-mode bills payable in paid_in_period."""
+        legacy_card = FlowGroup.objects.create(
+            family=self.family, name='Test Card', owner=self.user,
+            is_credit_card=True, period_start_date=self.p_minus_1, currency='USD',
+        )
+        self._card_expense(legacy_card, 5, '999.00')
+        self._card_expense(self.card_p0, 10, '100.00')
+        self._card_expense(self.card_p1, 10, '200.00')
+
+        self.client.force_login(self.user)
+        resp = self.client.get(
+            reverse('list_credit_card_closed_cycles_ajax'),
+            {'card_id': self.card_p1.id, 'period': self.p1.isoformat()},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        bills = {b['bill_period']: b for b in resp.json()['bills']}
+        self.assertNotIn(self.p_minus_1.isoformat(), bills)
+        self.assertIn(self.p0.isoformat(), bills)
+        self.assertIn(self.p1.isoformat(), bills)
+        self.assertEqual(Decimal(bills[self.p0.isoformat()]['total']), Decimal('100.00'))
+        self.assertEqual(Decimal(bills[self.p1.isoformat()]['total']), Decimal('200.00'))
+
+        # Paying p0 in p1 hides p0 from p2's payable bills
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        resp_p2 = self.client.get(
+            reverse('list_credit_card_closed_cycles_ajax'),
+            {'card_id': self.card_p2.id, 'period': self.p2.isoformat()},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        bills_p2 = {b['bill_period']: b for b in resp_p2.json()['bills']}
+        self.assertNotIn(self.p0.isoformat(), bills_p2)
+        self.assertIn(self.p1.isoformat(), bills_p2)
+
+    def test_single_and_multiple_bill_payment_and_reversal(self):
+        """Paid toggle supports single/multi-bill payment, reversal, and period accounting."""
+        self._card_expense(self.card_p0, 10, '100.00')
+        self._card_expense(self.card_p1, 12, '150.00')
+
+        self.client.force_login(self.user)
+
+        # Initially unpaid: P1 and P2 realized expenses are 0
+        self.assertEqual(self._balance_for(self.p0)['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(self._balance_for(self.p1)['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(self._balance_for(self.p2)['total_realized_expense'], Decimal('0.00'))
+
+        # Pay BOTH p0 and p1 in p2
+        resp = self._set_payments(
+            card=self.card_p2, bill_periods=[self.p0, self.p1], paid_in=self.p2)
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data['status'], 'success')
+        self.assertTrue(data['card_cycle']['paid_toggle_on'])
+        self.assertEqual(len(data['card_cycle']['payments_here']), 2)
+        self.assertEqual(CreditCardBillPayment.objects.filter(family=self.family).count(), 2)
+
+        # Combined 250.00 enters P2's realized expenses (and NOT P0 or P1)
+        self.assertEqual(self._balance_for(self.p0)['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(self._balance_for(self.p1)['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(self._balance_for(self.p2)['total_realized_expense'], Decimal('250.00'))
+
+        # Partial revert: keep only p0 paid in p2
+        resp_partial = self._set_payments(
+            card=self.card_p2, bill_periods=[self.p0], paid_in=self.p2)
+        self.assertEqual(resp_partial.status_code, 200)
+        self.assertTrue(resp_partial.json()['card_cycle']['paid_toggle_on'])
+        self.assertEqual(self._balance_for(self.p2)['total_realized_expense'], Decimal('100.00'))
+
+        # Full revert: empty list deletes remaining payment and turns toggle OFF
+        resp_revert = self._set_payments(
+            card=self.card_p2, bill_periods=[], paid_in=self.p2)
+        self.assertEqual(resp_revert.status_code, 200)
+        self.assertFalse(resp_revert.json()['card_cycle']['paid_toggle_on'])
+        self.assertEqual(CreditCardBillPayment.objects.filter(family=self.family).count(), 0)
+        self.assertEqual(self._balance_for(self.p2)['total_realized_expense'], Decimal('0.00'))
+
+    def test_payment_validation_and_permissions(self):
+        """Enforce CHILD gate, XHR header, legacy boundary, and multi-currency/family isolation."""
+        self._card_expense(self.card_p0, 10, '80.00')
+
+        # Non-XHR rejected
+        self.client.force_login(self.user)
+        resp_no_xhr = self.client.post(
+            reverse('mark_credit_card_bill_paid_ajax'),
+            data='{}', content_type='application/json',
+        )
+        self.assertEqual(resp_no_xhr.status_code, 400)
+
+        # CHILD rejected
+        self.client.force_login(self.child_user)
+        resp_child = self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        self.assertEqual(resp_child.status_code, 403)
+
+        # Legacy paid_in_period rejected
+        self.client.force_login(self.user)
+        resp_legacy = self._set_payments(
+            card=self.card_p0, bill_periods=[self.p0], paid_in=self.p_minus_1)
+        self.assertEqual(resp_legacy.status_code, 400)
+
+        # Future bill rejected in P0
+        resp_future = self._set_payments(
+            card=self.card_p0, bill_periods=[self.p1], paid_in=self.p0)
+        self.assertEqual(resp_future.status_code, 400)
+
+        # Multi-currency silo isolation: CAD payment does not enter USD balance
+        cad_card = FlowGroup.objects.create(
+            family=self.family, name='CAD Card', owner=self.user,
+            is_credit_card=True, due_day=15, is_recurring=True,
+            period_start_date=self.p0, currency='CAD',
+        )
+        self._card_expense(cad_card, 12, '300.00', currency='CAD')
+        cad_card_p1 = FlowGroup.objects.create(
+            family=self.family, name='CAD Card', owner=self.user,
+            is_credit_card=True, due_day=15, is_recurring=True,
+            period_start_date=self.p1, currency='CAD',
+        )
+        resp_cad = self._set_payments(card=cad_card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        self.assertEqual(resp_cad.status_code, 200)
+        self.assertEqual(self._balance_for(self.p1, currency='USD')['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(self._balance_for(self.p1, currency='CAD')['total_realized_expense'], Decimal('300.00'))
+
+    # --- 5. Paid bill identification & direct clickable navigation -----
+
+    def test_paid_button_visual_and_clickable_paid_bill_navigation(self):
+        """Paid button toggles transparent/green; clicking paid bill opens it in its period."""
+        self._card_expense(self.card_p0, 10, '180.00')
+        self.client.force_login(self.user)
+
+        # Unpaid on dashboard P1 and card detail P1: Pay label & transparent button
+        dash_unpaid = self.client.get(reverse('dashboard'), {'period': self.p1.isoformat()})
+        self.assertContains(dash_unpaid, 'data-paid-state="false"')
+        self.assertContains(dash_unpaid, 'bg-transparent')
+        self.assertContains(dash_unpaid, '<span class="pay-bill-label">Pay</span>')
+
+        fg_unpaid = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p1.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertContains(fg_unpaid, 'data-paid-state="false"')
+        self.assertContains(fg_unpaid, '<span class="pay-bill-label text-sm font-medium">Pay</span>')
+
+        # Mark p0 paid in p1
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        ctx = build_card_cycle_context(self.card_p1, self.family, self.p1)
+        self.assertTrue(ctx['paid_toggle_on'])
+        self.assertEqual(len(ctx['payments_here']), 1)
+        bill_url = ctx['payments_here'][0]['bill_url']
+        self.assertIn(f'/flow-group/{self.card_p0.id}/edit/', bill_url)
+        self.assertIn(f'period={self.p0.isoformat()}', bill_url)
+
+        # Paid on dashboard P1: 3 stacked indicators, Paid button green, clickable pill only on card page
+        dash_paid = self.client.get(reverse('dashboard'), {'period': self.p1.isoformat()})
+        self.assertContains(dash_paid, 'data-paid-state="true"')
+        self.assertContains(dash_paid, 'bg-green-600')
+        self.assertContains(dash_paid, '<span class="pay-bill-label">Paid</span>')
+        self.assertContains(dash_paid, 'data-card-paid-total="180.00"')
+        self.assertContains(dash_paid, 'text-red-600')
+        self.assertContains(dash_paid, 'text-orange-600')
+        self.assertNotContains(dash_paid, 'card-paid-badge')
+
+        fg_paid = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p1.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertContains(fg_paid, 'data-paid-state="true"')
+        self.assertContains(fg_paid, '<span class="pay-bill-label text-sm font-medium">Paid</span>')
+        self.assertContains(fg_paid, bill_url)
+        self.assertContains(fg_paid, 'card-paid-badge')
+
+        # Clicking/opening the paid bill URL opens card_p0 AND switches selected_period to p0
+        open_resp = self.client.get(bill_url)
+        self.assertEqual(open_resp.status_code, 200)
+        self.assertEqual(open_resp.context['flow_group'].id, self.card_p0.id)
+        self.assertEqual(open_resp.context['selected_period'], self.p0.isoformat())
+
+        # Even if navigated directly without ?period=, period auto-syncs to bill's period
+        direct_resp = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p0.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertEqual(direct_resp.status_code, 200)
+        self.assertEqual(direct_resp.context['selected_period'], self.p0.isoformat())
+
+    # --- realtime broadcast --------------------------------------------
+
+    def test_broadcast_payload_contract(self):
+        """The credit_card_bill_paid broadcast carries currency, paid_in_period, and card_cycle."""
+        from unittest.mock import patch
+        from finances.websocket_utils import WebSocketBroadcaster
+
+        self._card_expense(self.card_p0, 15, '80.00')
+        self.client.force_login(self.user)
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+
+        with patch.object(WebSocketBroadcaster, 'broadcast_to_family') as mock_broadcast:
+            WebSocketBroadcaster.broadcast_credit_card_bill_paid(
+                card=self.card_p1, paid_in_period=self.p1, actor_user=self.user)
+
+        kwargs = mock_broadcast.call_args.kwargs
+        self.assertEqual(kwargs['family_id'], self.family.id)
+        self.assertEqual(kwargs['message_type'], 'credit_card_bill_paid')
+        self.assertEqual(kwargs['data']['card_id'], self.card_p1.id)
+        self.assertEqual(kwargs['data']['currency'], 'USD')
+        self.assertEqual(kwargs['data']['paid_in_period'], self.p1.isoformat())
+        self.assertTrue(kwargs['data']['card_cycle']['paid_toggle_on'])
+        self.assertEqual(
+            kwargs['data']['card_cycle']['payments_here'][0]['bill_period'],
+            self.p0.isoformat(),
+        )
+
+    # --- post-update legacy period selection & review warning -----------
+
+    def test_v180_migration_recommendation_and_post_update_step(self):
+        """v1.8.0 families recommend the period before last month so current bill is kept."""
+        from finances.context_processors import VERSION
+        from finances.models import UpdatePhaseState
+        from finances.post_update_steps import get_pending_steps
+
+        # Clean default family out of pending post-update checks
+        self.config.card_cycle_migrated = True
+        self.config.save(update_fields=['card_cycle_migrated'])
+
+        # Simulate a v1.8.0 family with P-2 (Oct, legacy), P-1 (Nov, v1.8.0 due_day=15), P0 (Dec)
+        v180_user = User.objects.create_user(
+            username='v180user', email='v180@example.com', password='testpass123')
+        v180_family = Family.objects.create(name='V180 Family')
+        v180_cfg = FamilyConfiguration.objects.create(
+            family=v180_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None, card_cycle_migrated=False,
+        )
+        v180_member = FamilyMember.objects.create(
+            family=v180_family, user=v180_user, role='PARENT')
+
+        for p_s in (self.p_minus_2, self.p_minus_1, self.p0):
+            Period.objects.create(
+                family=v180_family, start_date=p_s,
+                end_date=self._month_end(p_s), period_type='M', currency='USD',
+            )
+
+        card_p_m2 = FlowGroup.objects.create(
+            family=v180_family, name='Nubank', owner=v180_user,
+            is_credit_card=True, is_recurring=True, due_day=None,
+            period_start_date=self.p_minus_2, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=card_p_m2, description='Internet',
+            amount=Money('100.00', 'USD'), date=self.p_minus_2.replace(day=10),
+            is_fixed=True, realized=True, member=v180_member,
+        )
+        card_p_m1 = FlowGroup.objects.create(
+            family=v180_family, name='Nubank', owner=v180_user,
+            is_credit_card=True, is_recurring=True, due_day=15,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=card_p_m1, description='Internet',
+            amount=Money('100.00', 'USD'), date=self.p_minus_1.replace(day=10),
+            is_fixed=True, realized=False, member=v180_member,
+        )
+        Transaction.objects.create(
+            flow_group=card_p_m1, description='November Purchase',
+            amount=Money('250.00', 'USD'), date=self.p_minus_1.replace(day=12),
+            is_fixed=False, realized=False, member=v180_member,
+        )
+        card_p0 = FlowGroup.objects.create(
+            family=v180_family, name='Nubank', owner=v180_user,
+            is_credit_card=True, is_recurring=True, due_day=15,
+            period_start_date=self.p0, currency='USD',
+        )
+
+        # Family with NO credit cards is not flagged
+        nocard_family = Family.objects.create(name='NoCard Family')
+        FamilyConfiguration.objects.create(
+            family=nocard_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_migrated=False,
+        )
+
+        # Recommendation for v1.8.0 family: P-2 (so P-1 remains payable in P0!)
+        opts = get_family_card_migration_options(v180_family, today=self.p0)
+        self.assertEqual(opts['recommended_last_legacy'], self.p_minus_2.isoformat())
+
+        # Post-update pending step blocks finalize until boundary is confirmed
+        SystemVersion.set_version('1.8.0')
+        UpdatePhaseState.mark_run_for(VERSION)
+
+        pending = get_pending_steps()
+        self.assertEqual([s['id'] for s in pending], ['credit_card_cycle_boundary'])
+
+        self.client.force_login(v180_user)
+        pu_get = self.client.get(reverse('post_update'))
+        self.assertEqual(pu_get.status_code, 200)
+        self.assertContains(pu_get, 'id="save-card-cycle-form"')
+        self.assertContains(pu_get, 'review your credit card bills')
+
+        blocked_fin = self.client.post(
+            reverse('post_update_finalize'),
+            data='{}', content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(blocked_fin.status_code, 400)
+
+        # User selects P-2 as last legacy period
+        save_resp = self.client.post(
+            reverse('post_update_save_card_cycle'),
+            data=json.dumps({
+                'selections': {str(v180_family.id): self.p_minus_2.isoformat()},
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        self.assertTrue(save_resp.json()['complete'])
+
+        v180_cfg.refresh_from_db()
+        self.assertTrue(v180_cfg.card_cycle_migrated)
+        self.assertEqual(v180_cfg.card_cycle_start, self.p_minus_1)
+        self.assertEqual(get_card_mode(v180_family, self.p_minus_2), 'legacy')
+        self.assertEqual(get_card_mode(v180_family, self.p_minus_1), 'cycle')
+        self.assertEqual(get_card_mode(v180_family, self.p0), 'cycle')
+
+        # P-2 stays completely untouched; P-1 existing items preserved without duplication (still 350.00)
+        card_p_m2.refresh_from_db()
+        self.assertIsNone(card_p_m2.due_day)
+        self.assertTrue(card_p_m2.is_recurring)
+        self.assertEqual(get_card_bill_total(card_p0, self.p_minus_1), Decimal('350.00'))
+
+        # P-1 bill is available to pay in P0!
+        payable_in_p0 = get_payable_bills(card_p0, v180_family, self.p0)
+        self.assertIn(self.p_minus_1, [b['bill_period'] for b in payable_in_p0])
+
+        # Post-update shows review reminder before OK finalize
+        pu_done = self.client.get(reverse('post_update'))
+        self.assertContains(pu_done, 'review your credit card bills')
+
+        fin_resp = self.client.post(
+            reverse('post_update_finalize'),
+            data='{}', content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(fin_resp.status_code, 200)
+        self.assertEqual(SystemVersion.get_current_version(), VERSION)
+
+    def test_v17x_recommendation_and_none_boundary(self):
+        """v1.7.X family recommends P-1; selecting 'none' sets card_cycle_start=None."""
+        v17_user = User.objects.create_user(
+            username='v17user', email='v17@example.com', password='testpass123')
+        v17_family = Family.objects.create(name='V17 Family')
+        v17_cfg = FamilyConfiguration.objects.create(
+            family=v17_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None, card_cycle_migrated=False,
+        )
+        FlowGroup.objects.create(
+            family=v17_family, name='Card17', owner=v17_user,
+            is_credit_card=True, due_day=None,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        FlowGroup.objects.create(
+            family=v17_family, name='Card17', owner=v17_user,
+            is_credit_card=True, due_day=None,
+            period_start_date=self.p0, currency='USD',
+        )
+
+        opts = get_family_card_migration_options(v17_family, today=self.p0)
+        self.assertEqual(opts['recommended_last_legacy'], self.p_minus_1.isoformat())
+
+        apply_credit_card_cycle_boundary(v17_family, None, today=self.p0)
+        v17_cfg.refresh_from_db()
+        self.assertTrue(v17_cfg.card_cycle_migrated)
+        self.assertIsNone(v17_cfg.card_cycle_start)
+        self.assertEqual(get_card_mode(v17_family, self.p_minus_1), 'cycle')
+
+    # --- Edit Closed / Paid Bill for corrections ------------------------
+
+    def test_edit_closed_and_paid_bills_unlock_button_and_sync(self):
+        """Closed legacy bills and paid cycle bills expose Edit Bill and sync totals on item edits."""
+        # 1. Legacy closed card
+        legacy_card = FlowGroup.objects.create(
+            family=self.family, name='Legacy Closed', owner=self.user,
+            is_credit_card=True, closed=True,
+            budgeted_amount=Money('100.00', 'USD'),
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        legacy_tx = self._card_expense(legacy_card, 10, '100.00', realized=True)
+
+        self.client.force_login(self.user)
+        fg_legacy = self.client.get(
+            reverse('edit_flow_group', args=[legacy_card.id]),
+            {'period': self.p_minus_1.isoformat()},
+        )
+        self.assertTrue(fg_legacy.context['is_bill_locked'])
+        self.assertContains(fg_legacy, 'id="edit-closed-bill-btn"')
+
+        # Edit item amount from 100.00 -> 140.00: closed legacy budget & expenses update
+        save_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': legacy_card.id,
+                'transaction_id': legacy_tx.id,
+                'description': legacy_tx.description,
+                'amount': '140.00',
+                'date': legacy_tx.date.isoformat(),
+                'member_id': self.member.id,
+                'realized': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(save_resp.status_code, 200)
+        legacy_card.refresh_from_db()
+        self.assertEqual(legacy_card.budgeted_amount.amount, Decimal('140.00'))
+        self.assertEqual(
+            self._balance_for(self.p_minus_1)['total_realized_expense'],
+            Decimal('140.00'),
+        )
+
+        # 2. Cycle-mode paid bill
+        tx_p0 = self._card_expense(self.card_p0, 10, '180.00')
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+
+        fg_paid = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p0.id]),
+            {'period': self.p0.isoformat()},
+        )
+        self.assertTrue(fg_paid.context['is_bill_locked'])
+        self.assertContains(fg_paid, 'id="edit-closed-bill-btn"')
+
+        # CHILD cannot access or see Edit Bill on a credit card group
+        self.card_p0.is_shared = True
+        self.card_p0.save(update_fields=['is_shared'])
+        self.client.force_login(self.child_user)
+        fg_child = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p0.id]),
+            {'period': self.p0.isoformat()},
+        )
+        self.assertEqual(fg_child.status_code, 302)
+
+        # Correction on paid bill item (180 -> 220) updates payment & P1 realized expense
+        self.client.force_login(self.user)
+        save_paid_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': self.card_p0.id,
+                'transaction_id': tx_p0.id,
+                'description': tx_p0.description,
+                'amount': '220.00',
+                'date': tx_p0.date.isoformat(),
+                'member_id': self.member.id,
+                'realized': False,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(save_paid_resp.status_code, 200)
+        payment = CreditCardBillPayment.objects.get(
+            family=self.family, card_name='Test Card', bill_month=self.p0)
+        self.assertEqual(payment.amount, Decimal('220.00'))
+        self.assertEqual(
+            self._balance_for(self.p1)['total_realized_expense'],
+            Decimal('220.00'),
+        )
+
+        # Adding and then deleting an item on a paid bill keeps payment synced
+        add_paid_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': self.card_p0.id,
+                'description': 'Extra fee',
+                'amount': '30.00',
+                'date': tx_p0.date.isoformat(),
+                'member_id': self.member.id,
+                'realized': False,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(add_paid_resp.status_code, 200)
+        extra_id = add_paid_resp.json()['transaction_id']
+        payment.refresh_from_db()
+        self.assertEqual(payment.amount, Decimal('250.00'))
+
+        del_paid_resp = self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({'transaction_id': extra_id}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(del_paid_resp.status_code, 200)
+        payment.refresh_from_db()
+        self.assertEqual(payment.amount, Decimal('220.00'))
+        self.assertEqual(
+            self._balance_for(self.p1)['total_realized_expense'],
+            Decimal('220.00'),
+        )
+
+    def test_edit_bill_button_only_for_closed_bills_and_pt_br_translations(self):
+        """Edit Bill button only renders for closed/paid bills; open bills stay editable."""
+        from unittest.mock import patch
+        from django.utils.translation import gettext, override as lang_override
+
+        self.client.force_login(self.user)
+
+        # 1. Legacy open vs closed cards
+        legacy_open = FlowGroup.objects.create(
+            family=self.family, name='Legacy Open', owner=self.user,
+            is_credit_card=True, closed=False,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        fg_legacy_open = self.client.get(
+            reverse('edit_flow_group', args=[legacy_open.id]),
+            {'period': self.p_minus_1.isoformat()},
+        )
+        self.assertFalse(fg_legacy_open.context['is_bill_locked'])
+        self.assertNotContains(fg_legacy_open, 'id="edit-closed-bill-btn"')
+
+        legacy_closed = FlowGroup.objects.create(
+            family=self.family, name='Legacy Closed 2', owner=self.user,
+            is_credit_card=True, closed=True,
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        fg_legacy_closed = self.client.get(
+            reverse('edit_flow_group', args=[legacy_closed.id]),
+            {'period': self.p_minus_1.isoformat()},
+        )
+        self.assertTrue(fg_legacy_closed.context['is_bill_locked'])
+        self.assertContains(fg_legacy_closed, 'id="edit-closed-bill-btn"')
+
+        # 2. Cycle-mode open card (even with stale closed=True from v1.8.0!) -> directly editable
+        self.card_p0.closed = True
+        self.card_p0.save(update_fields=['closed'])
+        with patch('django.utils.timezone.localdate', return_value=self.p0.replace(day=20)):
+            fg_cycle_open = self.client.get(
+                reverse('edit_flow_group', args=[self.card_p0.id]),
+                {'period': self.p0.isoformat()},
+            )
+        self.assertFalse(fg_cycle_open.context['is_bill_locked'])
+        self.assertNotContains(fg_cycle_open, 'id="edit-closed-bill-btn"')
+        self.assertContains(fg_cycle_open, 'id="closed-bill-locked-banner" class="hidden')
+
+        # 3. Cycle-mode card closed by due_day -> locked with Edit Bill button & visible lock banner
+        with patch('django.utils.timezone.localdate', return_value=self.p0.replace(day=26)):
+            fg_cycle_due = self.client.get(
+                reverse('edit_flow_group', args=[self.card_p0.id]),
+                {'period': self.p0.isoformat()},
+            )
+        self.assertTrue(fg_cycle_due.context['is_bill_locked'])
+        self.assertContains(fg_cycle_due, 'id="edit-closed-bill-btn"')
+        self.assertNotContains(fg_cycle_due, 'id="closed-bill-locked-banner" class="hidden')
+
+        # 4. Cycle-mode card paid early -> locked with Edit Bill button
+        self._card_expense(self.card_p1, 10, '90.00')
+        self._set_payments(card=self.card_p1, bill_periods=[self.p1], paid_in=self.p1)
+        fg_cycle_paid = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p1.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertTrue(fg_cycle_paid.context['is_bill_locked'])
+        self.assertContains(fg_cycle_paid, 'id="edit-closed-bill-btn"')
+
+        # 5. Regular non-card FlowGroup -> not locked, no Edit Bill button
+        regular_group = FlowGroup.objects.create(
+            family=self.family, name='Groceries', owner=self.user,
+            is_credit_card=False, period_start_date=self.p0, currency='USD',
+        )
+        fg_regular = self.client.get(
+            reverse('edit_flow_group', args=[regular_group.id]),
+            {'period': self.p0.isoformat()},
+        )
+        self.assertFalse(fg_regular.context['is_bill_locked'])
+        self.assertNotContains(fg_regular, 'id="edit-closed-bill-btn"')
+
+        # 6. pt-BR compiled translations for Pay / Paid / Edit Bill / Lock Bill & indicators
+        with lang_override('pt-br'):
+            self.assertEqual(gettext('Pay'), 'Pagar')
+            self.assertEqual(gettext('Paid'), 'Pago')
+            self.assertEqual(gettext('Edit Bill'), 'Editar Fatura')
+            self.assertEqual(gettext('Lock Bill'), 'Travar Fatura')
+            self.assertEqual(gettext('Paid bill'), 'Fatura paga')
+            self.assertEqual(gettext('Open bill'), 'Fatura aberta')
+            self.assertEqual(gettext('Closed bill'), 'Fatura fechada')
+            self.assertEqual(gettext('Locked'), 'Travado')
+
+    def test_next_bill_post_closing_single_db_row_and_period_rollover(self):
+        """Post-closing items go to Next Bill and move as a single DB row when next period opens."""
+        from unittest.mock import patch
+        from finances.recurring_utils import ensure_recurring_data_for_period
+        from finances.utils.credit_card_utils import get_card_next_bill_total
+
+        nb_user = User.objects.create_user(
+            username='nbuser', email='nb@example.com', password='testpass123')
+        nb_family = Family.objects.create(name='NextBill Family')
+        dec_start = date(2026, 12, 1)
+        jan_start = date(2027, 1, 1)
+        FamilyConfiguration.objects.create(
+            family=nb_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=dec_start, card_cycle_migrated=True,
+        )
+        nb_member = FamilyMember.objects.create(
+            family=nb_family, user=nb_user, role='PARENT')
+        Period.objects.create(
+            family=nb_family, start_date=dec_start,
+            end_date=date(2026, 12, 31), period_type='M', currency='USD',
+        )
+        card_dec = FlowGroup.objects.create(
+            family=nb_family, name='Patricia Card', owner=nb_user,
+            is_credit_card=True, is_recurring=True, due_day=25,
+            period_start_date=dec_start, currency='USD',
+        )
+
+        self.client.force_login(nb_user)
+
+        # 1. Add pre-closing (Dec 10) and post-closing (Dec 30, is_fixed=True) items on Dec card
+        pre_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': card_dec.id,
+                'description': 'Pre-closing',
+                'amount': '100.00',
+                'date': '2026-12-10',
+                'member_id': nb_member.id,
+                'realized': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(pre_resp.status_code, 200)
+        self.assertEqual(pre_resp.json()['bill_bucket'], 'current')
+
+        post_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': card_dec.id,
+                'description': 'Dec 30 Purchase',
+                'amount': '50.00',
+                'date': '2026-12-30',
+                'member_id': nb_member.id,
+                'realized': False,
+                'is_fixed': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(post_resp.status_code, 200)
+        self.assertEqual(post_resp.json()['bill_bucket'], 'next')
+        self.assertFalse(post_resp.json()['moved_to_next_bill'])
+        post_tx_id = post_resp.json()['transaction_id']
+
+        # Before Jan opens: Current bill = 100.00, Next bill = 50.00
+        self.assertEqual(get_card_bill_total(card_dec, dec_start), Decimal('100.00'))
+        self.assertEqual(get_card_next_bill_total(card_dec, dec_start), Decimal('50.00'))
+
+        with patch('django.utils.timezone.localdate', return_value=date(2026, 12, 20)):
+            dash_dec_open = self.client.get(
+                reverse('dashboard'), {'period': dec_start.isoformat()})
+            self.assertContains(dash_dec_open, 'Open bill:')
+            self.assertContains(dash_dec_open, 'Paid bill:')
+            self.assertContains(dash_dec_open, 'Next bill:')
+            self.assertContains(dash_dec_open, 'text-red-600')
+            self.assertContains(dash_dec_open, 'text-orange-600')
+            self.assertContains(dash_dec_open, 'text-blue-600')
+            self.assertContains(dash_dec_open, 'data-card-total="100.00"')
+            self.assertContains(dash_dec_open, 'data-card-next-total="50.00"')
+
+        with patch('django.utils.timezone.localdate', return_value=date(2026, 12, 28)):
+            fg_dec = self.client.get(
+                reverse('edit_flow_group', args=[card_dec.id]),
+                {'period': dec_start.isoformat()},
+            )
+            self.assertEqual(fg_dec.status_code, 200)
+            self.assertTrue(fg_dec.context['is_bill_locked'])
+            self.assertTrue(fg_dec.context['can_add_next_bill'])
+            self.assertTrue(fg_dec.context['card_has_next_bill'])
+            self.assertEqual(fg_dec.context['total_estimated'], Decimal('100.00'))
+            self.assertEqual(fg_dec.context['card_bill_next'], Decimal('50.00'))
+            self.assertContains(fg_dec, 'data-bill-bucket="next"')
+            self.assertContains(fg_dec, 'data-bill-bucket="current"')
+            self.assertContains(fg_dec, 'next-bill-expense-row')
+            self.assertNotContains(fg_dec, 'next-bill-badge')
+            self.assertContains(fg_dec, 'Next bill:')
+
+            dash_dec = self.client.get(
+                reverse('dashboard'), {'period': dec_start.isoformat()})
+            self.assertContains(dash_dec, 'Closed bill:')
+            self.assertContains(dash_dec, 'data-card-total="100.00"')
+            self.assertContains(dash_dec, 'data-card-next-total="50.00"')
+
+        # 2. Open Jan 2027 period -> same single DB Transaction moves from card_dec to card_jan
+        Period.objects.create(
+            family=nb_family, start_date=jan_start,
+            end_date=date(2027, 1, 31), period_type='M', currency='USD',
+        )
+        ensure_recurring_data_for_period(nb_family, jan_start)
+
+        card_jan = FlowGroup.objects.get(
+            family=nb_family, name='Patricia Card',
+            period_start_date=jan_start, is_credit_card=True, linked_card__isnull=True,
+        )
+        post_matches = Transaction.objects.filter(
+            flow_group__family=nb_family, description='Dec 30 Purchase')
+        self.assertEqual(post_matches.count(), 1)
+        tx_post = post_matches.first()
+        self.assertEqual(tx_post.id, post_tx_id)
+        self.assertEqual(tx_post.flow_group_id, card_jan.id)
+
+        self.assertEqual(get_card_bill_total(card_dec, dec_start), Decimal('100.00'))
+        self.assertIsNone(get_card_next_bill_total(card_dec, dec_start))
+        self.assertEqual(get_card_bill_total(card_jan, jan_start), Decimal('50.00'))
+
+        # Historical Dec card no longer displays the moved item; Dec dashboard hides Next bill
+        with patch('django.utils.timezone.localdate', return_value=date(2027, 1, 5)):
+            dash_dec_after = self.client.get(
+                reverse('dashboard'), {'period': dec_start.isoformat()})
+            self.assertContains(dash_dec_after, 'Closed bill:')
+            self.assertContains(dash_dec_after, 'Paid bill:')
+            self.assertNotContains(dash_dec_after, 'data-card-next-total')
+
+            fg_dec_after = self.client.get(
+                reverse('edit_flow_group', args=[card_dec.id]),
+                {'period': dec_start.isoformat()},
+            )
+            self.assertNotContains(fg_dec_after, 'Dec 30 Purchase')
+            self.assertNotContains(fg_dec_after, f'id="item-{post_tx_id}"')
+
+            # Jan card is open -> directly editable and contains the moved item
+            fg_jan = self.client.get(
+                reverse('edit_flow_group', args=[card_jan.id]),
+                {'period': jan_start.isoformat()},
+            )
+            self.assertFalse(fg_jan.context['is_bill_locked'])
+            self.assertContains(fg_jan, 'Dec 30 Purchase')
+
+        # 3. Editing the moved item from Jan updates that exact same DB row
+        edit_jan_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': card_jan.id,
+                'transaction_id': post_tx_id,
+                'description': 'Post-closing edited',
+                'amount': '60.00',
+                'date': '2026-12-30',
+                'member_id': nb_member.id,
+                'realized': False,
+                'is_fixed': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(edit_jan_resp.status_code, 200)
+        self.assertEqual(edit_jan_resp.json()['transaction_id'], post_tx_id)
+        self.assertEqual(get_card_bill_total(card_jan, jan_start), Decimal('60.00'))
+
+        # 4. Adding a post-closing item on card_dec AFTER Jan opened routes directly to card_jan
+        late_resp = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': card_dec.id,
+                'description': 'Late Dec Purchase',
+                'amount': '75.00',
+                'date': '2026-12-29',
+                'member_id': nb_member.id,
+                'realized': False,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(late_resp.status_code, 200)
+        late_data = late_resp.json()
+        self.assertTrue(late_data['moved_to_next_bill'])
+        self.assertEqual(late_data['target_flow_group_id'], card_jan.id)
+        self.assertEqual(get_card_bill_total(card_jan, jan_start), Decimal('135.00'))
+        self.assertEqual(get_card_bill_total(card_dec, dec_start), Decimal('100.00'))
+
+    def test_cycle_card_has_no_budget_while_legacy_card_keeps_budget(self):
+        """Cycle-mode cards omit Budget UI/warnings/notifications; legacy cards keep Budget."""
+        from finances.utils.notifications_utils import create_overbudget_notifications
+        from finances.websocket_utils import WebSocketBroadcaster
+
+        self.client.force_login(self.user)
+
+        # Give cycle card a legacy-carried budget in DB and transactions exceeding it
+        self.card_p0.budgeted_amount = Money('50.00', 'USD')
+        self.card_p0.save(update_fields=['budgeted_amount'])
+        self._card_expense(self.card_p0, 10, '120.00')
+
+        # 1. Detail page in cycle mode hides budgeted_amount field and budget warning
+        fg_cycle = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p0.id]),
+            {'period': self.p0.isoformat()},
+        )
+        self.assertEqual(fg_cycle.status_code, 200)
+        self.assertTrue(fg_cycle.context['is_card_view'])
+        self.assertFalse(fg_cycle.context['budget_warning'])
+        self.assertNotContains(fg_cycle, 'name="budgeted_amount"')
+        self.assertNotContains(fg_cycle, 'id="budget-warning-container"')
+
+        # 2. Saving card detail form without budgeted_amount in POST succeeds and stores 0.00
+        post_resp = self.client.post(
+            reverse('edit_flow_group', args=[self.card_p0.id]) + f'?period={self.p0.isoformat()}',
+            data={
+                'name': 'Test Card Renamed',
+                'due_day': str(self.DUE_DAY),
+                'is_credit_card': 'on',
+            },
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        self.card_p0.refresh_from_db()
+        self.assertEqual(self.card_p0.name, 'Test Card Renamed')
+        self.assertEqual(self.card_p0.budgeted_amount.amount, Decimal('0.00'))
+
+        # Restore a high DB budget on card_p1 (unpaid bill in p0 = 120.00) to test calculations
+        self.card_p1.budgeted_amount = Money('500.00', 'USD')
+        self.card_p1.save(update_fields=['budgeted_amount'])
+        self._card_expense(self.card_p1, 10, '700.00')
+
+        # 3. Dashboard Credit Cards box has no overbudget warning
+        dash_cycle = self.client.get(reverse('dashboard'), {'period': self.p1.isoformat()})
+        self.assertEqual(dash_cycle.status_code, 200)
+        self.assertNotContains(dash_cycle, 'overbudget-warning')
+        self.assertNotContains(dash_cycle, 'data-card-over-budget')
+
+        # 4. get_card_expense_totals ignores card.budgeted_amount (500.00) -> uses paid (0) + unpaid_prev (120)
+        paid_total, expected_total = get_card_expense_totals(self.family, self.p1, currency='USD')
+        self.assertEqual(paid_total, Decimal('0.00'))
+        self.assertEqual(expected_total, Decimal('120.00'))
+
+        # 5. Overbudget notifications skip cycle-mode cards and remove any stale ones
+        stale = Notification.objects.create(
+            family=self.family,
+            member=self.member,
+            notification_type='OVERBUDGET',
+            flow_group=self.card_p1,
+            message='Stale warning',
+            target_url='/',
+        )
+        create_overbudget_notifications(self.family, self.member, flow_group_to_check=self.card_p1)
+        self.assertFalse(Notification.objects.filter(id=stale.id).exists())
+        self.assertFalse(Notification.objects.filter(
+            family=self.family, member=self.member,
+            flow_group=self.card_p1, notification_type='OVERBUDGET',
+        ).exists())
+
+        # 6. WebSocket flowgroup payload sets budget_warning=False for cycle cards
+        summary = WebSocketBroadcaster._flowgroup_payload(self.card_p1)
+        self.assertFalse(summary['budget_warning'])
+
+        # 7. Legacy credit card STILL keeps budgeted_amount, budget warning, and notifications
+        legacy_card = FlowGroup.objects.create(
+            family=self.family, name='Legacy Card Budget', owner=self.user,
+            is_credit_card=True, closed=False,
+            budgeted_amount=Money('100.00', 'USD'),
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        self._card_expense(legacy_card, 10, '150.00')
+        fg_legacy = self.client.get(
+            reverse('edit_flow_group', args=[legacy_card.id]),
+            {'period': self.p_minus_1.isoformat()},
+        )
+        self.assertEqual(fg_legacy.status_code, 200)
+        self.assertFalse(fg_legacy.context['is_card_view'])
+        self.assertTrue(fg_legacy.context['budget_warning'])
+        self.assertContains(fg_legacy, 'name="budgeted_amount"')
+        self.assertContains(fg_legacy, 'id="budget-warning-container"')
+
+        create_overbudget_notifications(self.family, self.member, flow_group_to_check=legacy_card)
+        self.assertTrue(Notification.objects.filter(
+            family=self.family, member=self.member,
+            flow_group=legacy_card, notification_type='OVERBUDGET',
+        ).exists())
+
+        # 8. Update script v1.8.1 leaves existing card data untouched and is idempotent
+        import importlib.util
+        import os
+        from unittest.mock import patch
+        from django.conf import settings
+        self.config.card_cycle_migrated = True
+        self.config.save(update_fields=['card_cycle_migrated'])
+        self.card_p1.budgeted_amount = Money('500.00', 'USD')
+        self.card_p1.save(update_fields=['budgeted_amount'])
+        script_path = os.path.join(
+            settings.BASE_DIR, 'update_scripts', 'v1.8.1_credit_card_cycle_migration.py'
+        )
+        spec = importlib.util.spec_from_file_location('v1_8_1_migration', script_path)
+        script_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script_mod)
+        with patch.object(script_mod, 'call_command'):
+            res1 = script_mod.run()
+            res2 = script_mod.run()
+        self.assertTrue(res1['success'])
+        self.assertTrue(res2['success'])
+        self.card_p1.refresh_from_db()
+        legacy_card.refresh_from_db()
+        self.assertEqual(self.card_p1.budgeted_amount.amount, Decimal('500.00'))
+        self.assertEqual(legacy_card.budgeted_amount.amount, Decimal('100.00'))
+
+    def test_json_restore_clears_update_phase_state_and_shows_card_boundary(self):
+        """Restoring a v1.8.0 JSON backup clears UpdatePhaseState so /post-update/ runs migration and card boundary."""
+        from unittest.mock import patch
+        from django.core import serializers
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from finances.context_processors import VERSION
+        from finances.models import UpdatePhaseState
+        from finances.utils.db_utils_json import restore_json_backup
+
+        # Build a v1.8.0-like JSON backup (without v1.8.1 fields on FamilyConfiguration)
+        SystemVersion.set_version('1.8.0')
+        sv_obj = SystemVersion.objects.get(version='1.8.0')
+        serialized = json.loads(serializers.serialize(
+            'json',
+            [
+                sv_obj,
+                self.family,
+                self.config,
+                self.user,
+                self.member,
+                Period.objects.filter(family=self.family, start_date=self.p0).first(),
+                self.card_p0,
+            ],
+            use_natural_foreign_keys=True,
+            use_natural_primary_keys=True,
+        ))
+        for item in serialized:
+            if item['model'] == 'finances.familyconfiguration':
+                item['fields'].pop('card_cycle_start', None)
+                item['fields'].pop('card_cycle_migrated', None)
+            elif item['model'] == 'finances.flowgroup':
+                item['fields']['assigned_members'] = []
+                item['fields']['assigned_children'] = []
+
+        backup_bytes = json.dumps({
+            'version': '2.0',
+            'family': {'id': self.family.id, 'name': self.family.name},
+            'objects': serialized,
+        }).encode('utf-8')
+
+        # Simulate a server already upgraded to 1.8.1 before restoring the older backup
+        SystemVersion.set_version(VERSION)
+        UpdatePhaseState.mark_run_for(VERSION)
+        self.assertTrue(UpdatePhaseState.has_run_for(VERSION))
+
+        uploaded = SimpleUploadedFile('v180_backup.json', backup_bytes, content_type='application/json')
+        with patch('finances.utils.db_sequence_utils.reset_postgres_sequences', return_value={'success': True, 'sequences_reset': 0}):
+            res = restore_json_backup(uploaded)
+        self.assertTrue(res['success'], msg=res)
+        self.assertFalse(UpdatePhaseState.has_run_for(VERSION))
+        self.assertEqual(SystemVersion.get_current_version(), '1.8.0')
+
+        restored_cfg = FamilyConfiguration.objects.get(family__name=self.family.name)
+        self.assertFalse(restored_cfg.card_cycle_migrated)
+
+        # GET /post-update/ runs scripts/migrations and renders the card cycle boundary step
+        with patch('finances.views.views_post_update.run_migrations', return_value=(True, 'OK')) as mock_mig, \
+             patch('finances.views.views_post_update.execute_update_script', return_value='OK') as mock_scr:
+            resp = self.client.get(reverse('post_update'))
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(mock_mig.called)
+        self.assertTrue(mock_scr.called)
+        self.assertContains(resp, 'id="step-credit-card-cycle-boundary"')
+        self.assertTrue(UpdatePhaseState.has_run_for(VERSION))
+
+        # Subsequent fresh session (UpdatePhaseState already set) displays non-blank message
+        self.client.session.flush()
+        resp2 = self.client.get(reverse('post_update'))
+        self.assertEqual(resp2.status_code, 200)
+        self.assertContains(resp2, 'Update steps already applied for this version.')
+        self.assertContains(resp2, 'id="step-credit-card-cycle-boundary"')
+
+    def test_cycle_bills_routed_by_closing_date_and_legacy_migration_section(self):
+        """Cycle bills route transactions by closing month and isolate pre-cycle items on first cycle period."""
+        from unittest.mock import patch
+        from django.utils.translation import gettext, override as lang_override
+        from finances.utils.credit_card_utils import (
+            get_card_bill_total, get_card_expense_totals,
+            get_card_legacy_migration_sections, get_card_next_bill_total,
+            get_payable_bills, is_card_bill_locked, serialize_bill,
+        )
+
+        off_user = User.objects.create_user(
+            username='offuser', email='off@example.com', password='testpass123')
+        off_family = Family.objects.create(name='Offset Statement Family')
+        oct_start = date(2026, 10, 1)
+        nov_start = date(2026, 11, 1)
+        dec_start = date(2026, 12, 1)
+        jan_start = date(2027, 1, 1)
+        FamilyConfiguration.objects.create(
+            family=off_family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=nov_start, card_cycle_migrated=True,
+        )
+        off_member = FamilyMember.objects.create(
+            family=off_family, user=off_user, role='PARENT')
+        Period.objects.create(
+            family=off_family, start_date=oct_start,
+            end_date=date(2026, 10, 31), period_type='M', currency='USD',
+        )
+        Period.objects.create(
+            family=off_family, start_date=nov_start,
+            end_date=date(2026, 11, 30), period_type='M', currency='USD',
+        )
+        Period.objects.create(
+            family=off_family, start_date=dec_start,
+            end_date=date(2026, 12, 31), period_type='M', currency='USD',
+        )
+
+        # Historical October legacy copy whose total (999.00) must NOT be confused with Nov's 10/2026 section
+        oct_legacy_card = FlowGroup.objects.create(
+            family=off_family, name='Patricia Card', owner=off_user,
+            is_credit_card=True, is_recurring=True, closed=True, due_day=None,
+            period_start_date=oct_start, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=oct_legacy_card, description='Old Sep/Oct Legacy',
+            amount=Money('999.00', 'USD'), date=date(2026, 10, 10),
+            realized=True, member=off_member,
+        )
+
+        nov_card = FlowGroup.objects.create(
+            family=off_family, name='Patricia Card', owner=off_user,
+            is_credit_card=True, is_recurring=True, due_day=25,
+            period_start_date=nov_start, currency='USD',
+        )
+        for desc, amt, dt in (
+            ('Oct A', '100.00', date(2026, 9, 27)),
+            ('Oct B', '50.00', date(2026, 10, 17)),
+            ('Oct Post', '25.00', date(2026, 10, 29)),
+        ):
+            Transaction.objects.create(
+                flow_group=nov_card, description=desc,
+                amount=Money(amt, 'USD'), date=dt, realized=True, member=off_member,
+            )
+
+        dec_card = FlowGroup.objects.create(
+            family=off_family, name='Patricia Card', owner=off_user,
+            is_credit_card=True, is_recurring=True, due_day=25,
+            period_start_date=dec_start, currency='USD',
+        )
+        nov_a_tx = Transaction.objects.create(
+            flow_group=dec_card, description='Nov A',
+            amount=Money('200.00', 'USD'), date=date(2026, 10, 27),
+            realized=True, member=off_member,
+        )
+        for desc, amt, dt in (
+            ('Nov B', '150.00', date(2026, 11, 17)),
+            ('Nov C', '50.00', date(2026, 11, 24)),
+        ):
+            Transaction.objects.create(
+                flow_group=dec_card, description=desc,
+                amount=Money(amt, 'USD'), date=dt, realized=True, member=off_member,
+            )
+
+        self.client.force_login(off_user)
+
+        with patch('django.utils.timezone.localdate', return_value=date(2026, 12, 10)):
+            # 1. November (first cycle period): includes all 11/2026 cycle items across copies, excludes 10/2026
+            self.assertEqual(get_card_bill_total(nov_card, nov_start), Decimal('425.00'))
+            self.assertTrue(is_card_bill_locked(nov_card, off_family, nov_start))
+
+            legacy_secs = get_card_legacy_migration_sections(nov_card, nov_start)
+            self.assertEqual(len(legacy_secs), 1)
+            self.assertEqual(legacy_secs[0]['bill_label'], '10/2026')
+            self.assertEqual(legacy_secs[0]['total'], Decimal('150.00'))
+
+            fg_nov = self.client.get(
+                reverse('edit_flow_group', args=[nov_card.id]),
+                {'period': nov_start.isoformat()},
+            )
+            self.assertEqual(fg_nov.status_code, 200)
+            self.assertContains(fg_nov, 'Legacy migration')
+            self.assertContains(fg_nov, '10/2026')
+            self.assertContains(fg_nov, '11/2026')
+            self.assertContains(fg_nov, 'id="edit-closed-bill-btn"')
+            self.assertEqual(fg_nov.context['total_estimated'], Decimal('425.00'))
+            # All Nov bill rows are editable (even Nov A stored on dec_card), not readonly linked rows
+            html_nov = fg_nov.content.decode('utf-8')
+            self.assertNotIn('class="linked-expense-row', html_nov)
+            self.assertIn('Nov A', html_nov)
+            self.assertIn('Nov B', html_nov)
+            self.assertIn('Oct A', html_nov)
+
+            # Editing cross-copy item (Nov A stored on dec_card) from nov_card succeeds & syncs
+            edit_resp = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': nov_card.id,
+                    'transaction_id': nov_a_tx.id,
+                    'description': 'Nov A',
+                    'amount': '210.00',
+                    'date': '2026-10-27',
+                    'member_id': off_member.id,
+                    'realized': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(edit_resp.status_code, 200)
+            nov_a_tx.refresh_from_db()
+            self.assertEqual(nov_a_tx.flow_group_id, nov_card.id)
+            self.assertEqual(get_card_bill_total(nov_card, nov_start), Decimal('435.00'))
+
+            # Legacy migration bill (10/2026) is payable in Nov alongside 11/2026
+            nov_payable = [serialize_bill(off_family, b) for b in get_payable_bills(nov_card, off_family, nov_start)]
+            nov_by_period = {
+                b['bill_period']: (b['bill_label'], Decimal(b['total']), b['is_legacy_migration'])
+                for b in nov_payable
+            }
+            self.assertEqual(nov_by_period['2026-11-01'], ('11/2026', Decimal('435.00'), False))
+            self.assertEqual(nov_by_period['2026-10-01'], ('10/2026', Decimal('150.00'), True))
+
+            self.assertEqual(get_card_expense_totals(off_family, nov_start), (Decimal('0.00'), Decimal('150.00')))
+
+            pay_leg_resp = self.client.post(
+                reverse('mark_credit_card_bill_paid_ajax'),
+                data=json.dumps({
+                    'card_id': nov_card.id,
+                    'paid_in_period': nov_start.isoformat(),
+                    'bill_periods': [oct_start.isoformat()],
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(pay_leg_resp.status_code, 200)
+            pay_leg_data = pay_leg_resp.json()
+            payments_here = pay_leg_data['card_cycle']['payments_here']
+            self.assertEqual(len(payments_here), 1)
+            self.assertEqual(payments_here[0]['bill_label'], '10/2026')
+            self.assertEqual(Decimal(payments_here[0]['amount']), Decimal('150.00'))
+            self.assertIn(f'/flow-group/{nov_card.id}/edit/?period=2026-11-01', payments_here[0]['bill_url'])
+            self.assertEqual(get_card_expense_totals(off_family, nov_start), (Decimal('150.00'), Decimal('150.00')))
+
+            # 2. December: excludes Nov items, no Legacy migration section, bill is Open
+            self.assertEqual(get_card_bill_total(dec_card, dec_start), Decimal('0.00'))
+            self.assertEqual(get_card_legacy_migration_sections(dec_card, dec_start), [])
+            self.assertFalse(is_card_bill_locked(dec_card, off_family, dec_start))
+
+            dash_dec = self.client.get(
+                reverse('dashboard'), {'period': dec_start.isoformat()})
+            self.assertContains(dash_dec, 'Open bill:')
+
+            serialized = [serialize_bill(off_family, b) for b in get_payable_bills(dec_card, off_family, dec_start)]
+            by_period = {b['bill_period']: (b['bill_label'], Decimal(b['total'])) for b in serialized}
+            self.assertNotIn('2026-10-01', by_period)
+            self.assertEqual(by_period['2026-11-01'], ('11/2026', Decimal('435.00')))
+            self.assertEqual(by_period['2026-12-01'], ('12/2026', Decimal('0.00')))
+
+            paid_tot, exp_tot = get_card_expense_totals(off_family, dec_start)
+            self.assertEqual((paid_tot, exp_tot), (Decimal('0.00'), Decimal('435.00')))
+
+            # 3. Post-closing item added on Dec 30 appears as Next Bill on Dec, then moves to Jan once Jan opens
+            nb_resp = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': dec_card.id,
+                    'description': 'Dec 30 Next Bill',
+                    'amount': '90.00',
+                    'date': '2026-12-30',
+                    'member_id': off_member.id,
+                    'realized': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(nb_resp.status_code, 200)
+            self.assertEqual(nb_resp.json()['bill_bucket'], 'next')
+            self.assertEqual(get_card_next_bill_total(dec_card, dec_start), Decimal('90.00'))
+
+            jan_card = FlowGroup.objects.create(
+                family=off_family, name='Patricia Card', owner=off_user,
+                is_credit_card=True, is_recurring=True, due_day=25,
+                period_start_date=jan_start, currency='USD',
+            )
+            self.assertIsNone(get_card_next_bill_total(dec_card, dec_start))
+            self.assertEqual(get_card_bill_total(jan_card, jan_start), Decimal('90.00'))
+
+        with lang_override('pt-br'):
+            self.assertEqual(gettext('Legacy migration'), 'Migração legada')

@@ -1,7 +1,7 @@
 /**
  * FlowGroup.js - FlowGroup page functionality
  * PHASE 3 CSP Compliance: All inline scripts moved to external file
- * Version: 20261110-001 - Bug 3.1: due_day input blocked when the bill is closed
+ * Version: 20261209-006 - Style next-bill card items in gold without inline badge
  */
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -73,7 +73,14 @@ function initFlowGroup() {
         selectedPeriod: config.dataset.selectedPeriod || '',
         flowGroupId: config.dataset.flowGroupId || '',
         isCreditCard: config.dataset.isCreditCard === 'true',
+        isCardView: config.dataset.isCardView === 'true',
+        cardClosingDate: config.dataset.cardClosingDate || '',
+        cardNextBillDefaultDate: config.dataset.cardNextBillDefaultDate || '',
+        canAddNextBill: config.dataset.canAddNextBill === 'true',
         isClosed: config.dataset.isClosed === 'true',
+        isBillLocked: config.dataset.isBillLocked === 'true',
+        canEditClosedBill: config.dataset.canEditClosedBill === 'true',
+        isEditingClosedBill: false,
 
         // URLs
         urls: {
@@ -107,7 +114,13 @@ function initFlowGroup() {
             billMarkedClosed: config.dataset.i18nBillMarkedClosed,
             billMarkedNotClosed: config.dataset.i18nBillMarkedNotClosed,
             billOpen: config.dataset.i18nBillOpen,
+            editBill: config.dataset.i18nEditBill || 'Edit Bill',
+            editBillTitle: config.dataset.i18nEditBillTitle || 'Unlock this closed or paid bill to make corrections',
+            lockBill: config.dataset.i18nLockBill || 'Lock Bill',
+            locked: config.dataset.i18nLocked || 'Locked',
             nextBill: config.dataset.i18nNextBill,
+            closedBillDateError: config.dataset.i18nClosedBillDateError || 'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.',
+            movedToNextBill: config.dataset.i18nMovedToNextBill || 'Item added to Next Bill (%(period)s).',
             itemsMarkedRealized: config.dataset.i18nItemsMarkedRealized,
             pleaseSaveFlowGroupBeforeClosed: config.dataset.i18nPleaseSaveFlowGroupBeforeClosed,
             pleaseSaveFlowGroupBeforeRealized: config.dataset.i18nPleaseSaveFlowGroupBeforeRealized,
@@ -181,10 +194,10 @@ function initFlowGroup() {
     }
     reformatNegativeAmountsOnLoad();
 
-    // Check if bill is closed and block fields accordingly
-    if (window.FLOWGROUP_CONFIG.isCreditCard && window.FLOWGROUP_CONFIG.isClosed) {
+    // Check if bill is locked (closed or paid) and block fields accordingly
+    if (window.FLOWGROUP_CONFIG.isBillLocked) {
         blockAllFields(true);
-        console.log('[DOMContentLoaded] Bill is closed, fields blocked');
+        console.log('[DOMContentLoaded] Bill is locked, fields blocked');
     }
 
     // Helper to capture cursor state before any modification
@@ -650,8 +663,15 @@ window.toggleCreditCardClosed = function(currentStatus) {
                 // Update summary section
                 updateSummary(data.budget, data.total_realized);
 
-                // Block all fields
-                blockAllFields(true);
+                // Block all fields and reveal Edit Bill button
+                window.FLOWGROUP_CONFIG.isClosed = true;
+                if (typeof window.setBillLockedState === 'function') {
+                    window.setBillLockedState(true);
+                } else {
+                    window.FLOWGROUP_CONFIG.isBillLocked = true;
+                    window.FLOWGROUP_CONFIG.isEditingClosedBill = false;
+                    blockAllFields(true);
+                }
 
                 showSuccessMessage(window.FLOWGROUP_CONFIG.i18n.billMarkedClosed + ' - ' + data.total_items + ' ' + window.FLOWGROUP_CONFIG.i18n.itemsMarkedRealized);
             } else {
@@ -675,8 +695,15 @@ window.toggleCreditCardClosed = function(currentStatus) {
                     closedBtnMobile.setAttribute('data-current-state', 'false');
                 }
 
-                // Unblock all fields
-                blockAllFields(false);
+                // Unblock all fields and hide Edit Bill button
+                window.FLOWGROUP_CONFIG.isClosed = false;
+                if (typeof window.setBillLockedState === 'function') {
+                    window.setBillLockedState(false);
+                } else {
+                    window.FLOWGROUP_CONFIG.isBillLocked = false;
+                    window.FLOWGROUP_CONFIG.isEditingClosedBill = false;
+                    blockAllFields(false);
+                }
 
                 showSuccessMessage(window.FLOWGROUP_CONFIG.i18n.billMarkedNotClosed);
             }
@@ -688,6 +715,105 @@ window.toggleCreditCardClosed = function(currentStatus) {
         console.error('Fetch Error:', error);
         alert(window.FLOWGROUP_CONFIG.i18n.networkError);
     });
+};
+
+function createEditClosedBillButton(id) {
+    const i18n = (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n) || {};
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = id;
+    btn.setAttribute('data-action', 'toggle-edit-closed-bill');
+    btn.setAttribute('data-editing', 'false');
+    btn.className = 'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-amber-600 bg-transparent text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-all duration-200';
+    btn.title = i18n.editBillTitle || 'Unlock this closed or paid bill to make corrections';
+    btn.innerHTML = '<span class="material-symbols-outlined text-lg">edit</span><span class="edit-bill-label"></span>';
+    btn.querySelector('.edit-bill-label').textContent = i18n.editBill || 'Edit Bill';
+    return btn;
+}
+
+window.setBillLockedState = function(locked) {
+    if (!window.FLOWGROUP_CONFIG) return;
+    const isLocked = !!locked;
+    window.FLOWGROUP_CONFIG.isBillLocked = isLocked;
+    window.FLOWGROUP_CONFIG.isEditingClosedBill = false;
+
+    if (!isLocked) {
+        const allowInput = document.getElementById('id_allow_closed_edit');
+        if (allowInput) allowInput.value = '0';
+        const banner = document.getElementById('editing-closed-bill-banner');
+        if (banner) banner.classList.add('hidden');
+        const lockedBanner = document.getElementById('closed-bill-locked-banner');
+        if (lockedBanner) lockedBanner.classList.add('hidden');
+        ['edit-closed-bill-btn', 'edit-closed-bill-btn-mobile'].forEach(function (id) {
+            const btn = document.getElementById(id);
+            if (btn) btn.remove();
+        });
+        blockAllFields(false);
+        return;
+    }
+
+    if (window.FLOWGROUP_CONFIG.canEditClosedBill) {
+        if (!document.getElementById('edit-closed-bill-btn')) {
+            const anchor = document.getElementById('closed-btn') ||
+                document.getElementById('card-paid-bills-container') ||
+                document.getElementById('pay-bill-btn');
+            if (anchor) {
+                anchor.insertAdjacentElement('afterend', createEditClosedBillButton('edit-closed-bill-btn'));
+            }
+        }
+        if (!document.getElementById('edit-closed-bill-btn-mobile')) {
+            const mobileAnchor = document.getElementById('closed-btn-mobile') ||
+                document.getElementById('card-paid-bills-container-mobile') ||
+                document.getElementById('pay-bill-btn-mobile');
+            if (mobileAnchor) {
+                mobileAnchor.insertAdjacentElement('afterend', createEditClosedBillButton('edit-closed-bill-btn-mobile'));
+            }
+        }
+    }
+    window.syncEditClosedBillUI(false);
+    blockAllFields(true);
+};
+
+window.syncEditClosedBillUI = function(editing) {
+    const allowInput = document.getElementById('id_allow_closed_edit');
+    if (allowInput) allowInput.value = editing ? '1' : '0';
+
+    const banner = document.getElementById('editing-closed-bill-banner');
+    if (banner) banner.classList.toggle('hidden', !editing);
+
+    const lockedBanner = document.getElementById('closed-bill-locked-banner');
+    if (lockedBanner) {
+        const isLocked = !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isBillLocked);
+        lockedBanner.classList.toggle('hidden', !(isLocked && !editing));
+    }
+
+    const i18n = (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n) || {};
+    ['edit-closed-bill-btn', 'edit-closed-bill-btn-mobile'].forEach(function (id) {
+        const btn = document.getElementById(id);
+        if (!btn) return;
+        btn.setAttribute('data-editing', editing ? 'true' : 'false');
+        const icon = btn.querySelector('.material-symbols-outlined');
+        const label = btn.querySelector('.edit-bill-label');
+        if (editing) {
+            btn.classList.remove('bg-transparent', 'text-amber-700', 'dark:text-amber-400', 'hover:bg-amber-50', 'dark:hover:bg-amber-900/20');
+            btn.classList.add('bg-amber-600', 'text-white', 'hover:bg-amber-700');
+            if (icon) icon.textContent = 'lock';
+            if (label) label.textContent = i18n.lockBill || 'Lock Bill';
+        } else {
+            btn.classList.remove('bg-amber-600', 'text-white', 'hover:bg-amber-700');
+            btn.classList.add('bg-transparent', 'text-amber-700', 'dark:text-amber-400', 'hover:bg-amber-50', 'dark:hover:bg-amber-900/20');
+            if (icon) icon.textContent = 'edit';
+            if (label) label.textContent = i18n.editBill || 'Edit Bill';
+        }
+    });
+};
+
+window.toggleEditClosedBill = function() {
+    if (!window.FLOWGROUP_CONFIG) return;
+    const nextEditing = !window.FLOWGROUP_CONFIG.isEditingClosedBill;
+    window.FLOWGROUP_CONFIG.isEditingClosedBill = nextEditing;
+    blockAllFields(!nextEditing);
+    window.syncEditClosedBillUI(nextEditing);
 };
 
 // Function to block/unblock all fields when bill is closed/opened
@@ -745,12 +871,18 @@ function blockAllFields(shouldBlock) {
         rows.forEach(row => {
             const itemId = row.id.replace('item-', '');
             if (itemId !== 'NEW' && itemId !== 'new-item-template') {
-                console.log('[Block Fields] Processing row:', itemId);
+                const isReadonlyLinked = row.getAttribute('data-readonly') === 'true';
+                const rowLocked = shouldBlock && row.getAttribute('data-bill-bucket') !== 'next';
+                console.log('[Block Fields] Processing row:', itemId, 'rowLocked:', rowLocked);
+
+                if (!isReadonlyLinked) {
+                    row.classList.toggle('row-bill-locked', rowLocked);
+                }
 
                 const allInputs = row.querySelectorAll('input, select');
                 allInputs.forEach(input => {
-                    input.disabled = shouldBlock;
-                    if (shouldBlock) {
+                    input.disabled = rowLocked;
+                    if (rowLocked) {
                         input.style.backgroundColor = '#f3f4f6';
                         input.style.color = '#9ca3af';
                         input.style.cursor = 'not-allowed';
@@ -765,7 +897,7 @@ function blockAllFields(shouldBlock) {
 
                 const realizedToggle = row.querySelector('.realized-toggle');
                 if (realizedToggle) {
-                    if (shouldBlock) {
+                    if (rowLocked) {
                         realizedToggle.style.opacity = '0.4';
                         realizedToggle.style.cursor = 'not-allowed';
                         realizedToggle.style.pointerEvents = 'none';
@@ -778,8 +910,8 @@ function blockAllFields(shouldBlock) {
 
                 const fixedToggle = row.querySelector('.fixed-toggle-btn');
                 if (fixedToggle) {
-                    fixedToggle.disabled = shouldBlock;
-                    if (shouldBlock) {
+                    fixedToggle.disabled = rowLocked;
+                    if (rowLocked) {
                         fixedToggle.style.opacity = '0.4';
                         fixedToggle.style.cursor = 'not-allowed';
                         fixedToggle.style.pointerEvents = 'none';
@@ -792,22 +924,62 @@ function blockAllFields(shouldBlock) {
 
                 const actionButtons = row.querySelectorAll('[data-action]');
                 actionButtons.forEach(btn => {
-                    btn.disabled = shouldBlock;
-                    if (shouldBlock) {
+                    btn.disabled = rowLocked;
+                    if (rowLocked) {
+                        btn.style.display = 'none';
                         btn.style.opacity = '0.3';
                         btn.style.cursor = 'not-allowed';
                         btn.style.pointerEvents = 'none';
                     } else {
+                        btn.style.display = '';
                         btn.style.opacity = '';
                         btn.style.cursor = '';
                         btn.style.pointerEvents = '';
                     }
                 });
 
+                if (!isReadonlyLinked) {
+                    const lockedLabel = (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n && window.FLOWGROUP_CONFIG.i18n.locked) || 'Locked';
+                    const dragCell = row.querySelector('.drag-handle-cell');
+                    if (dragCell) {
+                        const dragHandle = dragCell.querySelector('.drag-handle');
+                        let dragLock = dragCell.querySelector('.row-drag-lock-icon');
+                        if (rowLocked) {
+                            if (dragHandle) dragHandle.style.display = 'none';
+                            if (!dragLock) {
+                                dragLock = document.createElement('span');
+                                dragLock.className = 'material-symbols-outlined text-slate-400 dark:text-slate-500 text-base row-drag-lock-icon';
+                                dragLock.textContent = 'lock';
+                                dragLock.title = lockedLabel;
+                                dragCell.appendChild(dragLock);
+                            }
+                        } else {
+                            if (dragLock) dragLock.remove();
+                            if (dragHandle) dragHandle.style.display = '';
+                        }
+                    }
+
+                    const actionsDisplay = row.querySelector('.actions-display');
+                    if (actionsDisplay) {
+                        let lockIndicator = actionsDisplay.querySelector('.row-lock-indicator');
+                        if (rowLocked) {
+                            if (!lockIndicator) {
+                                lockIndicator = document.createElement('span');
+                                lockIndicator.className = 'row-lock-indicator';
+                                lockIndicator.innerHTML = '<span class="material-symbols-outlined text-sm">lock</span><span></span>';
+                                lockIndicator.querySelector('span:last-child').textContent = lockedLabel;
+                                actionsDisplay.appendChild(lockIndicator);
+                            }
+                        } else if (lockIndicator) {
+                            lockIndicator.remove();
+                        }
+                    }
+                }
+
                 const mobileActions = row.querySelectorAll('.mobile-action-btn');
                 mobileActions.forEach(btn => {
-                    btn.disabled = shouldBlock;
-                    if (shouldBlock) {
+                    btn.disabled = rowLocked;
+                    if (rowLocked) {
                         btn.style.opacity = '0.3';
                         btn.style.cursor = 'not-allowed';
                         btn.style.pointerEvents = 'none';
@@ -820,8 +992,8 @@ function blockAllFields(shouldBlock) {
 
                 const mobileFixedBtn = row.querySelector('.mobile-fixed-btn');
                 if (mobileFixedBtn) {
-                    mobileFixedBtn.disabled = shouldBlock;
-                    if (shouldBlock) {
+                    mobileFixedBtn.disabled = rowLocked;
+                    if (rowLocked) {
                         mobileFixedBtn.style.opacity = '0.3';
                         mobileFixedBtn.style.cursor = 'not-allowed';
                         mobileFixedBtn.style.pointerEvents = 'none';
@@ -832,7 +1004,7 @@ function blockAllFields(shouldBlock) {
                     }
                 }
 
-                if (shouldBlock) {
+                if (rowLocked) {
                     row.setAttribute('draggable', 'false');
                     row.style.cursor = 'default';
                 } else {
@@ -842,18 +1014,25 @@ function blockAllFields(shouldBlock) {
             }
         });
 
+        const allowAddForNextBill = !!(
+            shouldBlock &&
+            window.FLOWGROUP_CONFIG.isCardView &&
+            window.FLOWGROUP_CONFIG.canAddNextBill
+        );
         const newItemTemplate = document.getElementById('new-item-template');
         if (newItemTemplate) {
-            if (shouldBlock) {
-                newItemTemplate.style.display = 'none';
-            }
+            newItemTemplate.style.display = (shouldBlock && !allowAddForNextBill) ? 'none' : '';
         }
     }
 
+    const disableAddButtons = shouldBlock && !(
+        window.FLOWGROUP_CONFIG.isCardView &&
+        window.FLOWGROUP_CONFIG.canAddNextBill
+    );
     const addButtons = document.querySelectorAll('[data-action="add-new-row"]');
     addButtons.forEach(btn => {
-        btn.disabled = shouldBlock;
-        if (shouldBlock) {
+        btn.disabled = disableAddButtons;
+        if (disableAddButtons) {
             btn.style.opacity = '0.3';
             btn.style.cursor = 'not-allowed';
             btn.style.pointerEvents = 'none';
@@ -1227,11 +1406,22 @@ window.addNewRow = function() {
         const dateInput = templateRow.querySelector('input[data-field="date"]');
         if (dateInput) {
             const today = getTodayInUserTimezone();
-            dateInput.value = today;
+            let defaultDate = today;
+            const cfg = window.FLOWGROUP_CONFIG || {};
+            if (cfg.isCardView &&
+                cfg.isBillLocked &&
+                !cfg.isEditingClosedBill &&
+                cfg.canAddNextBill &&
+                cfg.cardNextBillDefaultDate &&
+                cfg.cardClosingDate &&
+                today <= cfg.cardClosingDate) {
+                defaultDate = cfg.cardNextBillDefaultDate;
+            }
+            dateInput.value = defaultDate;
             const userTz = getUserTimezone();
             const displayDate = new Intl.DateTimeFormat(undefined, {
                 day: '2-digit', month: '2-digit', timeZone: userTz
-            }).format(new Date(today + 'T00:00:00'));
+            }).format(new Date(defaultDate + 'T00:00:00'));
             dateInput.setAttribute('data-display-value', displayDate);
         }
 
@@ -1320,6 +1510,22 @@ window.saveItem = function(rowId) {
         return;
     }
 
+    // Closed/paid card bill guard: when not in Edit Bill mode, allow only post-closing items
+    const cfg = window.FLOWGROUP_CONFIG || {};
+    if (cfg.isCardView &&
+        cfg.isBillLocked &&
+        !cfg.isEditingClosedBill &&
+        cfg.cardClosingDate &&
+        date <= cfg.cardClosingDate) {
+        row.dataset.saving = 'false';
+        window.GenericModal.alert(
+            (cfg.i18n.closedBillDateError ||
+                'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.')
+                .replace('%(date)s', cfg.cardClosingDate)
+        );
+        return;
+    }
+
     console.log('[saveItem] Transaction ID:', transactionId);
     console.log('[saveItem] Is New:', isNew);
     console.log('[saveItem] Description:', description);
@@ -1356,6 +1562,27 @@ window.saveItem = function(rowId) {
     })
     .then(data => {
         if (data.status === 'success') {
+            const cfg = window.FLOWGROUP_CONFIG || {};
+            const resolvedBucket = data.bill_bucket || (
+                cfg.isCardView && cfg.cardClosingDate && data.date > cfg.cardClosingDate
+                    ? 'next' : 'current'
+            );
+
+            if (data.moved_to_next_bill) {
+                if (isNew) {
+                    resetNewItemTemplateRow(row);
+                } else {
+                    row.remove();
+                }
+                updateSummary();
+                row.dataset.saving = 'false';
+                showSuccessMessage(
+                    (cfg.i18n.movedToNextBill || 'Item added to Next Bill (%(period)s).')
+                        .replace('%(period)s', data.next_bill_label || '')
+                );
+                return;
+            }
+
             if (isNew) {
                 // Clone the template row instead of converting it
                 const templateRow = row;
@@ -1502,6 +1729,14 @@ window.saveItem = function(rowId) {
                 }
 
                 // Switch to display mode and populate values
+                newRow.setAttribute('data-bill-bucket', resolvedBucket);
+                newRow.classList.toggle('next-bill-expense-row', resolvedBucket === 'next');
+                newRow.classList.toggle('legacy-migration-expense-row', resolvedBucket === 'legacy_migration');
+                if (resolvedBucket === 'next') {
+                    newRow.setAttribute('title', window.FLOWGROUP_CONFIG.i18n.nextBill || 'Next bill');
+                } else {
+                    newRow.removeAttribute('title');
+                }
                 toggleEditMode('item-' + data.transaction_id, false);
                 updateRowDisplay('item-' + data.transaction_id, { 
                     id: data.transaction_id, 
@@ -1514,44 +1749,7 @@ window.saveItem = function(rowId) {
                     fixed: data.is_fixed 
                 });
 
-                // Reset and hide the template row
-                const descInput = templateRow.querySelector('input[data-field="description"]');
-                if (descInput) descInput.value = '';
-
-                const amountInput = templateRow.querySelector('input[data-field="amount"]');
-                if (amountInput) amountInput.value = '0' + window.FLOWGROUP_CONFIG.decimalSeparator + '00';
-
-                const dateInput = templateRow.querySelector('input[data-field="date"]');
-                if (dateInput) {
-                    const today = getTodayInUserTimezone();
-                    dateInput.value = today;
-                    const userTz = getUserTimezone();
-                    const displayDate = new Intl.DateTimeFormat(undefined, {
-                        day: '2-digit', month: '2-digit', timeZone: userTz
-                    }).format(new Date(today + 'T00:00:00'));
-                    dateInput.setAttribute('data-display-value', displayDate);
-                }
-
-                // Reset realized toggle
-                const realizedToggle = templateRow.querySelector('.realized-toggle-new');
-                if (realizedToggle) {
-                    const toggleCircle = realizedToggle.querySelector('span');
-                    realizedToggle.classList.remove('bg-green-500');
-                    realizedToggle.classList.add('bg-gray-300', 'dark:bg-gray-600');
-                    if (toggleCircle) toggleCircle.classList.remove('translate-x-4');
-                }
-
-                // Reset fixed toggle
-                const fixedToggle = templateRow.querySelector('.fixed-toggle-new');
-                if (fixedToggle) {
-                    fixedToggle.setAttribute('data-fixed', 'false');
-                    fixedToggle.classList.remove('bg-blue-600', 'text-white', 'hover:bg-blue-700');
-                    fixedToggle.classList.add('bg-gray-200', 'dark:bg-gray-700', 'text-gray-400', 'dark:text-gray-500', 'hover:bg-blue-200', 'dark:hover:bg-blue-900/30');
-                }
-
-                // Hide template
-                templateRow.classList.add('hidden');
-                templateRow.style.display = 'none';
+                resetNewItemTemplateRow(templateRow);
 
                 // CRITICAL FIX: Hide empty state row permanently after first item is saved
                 const emptyStateRow = document.getElementById('empty-state-row');
@@ -1571,6 +1769,14 @@ window.saveItem = function(rowId) {
                 row.dataset.saving = 'false';
             } else {
                 // Existing item - just update display
+                row.setAttribute('data-bill-bucket', resolvedBucket);
+                row.classList.toggle('next-bill-expense-row', resolvedBucket === 'next');
+                row.classList.toggle('legacy-migration-expense-row', resolvedBucket === 'legacy_migration');
+                if (resolvedBucket === 'next') {
+                    row.setAttribute('title', window.FLOWGROUP_CONFIG.i18n.nextBill || 'Next bill');
+                } else {
+                    row.removeAttribute('title');
+                }
                 const itemData = { id: data.transaction_id, description: data.description, amount: data.amount, date: data.date, member_id: data.member_id, realized: data.realized, fixed: data.is_fixed };
                 updateRowDisplay(rowId, itemData);
                 updateSummary();
@@ -1595,6 +1801,44 @@ window.saveItem = function(rowId) {
     });
 };
 
+function resetNewItemTemplateRow(templateRow) {
+    if (!templateRow) return;
+    const descInput = templateRow.querySelector('input[data-field="description"]');
+    if (descInput) descInput.value = '';
+
+    const amountInput = templateRow.querySelector('input[data-field="amount"]');
+    if (amountInput) amountInput.value = '0' + window.FLOWGROUP_CONFIG.decimalSeparator + '00';
+
+    const dateInput = templateRow.querySelector('input[data-field="date"]');
+    if (dateInput) {
+        const today = getTodayInUserTimezone();
+        dateInput.value = today;
+        const userTz = getUserTimezone();
+        const displayDate = new Intl.DateTimeFormat(undefined, {
+            day: '2-digit', month: '2-digit', timeZone: userTz
+        }).format(new Date(today + 'T00:00:00'));
+        dateInput.setAttribute('data-display-value', displayDate);
+    }
+
+    const realizedToggle = templateRow.querySelector('.realized-toggle-new');
+    if (realizedToggle) {
+        const toggleCircle = realizedToggle.querySelector('span');
+        realizedToggle.classList.remove('bg-green-500');
+        realizedToggle.classList.add('bg-gray-300', 'dark:bg-gray-600');
+        if (toggleCircle) toggleCircle.classList.remove('translate-x-4');
+    }
+
+    const fixedToggle = templateRow.querySelector('.fixed-toggle-new');
+    if (fixedToggle) {
+        fixedToggle.setAttribute('data-fixed', 'false');
+        fixedToggle.classList.remove('bg-blue-600', 'text-white', 'hover:bg-blue-700');
+        fixedToggle.classList.add('bg-gray-200', 'dark:bg-gray-700', 'text-gray-400', 'dark:text-gray-500', 'hover:bg-blue-200', 'dark:hover:bg-blue-900/30');
+    }
+
+    templateRow.classList.add('hidden');
+    templateRow.style.display = 'none';
+}
+
 function updateRowDisplay(rowId, data) {
     const row = document.getElementById(rowId);
     if (!row) return;
@@ -1613,7 +1857,9 @@ function updateRowDisplay(rowId, data) {
 
     // Update display spans (display mode) - CRITICAL FIX for blank fields
     const descDisplay = row.querySelector('.cell-description-display');
-    if (descDisplay) descDisplay.textContent = data.description || '';
+    if (descDisplay) {
+        descDisplay.textContent = data.description || '';
+    }
 
     const amountDisplay = row.querySelector('.cell-budget-display');
     if (amountDisplay) {
@@ -2155,12 +2401,15 @@ function reorderItems() {
     });
     const order = rows.map((row, index) => ({
         id: row.id.replace('item-', ''),
-        position: index
+        order: index
     }));
     fetch(window.FLOWGROUP_CONFIG.urls.reorderFlowItems, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.FLOWGROUP_CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ order: order })
+        // v1.8.1 (T18): the endpoint contract is {items: [{id, order}]}.
+        // The old payload ({order: [{id, position}]}) was silently rejected
+        // with 400 "No items data provided", so reorder never persisted.
+        body: JSON.stringify({ items: order })
     })
     .then(response => response.json())
     .then(data => {
@@ -2189,42 +2438,53 @@ function updateSummary(customBudget, customRealized) {
     const budgetValue = customBudget !== undefined ? parseFloat(customBudget) : (budgetInput ? parseFloat(parseLocaleNumber(budgetInput.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator)) : 0);
     let totalEstimated = 0;
     let totalRealized = customRealized !== undefined ? parseFloat(customRealized) : 0;
-    if (customRealized === undefined) {
-        const rows = document.querySelectorAll('tr[id^="item-"]');
-        rows.forEach(row => {
-            const itemId = row.id.replace('item-', '');
-            if (itemId !== 'NEW' && itemId !== 'new-item-template') {
-                const amountInput = row.querySelector('input[data-field="amount"]');
-                if (amountInput && amountInput.value) {
-                    const amount = parseFloat(parseLocaleNumber(amountInput.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator)) || 0;
+    let totalNextBill = 0;
+    const legacyTotals = {};
+    const rows = document.querySelectorAll('tr[id^="item-"]');
+    rows.forEach(row => {
+        const itemId = row.id.replace('item-', '');
+        if (itemId !== 'NEW' && itemId !== 'new-item-template') {
+            const amountInput = row.querySelector('input[data-field="amount"]');
+            if (amountInput && amountInput.value) {
+                const amount = parseFloat(parseLocaleNumber(amountInput.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator)) || 0;
+                const bucket = row.getAttribute('data-bill-bucket');
+                if (bucket === 'legacy_migration') {
+                    const legacyMonth = row.getAttribute('data-legacy-month') || '';
+                    if (legacyMonth) {
+                        legacyTotals[legacyMonth] = (legacyTotals[legacyMonth] || 0) + amount;
+                    }
+                } else if (bucket === 'next') {
+                    totalNextBill += amount;
+                } else {
                     totalEstimated += amount;
-                    if (row.getAttribute('data-realized') === 'true') {
+                    if (customRealized === undefined && row.getAttribute('data-realized') === 'true') {
                         totalRealized += amount;
                     }
                 }
             }
-        });
-    } else {
-        const rows = document.querySelectorAll('tr[id^="item-"]');
-        rows.forEach(row => {
-            const itemId = row.id.replace('item-', '');
-            if (itemId !== 'NEW' && itemId !== 'new-item-template') {
-                const amountInput = row.querySelector('input[data-field="amount"]');
-                if (amountInput && amountInput.value) {
-                    const amount = parseFloat(parseLocaleNumber(amountInput.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator)) || 0;
-                    totalEstimated += amount;
-                }
-            }
-        });
-    }
+        }
+    });
     const estimatedDisplays = [document.getElementById('total-expenses-desktop'), document.getElementById('total-expenses-mobile')];
     const realizedDisplays = [document.getElementById('total-realized-desktop'), document.getElementById('total-realized-mobile')];
+    const nextBillDisplays = [document.getElementById('card-bill-next-desktop'), document.getElementById('card-bill-next-mobile-value')];
 
     const formattedEstimated = formatCurrency(totalEstimated, window.FLOWGROUP_CONFIG.currencySymbol, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
     const formattedRealized = formatCurrency(totalRealized, window.FLOWGROUP_CONFIG.currencySymbol, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
+    const formattedNextBill = formatCurrency(totalNextBill, window.FLOWGROUP_CONFIG.currencySymbol, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
 
     estimatedDisplays.forEach(el => { if (el) el.textContent = formattedEstimated; });
     realizedDisplays.forEach(el => { if (el) el.textContent = formattedRealized; });
+    nextBillDisplays.forEach(el => {
+        if (el) {
+            el.textContent = formattedNextBill;
+            el.setAttribute('data-card-bill-next', totalNextBill.toFixed(2));
+        }
+    });
+    document.querySelectorAll('[data-legacy-subtotal]').forEach(el => {
+        const legacyMonth = el.getAttribute('data-legacy-subtotal') || '';
+        const legacyAmt = legacyTotals[legacyMonth] || 0;
+        el.textContent = formatCurrency(legacyAmt, window.FLOWGROUP_CONFIG.currencySymbol, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
+    });
 
     // Totals row is now updated via backend calculation and WebSocket broadcasts
     // No need to calculate totals in JavaScript anymore

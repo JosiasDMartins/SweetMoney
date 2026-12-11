@@ -37,47 +37,18 @@ def log(message):
 
 def migrate_credit_card_groups():
     """
-    Turn every credit-card FlowGroup into a recurring card container.
-
-    Returns list of (group id, group name, changes applied) tuples.
+    Mark families without credit-card groups as migrated; families with
+    credit-card groups choose their legacy boundary on the post-update screen.
     """
-    adjusted = []
-
-    credit_card_groups = FlowGroup.objects.filter(is_credit_card=True).order_by('id')
-
-    for group in credit_card_groups:
-        changes = []
-
-        if not group.is_recurring:
-            group.is_recurring = True
-            changes.append('is_recurring=True')
-
-        if group.linked_card_id is not None:
-            if group.linked_card_id == group.id:
-                # Corrupt self-reference: a container card must never link to
-                # itself. Clearing is safe — the row points back at itself.
-                group.linked_card_id = None
-                changes.append('linked_card=NULL (self-reference cleanup)')
-            else:
-                # Points at ANOTHER group: that is user data (a FlowGroup the
-                # user linked to this card). Overwriting it here destroyed
-                # live associations on every re-run / re-executed update
-                # (issue #44 comment 230 — "script sobrescrevia os dados").
-                # The link is preserved untouched.
-                log(f"Family {group.family_id}, period {group.period_start_date}: "
-                    f"card '{group.name}' (id={group.id}) keeps linked_card="
-                    f"{group.linked_card_id} (user link preserved)")
-
-        if changes:
-            group.save()
-            log(f"Family {group.family_id}, period {group.period_start_date}: "
-                f"card '{group.name}' (id={group.id}) -> {', '.join(changes)}")
-            adjusted.append((group.id, group.name, changes))
-        else:
-            log(f"Family {group.family_id}, period {group.period_start_date}: "
-                f"card '{group.name}' (id={group.id}) already a container card")
-
-    return adjusted
+    from finances.models import FamilyConfiguration
+    marked = (
+        FamilyConfiguration.objects
+        .filter(card_cycle_migrated=False)
+        .exclude(family__flow_groups__is_credit_card=True)
+        .update(card_cycle_migrated=True)
+    )
+    log(f"Non-card families finalized: {marked} (card families choose boundary in post-update)")
+    return {'cards_migrated': marked}
 
 
 def run():
@@ -101,8 +72,8 @@ def run():
         # 2. Data migration: credit-card groups become cards
         # =====================================================
         log("Migrating credit-card groups to the Credit Cards session...")
-        adjusted = migrate_credit_card_groups()
-        log(f"Credit-card groups adjusted: {len(adjusted)}")
+        summary = migrate_credit_card_groups()
+        log(f"Credit-card groups adjusted: {summary['cards_migrated']}")
 
         # =====================================================
         # 3. Compile translation catalogs for any updated strings
@@ -145,7 +116,7 @@ def run():
 
         return {
             'success': True,
-            'message': f"Credit Cards migration applied to {len(adjusted)} group(s)."
+            'message': f"Credit Cards migration applied to {summary['cards_migrated']} card(s)."
         }
 
     except Exception as e:

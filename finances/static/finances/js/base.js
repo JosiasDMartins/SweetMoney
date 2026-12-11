@@ -2,7 +2,7 @@
  * Base Template JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Dark mode toggle, DPI scaling, Period management, Admin warning, Modals, PWA, WebSocket init, UI Components
- * Version: 20261109-001 - Multi-currency: ignore real-time broadcasts from other currency silos
+ * Version: 20261202-001 - T17/T18: handle flowgroup/item/income reorder broadcasts
  */
 
 // ===== 0. TIMEZONE HELPERS =====
@@ -637,6 +637,76 @@ function initializeWebSocket() {
         return silo === active;
     }
 
+    // v1.8.1 (T19): re-fetch the period list and re-render the base
+    // period dropdown in place (used after a remote period_created).
+    // Markup mirrors the server-rendered items in base.html.
+    function refreshPeriodDropdown() {
+        const cfg = document.getElementById('base-config');
+        const menu = document.getElementById('period-dropdown-menu');
+        const url = cfg?.dataset?.urlGetPeriods;
+        if (!menu || !url) return;
+
+        fetch(url, {
+            method: 'GET',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json'
+            }
+        })
+        .then(function (response) { return response.json(); })
+        .then(function (payload) {
+            const periods = (payload && payload.periods) || [];
+            const list = document.createElement('div');
+            list.className = 'py-1';
+
+            if (periods.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'px-4 py-2 text-sm text-gray-500';
+                empty.textContent = cfg?.dataset?.i18nNoPeriods || 'No periods available';
+                list.appendChild(empty);
+            }
+
+            periods.forEach(function (period) {
+                const link = document.createElement('a');
+                link.href = '?period=' + encodeURIComponent(period.value || '');
+                link.className = 'block px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 ' +
+                    (period.is_current
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-gray-700 dark:text-gray-300');
+
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between';
+
+                const label = document.createElement('span');
+                label.textContent = period.label || period.value || '';
+                row.appendChild(label);
+
+                if (period.is_current) {
+                    const dot = document.createElement('span');
+                    dot.className = 'text-primary';
+                    dot.textContent = '●';
+                    row.appendChild(dot);
+                } else if (period.has_data) {
+                    const dot = document.createElement('span');
+                    dot.className = 'text-xs text-gray-400';
+                    dot.textContent = '•';
+                    row.appendChild(dot);
+                }
+
+                link.appendChild(row);
+                list.appendChild(link);
+            });
+
+            // Replace the dropdown contents in place
+            menu.innerHTML = '';
+            menu.appendChild(list);
+            console.log('[WebSocket] Period dropdown refreshed:', periods.length, 'periods');
+        })
+        .catch(function (error) {
+            console.warn('[WebSocket] Could not refresh period dropdown:', error);
+        });
+    }
+
     window.wsManager.registerHandler('transaction_created', function (data) {
         if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
@@ -703,6 +773,35 @@ function initializeWebSocket() {
         }
     });
 
+    // v1.8.1 (T17): FlowGroup reorder broadcast was emitted by the server
+    // but never handled client-side (handleFlowGroupReordered existed as
+    // dead code). Route it through RealtimeUI so the dashboard re-sorts
+    // its group rows without a reload. No own-action skip here on purpose:
+    // applying it again is idempotent and re-syncs data-order attributes
+    // the local drag-and-drop never updates.
+    window.wsManager.registerHandler('flowgroup_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleFlowGroupReordered(data);
+        }
+    });
+
+    // v1.8.1 (T18): items reordered inside a FlowGroup page.
+    window.wsManager.registerHandler('flowgroup_items_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleFlowItemsReordered(data);
+        }
+    });
+
+    // v1.8.1 (T18): income items reordered on the dashboard.
+    window.wsManager.registerHandler('income_items_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleIncomeItemsReordered(data);
+        }
+    });
+
     // Notification handlers are already registered in websocket_manager.js
     // Do not duplicate here to avoid triggering multiple events
     // The websocket_manager.js registers handlers that dispatch 'realtime:notification' events
@@ -737,6 +836,52 @@ function initializeWebSocket() {
                 alert(data.data.message || 'This period has been deleted.');
                 window.location.href = '/';
             }
+        }
+    });
+
+    // v1.8.1 (T19): a period was created by someone else — refresh the
+    // base period dropdown so the new period appears without a reload.
+    // No currency-silo guard here on purpose: the period list is
+    // family-wide and must update regardless of the viewer's active silo.
+    window.wsManager.registerHandler('period_created', function (data) {
+        console.log('[WebSocket] Period created:', data);
+
+        const currentUserId = document.getElementById('base-config')?.dataset?.userId;
+        const actorId = data.actor?.id;
+        const isOwnAction = actorId && currentUserId && String(actorId) === String(currentUserId);
+        if (isOwnAction) {
+            // The creating client reloads the page through its own flow
+            // (createPeriodForm submit handler).
+            console.log('[WebSocket] Skipping period_created: own action');
+            return;
+        }
+        refreshPeriodDropdown();
+    });
+
+    // v1.8.1 (T20): someone imported the previous period's data into the
+    // current period. Clients viewing that period (silo-aware) reload so
+    // the imported groups appear without manual action.
+    window.wsManager.registerHandler('period_data_imported', function (data) {
+        console.log('[WebSocket] Period data imported:', data);
+
+        if (!broadcastMatchesActiveCurrency(data)) return;
+
+        const currentUserId = document.getElementById('base-config')?.dataset?.userId;
+        const actorId = data.actor?.id;
+        const isOwnAction = actorId && currentUserId && String(actorId) === String(currentUserId);
+        if (isOwnAction) {
+            console.log('[WebSocket] Skipping period_data_imported: own action');
+            return;
+        }
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const viewedPeriod = urlParams.get('period');
+        // Copy always targets the current period: clients without an
+        // explicit ?period= are viewing it on the dashboard.
+        const viewingTargetPeriod = (viewedPeriod === data.data.period_start) || !viewedPeriod;
+        if (viewingTargetPeriod) {
+            console.log('[WebSocket] Reloading: viewing the imported period');
+            window.location.reload();
         }
     });
 

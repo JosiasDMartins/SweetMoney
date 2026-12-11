@@ -1,7 +1,8 @@
 /**
  * FlowGroup_realtime.js - Real-time Updates for FlowGroup Page
  * PHASE 3 CSP Compliance: All inline real-time scripts moved to external file
- * Version: 20261112-001 - card view Next bill rows sync via canonical payload
+ * Version: 20261209-006 - Style next-bill card items in gold without inline badge
+ * Previous: 20261202-001 - T18: reorder items on flowgroup_items_reordered broadcasts
  * Previous: 20261105-001 - card view keeps the linked-card dropdown hidden on remote updates
  * Previous: 20260615-001 - Keep stored date verbatim for date-full/input (fix timezone date rebuild bug)
  * Handles WebSocket broadcasts to update the page when other users make changes
@@ -136,15 +137,22 @@
          * Create a new transaction row element matching FlowGroup.html exactly
          */
         createTransactionRow: function(data) {
+            const closing = window.FLOWGROUP_CONFIG?.cardClosingDate || '';
+            const isNextBill = !!(window.FLOWGROUP_CONFIG?.isCardView && closing && data.date > closing);
+            const billBucket = isNextBill ? 'next' : 'current';
             const tr = document.createElement('tr');
             tr.id = `item-${data.id}`;
             tr.setAttribute('data-item-id', data.id);
             tr.setAttribute('data-mode', 'display');
             tr.setAttribute('data-realized', data.realized ? 'true' : 'false');
             tr.setAttribute('data-fixed', data.is_fixed ? 'true' : 'false');
+            tr.setAttribute('data-bill-bucket', billBucket);
             tr.setAttribute('data-amount', data.amount);
             tr.setAttribute('draggable', 'true');
-            tr.className = `draggable-row swipeable-row ${data.realized ? 'row-realized' : 'row-not-realized'} ${data.is_fixed ? 'row-fixed' : ''} hover:bg-slate-50 dark:hover:bg-gray-700/50`;
+            if (isNextBill) {
+                tr.setAttribute('title', window.FLOWGROUP_CONFIG?.i18n?.nextBill || 'Next bill');
+            }
+            tr.className = `draggable-row swipeable-row ${isNextBill ? 'next-bill-expense-row ' : ''}${data.realized ? 'row-realized' : 'row-not-realized'} ${data.is_fixed ? 'row-fixed' : ''} hover:bg-slate-50 dark:hover:bg-gray-700/50`;
 
             const currencySymbol = window.FLOWGROUP_CONFIG?.currencySymbol || '$';
             const thousandSeparator = window.FLOWGROUP_CONFIG?.thousandSeparator || '.';
@@ -361,6 +369,17 @@
                         const month = new Intl.DateTimeFormat(undefined, { month: '2-digit', timeZone: userTz }).format(dateObj);
                         dateFull.textContent = transactionData.date;
                         dateShort.textContent = `${day}/${month}`;
+                    }
+                    const closing = window.FLOWGROUP_CONFIG?.cardClosingDate || '';
+                    if (window.FLOWGROUP_CONFIG?.isCardView) {
+                        const isNextBill = !!(closing && transactionData.date > closing);
+                        row.setAttribute('data-bill-bucket', isNextBill ? 'next' : 'current');
+                        row.classList.toggle('next-bill-expense-row', isNextBill);
+                        if (isNextBill) {
+                            row.setAttribute('title', window.FLOWGROUP_CONFIG?.i18n?.nextBill || 'Next bill');
+                        } else {
+                            row.removeAttribute('title');
+                        }
                     }
                 }
 
@@ -979,6 +998,11 @@
          * NO frontend calculations - backend sends budget_warning flag and total_estimated
          */
         updateOverbudgetWarningFromBackend: function(showWarning, totalEstimated) {
+            if (window.FLOWGROUP_CONFIG?.isCardView) {
+                const existing = document.getElementById('budget-warning-container');
+                if (existing) existing.classList.add('hidden');
+                return;
+            }
             console.log('[FlowGroup RT] Updating overbudget warning, show:', showWarning, 'totalEstimated:', totalEstimated);
 
             // Find the budget warning container
@@ -1048,6 +1072,66 @@
         }
     };
 
+    /**
+     * v1.8.1 (T18): Re-sort the item rows after a remote (or own) reorder
+     * broadcast. data: {currency, flow_group_id, items: [{id, order}]}.
+     */
+    window.FlowGroupRealtime.reorderItems = function(data, actor) {
+        console.log('[FlowGroup RT] Reordering items:', data);
+
+        if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+            console.warn('[FlowGroup RT] Reorder payload missing items, skipping');
+            return;
+        }
+
+        // Only apply reorders belonging to the FlowGroup shown on this page
+        const currentFlowGroupId =
+            document.getElementById('flow-group-form')?.getAttribute('data-flow-group-id') ||
+            window.FLOWGROUP_CONFIG?.flowGroupId ||
+            document.getElementById('base-config')?.dataset?.flowGroupId;
+        if (currentFlowGroupId && data.flow_group_id &&
+            String(data.flow_group_id) !== String(currentFlowGroupId)) {
+            console.log('[FlowGroup RT] SKIPPING reorder: not this FlowGroup');
+            return;
+        }
+
+        const tbody = document.getElementById('expense-items-body');
+        if (!tbody) {
+            console.warn('[FlowGroup RT] Items tbody not found (#expense-items-body)');
+            return;
+        }
+
+        // Map of item id -> new order
+        const orderMap = {};
+        data.items.forEach(function(item) {
+            orderMap[String(item.id)] = item.order;
+        });
+
+        // Update data-order attributes on the affected rows
+        const rows = Array.from(tbody.querySelectorAll('tr[id^="item-"]')).filter(function(row) {
+            const id = row.id.replace('item-', '');
+            return id !== 'NEW' && id !== 'new-item-template';
+        });
+        rows.forEach(function(row) {
+            const itemId = row.getAttribute('data-item-id') || row.id.replace('item-', '');
+            if (orderMap[String(itemId)] !== undefined) {
+                row.dataset.order = orderMap[String(itemId)];
+            }
+        });
+
+        // Sort rows by order and re-append them in the new sequence
+        rows.sort(function(a, b) {
+            const orderA = parseInt(a.dataset.order, 10);
+            const orderB = parseInt(b.dataset.order, 10);
+            return (isNaN(orderA) ? 0 : orderA) - (isNaN(orderB) ? 0 : orderB);
+        });
+        rows.forEach(function(row) {
+            tbody.appendChild(row);
+        });
+
+        console.log('[FlowGroup RT] Items reordered successfully');
+    };
+
     // Listen for Transaction creation events
     document.addEventListener('realtime:transaction:created', function(event) {
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.addTransaction) {
@@ -1081,6 +1165,15 @@
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.handleFlowGroupDeleted) {
             // Pass the full event.detail which contains data and actor
             window.FlowGroupRealtime.handleFlowGroupDeleted(event.detail);
+        }
+    });
+
+    // v1.8.1 (T18): listen for item reorder events. Applying a remote
+    // order is idempotent (rows already in that order stay put) and keeps
+    // data-order attributes in sync, so no own-action skip is needed.
+    document.addEventListener('realtime:flowgroup:items:reordered', function(event) {
+        if (window.FlowGroupRealtime && window.FlowGroupRealtime.reorderItems) {
+            window.FlowGroupRealtime.reorderItems(event.detail.data, event.detail.actor);
         }
     });
 

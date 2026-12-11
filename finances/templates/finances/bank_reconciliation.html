@@ -215,7 +215,7 @@
                             {{ currency_symbol }} {{ reconciliation_data.discrepancy|format_amount }}
                         </div>
                         <div id="reconciliation-discrepancy-percentage" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                            ({{ reconciliation_data.discrepancy_percentage|format_amount }}%)
+                            {% if reconciliation_data.discrepancy_percentage is not None %}({{ reconciliation_data.discrepancy_percentage|format_amount }}%){% else %}—{% endif %}
                         </div>
                     </div>
                 </div>
@@ -295,7 +295,7 @@
                             {{ currency_symbol }} {{ member_data.discrepancy|format_amount }}
                         </div>
                         <div class="text-xs text-gray-500 dark:text-gray-400 mt-1 reconciliation-member-discrepancy-percentage">
-                            ({{ member_data.discrepancy_percentage|format_amount }}%)
+                            {% if member_data.discrepancy_percentage is not None %}({{ member_data.discrepancy_percentage|format_amount }}%){% else %}—{% endif %}
                         </div>
                     </div>
                 </div>
@@ -335,6 +335,6 @@
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external bank_reconciliation.js -->
 <script src="{% static 'finances/js/utils.js' %}?v=20260219-6" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-3" defer></script>
-<script src="{% static 'finances/js/bank_reconciliation.js' %}?v=20261106-1" defer></script>
+<script src="{% static 'finances/js/bank_reconciliation.js' %}?v=20261202-001" defer></script>
 
 {% endblock %}

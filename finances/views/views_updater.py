@@ -527,7 +527,9 @@ def download_github_update(request):
             }, status=400)
 
         print(f"[DOWNLOAD_GITHUB_UPDATE] Starting download and extraction...")
-        success, message, update_logs = download_and_extract_release(zipball_url)
+        success, message, update_logs = download_and_extract_release(
+            zipball_url, expected_version=target_version
+        )
         print(f"[DOWNLOAD_GITHUB_UPDATE] Download result: success={success}, message={message}")
         print(f"[DOWNLOAD_GITHUB_UPDATE] Logs captured: {len(update_logs)} lines")
 

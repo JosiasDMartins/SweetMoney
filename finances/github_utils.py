@@ -1,5 +1,6 @@
 # finances/github_utils.py
 
+import re
 import requests
 import zipfile
 import shutil
@@ -232,12 +233,38 @@ def requires_container_update(current_version: str, target_version: str) -> bool
         return True
 
 
-def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
+def _read_archive_version(extracted_dir: Path) -> Optional[str]:
+    """
+    Read the code VERSION declared inside an extracted release archive,
+    without importing anything: parse the VERSION assignment in the archived
+    finances/context_processors.py. Returns None when the file is missing or
+    the declaration is malformed.
+    """
+    context_file = extracted_dir / 'finances' / 'context_processors.py'
+    try:
+        text = context_file.read_text(encoding='utf-8')
+    except OSError:
+        return None
+    match = re.search(r'^\s*VERSION\s*=\s*["\']([^"\']+)["\']', text, flags=re.MULTILINE)
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
+def download_and_extract_release(zipball_url: str, expected_version: Optional[str] = None,
+                                 base_dir: Optional[Path] = None) -> Tuple[bool, str, list]:
     """
     Downloads and extracts a GitHub release zipball to the project directory.
 
+    The archive content is verified BEFORE any file is copied: a release cut
+    from the wrong branch/ref must fail loudly instead of silently installing
+    a no-op and re-advertising the same update forever (issue #47, comment 476).
+
     Args:
         zipball_url: URL to the zipball archive
+        expected_version: Version the release is supposed to deliver; the
+            archive's declared VERSION must match it exactly.
+        base_dir: Project root override (tests); defaults to settings.BASE_DIR.
 
     Returns:
         Tuple of (success: bool, message: str, logs: list)
@@ -246,8 +273,17 @@ def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
     temp_zip = None
     logs = []  # Capture all logs for frontend
 
+    def _cleanup_temp():
+        if temp_dir and temp_dir.exists():
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        if temp_zip and temp_zip.exists():
+            try:
+                temp_zip.unlink()
+            except OSError:
+                pass
+
     try:
-        base_dir = Path(settings.BASE_DIR)
+        base_dir = Path(base_dir) if base_dir else Path(settings.BASE_DIR)
         temp_dir = base_dir / 'temp_update'
         temp_zip = base_dir / 'temp_release.zip'
 
@@ -274,6 +310,7 @@ def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
             error_msg = f"Failed to download release. Status code: {response.status_code}"
             logs.append(f"ERROR: {error_msg}")
             print(f"[UPDATE ERROR] {error_msg}")
+            _cleanup_temp()
             return False, error_msg, logs
 
         # Save to temp file
@@ -292,6 +329,7 @@ def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
         if not temp_zip.exists():
             error_msg = "Downloaded file not found"
             logs.append(f"ERROR: {error_msg}")
+            _cleanup_temp()
             return False, error_msg, logs
 
         logs.append(f"Extracting archive...")
@@ -307,6 +345,7 @@ def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
             error_msg = f"Downloaded file is not a valid ZIP archive: {str(e)}"
             logs.append(f"ERROR: Bad zip file: {e}")
             print(f"[UPDATE ERROR] Bad zip file: {e}")
+            _cleanup_temp()
             return False, error_msg, logs
 
         # Find the extracted directory (GitHub creates a directory with repo name + commit hash)
@@ -317,11 +356,73 @@ def download_and_extract_release(zipball_url: str) -> Tuple[bool, str, list]:
         if not extracted_dirs:
             error_msg = "No directory found in extracted archive"
             logs.append(f"ERROR: {error_msg}")
+            _cleanup_temp()
             return False, error_msg, logs
 
         extracted_dir = extracted_dirs[0]
         logs.append(f"Using extracted directory: {extracted_dir.name}")
         print(f"[UPDATE] Using extracted directory: {extracted_dir.name}")
+
+        # ---- Pre-copy verification (issue #47): the archive must declare a
+        # code version, match the target version and never downgrade the
+        # system. Any failure aborts BEFORE the live tree is touched.
+        archive_version = _read_archive_version(extracted_dir)
+        if archive_version is None:
+            error_msg = ("Release archive does not declare a code version "
+                         "(finances/context_processors.py missing or malformed). "
+                         "Update aborted; no files were changed.")
+            logs.append(f"ERROR: {error_msg}")
+            print(f"[UPDATE ERROR] {error_msg}")
+            _cleanup_temp()
+            return False, error_msg, logs
+
+        try:
+            archive_ver = Version(archive_version)
+        except ValueError:
+            error_msg = (f"Release archive declares an invalid version "
+                         f"('{archive_version}'). Update aborted; no files were changed.")
+            logs.append(f"ERROR: {error_msg}")
+            print(f"[UPDATE ERROR] {error_msg}")
+            _cleanup_temp()
+            return False, error_msg, logs
+
+        if expected_version:
+            try:
+                expected_ver = Version(expected_version)
+            except ValueError:
+                expected_ver = None
+            if expected_ver is None or expected_ver != archive_ver:
+                error_msg = (f"Release archive contains version {archive_version}, but the "
+                             f"target version is {expected_version}. The release was likely "
+                             f"built from the wrong branch/ref. Update aborted; no files "
+                             f"were changed.")
+                logs.append(f"ERROR: {error_msg}")
+                print(f"[UPDATE ERROR] {error_msg}")
+                _cleanup_temp()
+                return False, error_msg, logs
+
+        # Downgrade guard compares against the code on disk (the tree the
+        # server will serve after the restart), not an in-memory constant.
+        running_version = _read_archive_version(base_dir)
+        if running_version:
+            try:
+                if archive_ver < Version(running_version):
+                    error_msg = (f"Refusing to downgrade: archive version {archive_version} is "
+                                 f"older than the running version {running_version}. Update "
+                                 f"aborted; no files were changed.")
+                    logs.append(f"ERROR: {error_msg}")
+                    print(f"[UPDATE ERROR] {error_msg}")
+                    _cleanup_temp()
+                    return False, error_msg, logs
+            except ValueError:
+                # Unparseable running version: skip the downgrade guard, the
+                # expected-version match above is the authoritative check.
+                pass
+
+        logs.append(f"Archive version verified: {archive_version} "
+                    f"(target: {expected_version or 'n/a'})")
+        print(f"[UPDATE] Archive version verified: {archive_version}")
+        # ---- Verification passed
 
         # Copy files from extracted directory to project root
         # Skip: .git, __pycache__, *.pyc, db.sqlite3, .env, backups, temp_*

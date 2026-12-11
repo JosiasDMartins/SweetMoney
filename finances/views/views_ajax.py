@@ -2,10 +2,12 @@ import json
 import decimal
 from decimal import Decimal, InvalidOperation
 from datetime import datetime as dt_datetime
+from datetime import date
 
 from django.http import JsonResponse, HttpResponseBadRequest, HttpResponseForbidden
 from django.contrib.auth.decorators import login_required
 from django.utils.translation import gettext as _
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 from django.db import transaction as db_transaction
 from django.db.models import F, Q, Sum, Max
@@ -19,7 +21,7 @@ from ..utils.notifications_utils import (
 
 # Importações relativas do app (.. sobe um nível, de /views/ para /finances/)
 from ..models import Transaction, FlowGroup, FamilyMember, BankBalance, ShopList, ShopListItem, FLOW_TYPE_INCOME, EXPENSE_SECONDARY
-from ..models import FamilyCurrency, Investment
+from ..models import FamilyCurrency, Investment, Period, CreditCardBillPayment
 from ..utils import (
     current_period_has_data,
     copy_previous_period_data,
@@ -97,9 +99,42 @@ def reorder_flow_items_ajax(request):
                     if can_access_flow_group(transaction.flow_group, current_member):
                         transaction.order = new_order
                         transaction.save(update_fields=['order'])
-        
+
+        # v1.8.1 (T18): broadcast the new order so other clients re-sort
+        # their rows without a reload. Deferred to on_commit: this view is
+        # atomic and the broadcast must never fire for a rolled-back save.
+        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+
+        def _broadcast_flow_items_reordered():
+            reordered_items = Transaction.objects.filter(
+                id__in=affected_ids, flow_group__family=family
+            ).order_by('order')
+            if not reordered_items.exists():
+                return
+            first = reordered_items.first()
+            broadcast_data = {
+                # Transaction carries no currency of its own: the silo lives
+                # on the FlowGroup (empty for the default currency).
+                'currency': (first.flow_group.currency if first.flow_group else '') or '',
+                'flow_group_id': first.flow_group_id,
+                'items': [
+                    {'id': t.id, 'order': t.order}
+                    for t in reordered_items
+                ],
+            }
+            try:
+                WebSocketBroadcaster.broadcast_to_family(
+                    family_id=family.id,
+                    message_type='flowgroup_items_reordered',
+                    data=broadcast_data,
+                    actor_user=request.user
+                )
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on flow items reorder: {e}")
+
+        db_transaction.on_commit(_broadcast_flow_items_reordered)
+
         return JsonResponse({'status': 'success'})
-        
     except Exception as e:
         return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
 
@@ -161,6 +196,8 @@ def save_flow_item_ajax(request):
         else:
             print(f"[DEBUG] Updating existing transaction: {transaction_id}")
             
+        old_flow_group = None
+        old_date = None
         if is_new:
             # Nova transação
             max_order = Transaction.objects.filter(flow_group=flow_group).aggregate(max_order=Max('order'))['max_order']
@@ -174,7 +211,23 @@ def save_flow_item_ajax(request):
             transaction.member = member
         else:
             # Atualização de transação existente
-            transaction = get_object_or_404(Transaction, id=transaction_id, flow_group=flow_group)
+            if (
+                flow_group.is_credit_card
+                and flow_group.linked_card_id is None
+            ):
+                from ..utils.credit_card_utils import _get_cycle_card_pool_copies, uses_cycle_model
+                if uses_cycle_model(family, flow_group.period_start_date):
+                    transaction = get_object_or_404(
+                        Transaction,
+                        id=transaction_id,
+                        flow_group__in=_get_cycle_card_pool_copies(flow_group),
+                    )
+                else:
+                    transaction = get_object_or_404(Transaction, id=transaction_id, flow_group=flow_group)
+            else:
+                transaction = get_object_or_404(Transaction, id=transaction_id, flow_group=flow_group)
+            old_flow_group = transaction.flow_group
+            old_date = transaction.date
             if member_id:
                 member = get_object_or_404(FamilyMember, id=member_id, family=family)
                 transaction.member = member
@@ -198,6 +251,74 @@ def save_flow_item_ajax(request):
             transaction.is_child_expense = True
         
         transaction.save()
+
+        bill_bucket = 'current'
+        moved_to_next_bill = False
+        next_bill_label = ''
+        next_bill_url = ''
+        target_flow_group = transaction.flow_group
+        old_bill_month = None
+        new_bill_month = None
+
+        if (
+            flow_group.is_credit_card
+            and flow_group.linked_card_id is None
+            and flow_group.due_day is not None
+        ):
+            from ..utils.credit_card_utils import (
+                _bill_label, _bill_url, find_cycle_copy_for_bill_month,
+                get_billing_period, get_cycle_bill_month, uses_cycle_model,
+            )
+            if uses_cycle_model(family, flow_group.period_start_date):
+                current_bill_month = get_cycle_bill_month(
+                    flow_group.due_day, flow_group.period_start_date)
+                new_bill_month = get_billing_period(date, flow_group.due_day)
+                if old_date is not None:
+                    old_bill_month = get_billing_period(old_date, flow_group.due_day)
+
+                if new_bill_month == current_bill_month:
+                    bill_bucket = 'current'
+                    if transaction.flow_group_id != flow_group.id:
+                        transaction.flow_group = flow_group
+                        transaction.save(update_fields=['flow_group'])
+                    target_flow_group = flow_group
+                else:
+                    target_copy = find_cycle_copy_for_bill_month(flow_group, new_bill_month)
+                    if target_copy is not None and target_copy.id != flow_group.id:
+                        if transaction.flow_group_id != target_copy.id:
+                            transaction.flow_group = target_copy
+                            transaction.save(update_fields=['flow_group'])
+                        moved_to_next_bill = True
+                        target_flow_group = target_copy
+                        next_bill_label = _bill_label(family, target_copy.period_start_date)
+                        next_bill_url = _bill_url(target_copy)
+                        bill_bucket = (
+                            'next' if (current_bill_month and new_bill_month > current_bill_month)
+                            else 'current'
+                        )
+                    elif current_bill_month and new_bill_month > current_bill_month:
+                        bill_bucket = 'next'
+                    else:
+                        bill_bucket = 'legacy_migration'
+
+        groups_to_sync = {flow_group}
+        if old_flow_group is not None:
+            groups_to_sync.add(old_flow_group)
+        if target_flow_group is not None:
+            groups_to_sync.add(target_flow_group)
+        if (
+            flow_group.is_credit_card
+            and flow_group.linked_card_id is None
+            and flow_group.due_day is not None
+        ):
+            from ..utils.credit_card_utils import find_cycle_copy_for_bill_month
+            for bill_m in (old_bill_month, new_bill_month):
+                if bill_m is not None:
+                    copy_for_bill = find_cycle_copy_for_bill_month(flow_group, bill_m)
+                    if copy_for_bill is not None:
+                        groups_to_sync.add(copy_for_bill)
+        for sync_group in groups_to_sync:
+            _sync_card_bill_after_item_change(family, sync_group)
         print(f"[DEBUG] Transaction saved with ID: {transaction.id}")
         print(f"[DEBUG] After save - transaction.amount.amount: {transaction.amount.amount}")
 
@@ -220,6 +341,11 @@ def save_flow_item_ajax(request):
                     flowgroup=flow_group,
                     actor_user=request.user
                 )
+                if target_flow_group.id != flow_group.id:
+                    WebSocketBroadcaster.broadcast_flowgroup_updated(
+                        flowgroup=target_flow_group,
+                        actor_user=request.user
+                    )
 
             db_transaction.on_commit(broadcast_changes)
         except Exception as e:
@@ -265,7 +391,7 @@ def save_flow_item_ajax(request):
 
         config = getattr(family, 'configuration', None)
         if config:
-            start_date, end_date, _unused = get_current_period_dates(family, flow_group.period_start_date.strftime('%Y-%m-%d'))
+            start_date, end_date, _unused = get_current_period_dates(family, target_flow_group.period_start_date.strftime('%Y-%m-%d'))
             ensure_period_exists(family, start_date, end_date, config.period_type)
 
         amount_value = str(transaction.amount.amount)
@@ -284,6 +410,11 @@ def save_flow_item_ajax(request):
             'member_name': transaction.member.user.username,
             'realized': transaction.realized,
             'is_fixed': transaction.is_fixed,
+            'bill_bucket': bill_bucket,
+            'moved_to_next_bill': moved_to_next_bill,
+            'next_bill_label': next_bill_label,
+            'next_bill_url': next_bill_url,
+            'target_flow_group_id': target_flow_group.id,
             # Full payload in the same shape as the WebSocket broadcast, so the
             # actor's client can render the row immediately without waiting
             # for (or depending on) the broadcast (issue #41).
@@ -326,10 +457,26 @@ def delete_flow_item_ajax(request):
         # Store data before deleting
         family_id = transaction.flow_group.family.id
         flow_group = transaction.flow_group
+        tx_date = transaction.date
         is_investment = transaction.flow_group.is_investment
         is_income = transaction.flow_group.group_type == 'INCOME'
 
         transaction.delete()
+        delete_sync_groups = {flow_group}
+        card_ref = flow_group.linked_card if flow_group.linked_card_id else (
+            flow_group if flow_group.is_credit_card else None
+        )
+        if card_ref is not None and card_ref.due_day is not None:
+            from ..utils.credit_card_utils import (
+                find_cycle_copy_for_bill_month, get_billing_period, uses_cycle_model,
+            )
+            if uses_cycle_model(family, flow_group.period_start_date):
+                bill_copy = find_cycle_copy_for_bill_month(
+                    card_ref, get_billing_period(tx_date, card_ref.due_day))
+                if bill_copy is not None:
+                    delete_sync_groups.add(bill_copy)
+        for sync_group in delete_sync_groups:
+            _sync_card_bill_after_item_change(family, sync_group)
 
         # Real-time WebSocket broadcast
         try:
@@ -343,10 +490,11 @@ def delete_flow_item_ajax(request):
                 )
 
                 # Also broadcast FlowGroup update to update Dashboard totals
-                WebSocketBroadcaster.broadcast_flowgroup_updated(
-                    flowgroup=flow_group,
-                    actor_user=request.user
-                )
+                for sync_group in delete_sync_groups:
+                    WebSocketBroadcaster.broadcast_flowgroup_updated(
+                        flowgroup=sync_group,
+                        actor_user=request.user
+                    )
 
             db_transaction.on_commit(broadcast_delete)
         except Exception as e:
@@ -356,6 +504,56 @@ def delete_flow_item_ajax(request):
 
     except Exception as e:
         return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+
+
+def _sync_card_bill_after_item_change(family, flow_group):
+    """Keep closed legacy card budgets and paid cycle totals aligned after edits."""
+    if not flow_group.is_credit_card:
+        return
+    from ..utils.credit_card_utils import (
+        _card_currency_code, get_card_bill_total, get_card_cycle_start,
+        get_payment_amount, uses_cycle_model,
+    )
+    if not uses_cycle_model(family, flow_group.period_start_date):
+        if flow_group.closed:
+            total_actual = Transaction.objects.filter(
+                flow_group=flow_group
+            ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+            currency = flow_group.budgeted_amount.currency.code
+            flow_group.budgeted_amount = Money(total_actual, currency)
+            flow_group.save(update_fields=['budgeted_amount'])
+        return
+
+    card = flow_group.linked_card if flow_group.linked_card_id else (
+        flow_group if flow_group.is_card else None
+    )
+    if card is None:
+        return
+    currency_code = _card_currency_code(card)
+    payment = CreditCardBillPayment.objects.filter(
+        family=family,
+        card_name=card.name,
+        currency=currency_code,
+        bill_month=card.period_start_date,
+    ).first()
+    if payment is not None:
+        new_total = get_card_bill_total(card, card.period_start_date)
+        if payment.amount != new_total:
+            payment.amount = new_total
+            payment.save(update_fields=['amount'])
+
+    cycle_start = get_card_cycle_start(family)
+    if cycle_start is not None and card.period_start_date == cycle_start:
+        for legacy_payment in CreditCardBillPayment.objects.filter(
+            family=family,
+            card_name=card.name,
+            currency=currency_code,
+            bill_month__lt=cycle_start,
+        ):
+            new_legacy_total = get_payment_amount(family, legacy_payment)
+            if legacy_payment.amount != new_legacy_total:
+                legacy_payment.amount = new_legacy_total
+                legacy_payment.save(update_fields=['amount'])
 
 
 @login_required
@@ -439,23 +637,27 @@ def toggle_credit_card_closed_ajax(request):
         if not flow_group.is_credit_card:
             return JsonResponse({'error': _('Can only toggle closed for Credit Card groups.')}, status=400)
 
+        from ..utils.credit_card_utils import uses_cycle_model
+        if uses_cycle_model(family, flow_group.period_start_date):
+            return JsonResponse(
+                {'error': _('Use the Paid button to settle bills in this cycle.')},
+                status=400,
+            )
+
         flow_group.closed = new_closed_status
 
-        # When closing the bill (closed=True), mark all transactions as realized
-        # AND update budget to match actual total
+        # Legacy v1.7.X behavior: closing marks all transactions in this group
+        # as realized and sets budgeted_amount to the sum of its transactions.
         if new_closed_status:
+            from django.db.models import Sum
             transactions_updated = Transaction.objects.filter(
                 flow_group=flow_group
             ).update(realized=True)
 
-            # Calculate total of all transactions in this group
-            from django.db.models import Sum
-            from moneyed import Money
             total_actual = Transaction.objects.filter(
                 flow_group=flow_group
             ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
 
-            # Update budgeted_amount to match actual realized total
             currency = flow_group.budgeted_amount.currency.code
             flow_group.budgeted_amount = Money(total_actual, currency)
         else:
@@ -496,6 +698,161 @@ def _serialize_credit_card(card):
         'order': card.order,
         'period_start_date': card.period_start_date.isoformat(),
     }
+
+
+@login_required
+def list_credit_card_closed_cycles_ajax(request):
+    """AJAX: Payable per-cycle bills of a card for the Paid toggle modal."""
+    if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return HttpResponseBadRequest(_("Not an AJAX request."))
+
+    family, current_member, _unused = get_family_context(request.user)
+    if not family:
+        return HttpResponseForbidden(_("User is not associated with a family."))
+
+    card_id = request.GET.get('card_id')
+    if not card_id:
+        return JsonResponse({'error': _('Missing card_id.')}, status=400)
+    card = get_object_or_404(
+        FlowGroup, id=card_id, family=family,
+        is_credit_card=True, linked_card__isnull=True)
+
+    from ..utils.credit_card_utils import (
+        _bill_label, get_card_bill_payment, get_payable_bills,
+        serialize_bill, serialize_card_bill_payment, uses_cycle_model,
+    )
+
+    period_raw = request.GET.get('period')
+    if period_raw:
+        try:
+            paid_in_period = date.fromisoformat(str(period_raw))
+        except ValueError:
+            return JsonResponse({'error': _('Invalid period.')}, status=400)
+    else:
+        paid_in_period = card.period_start_date
+
+    if not uses_cycle_model(family, paid_in_period):
+        return JsonResponse(
+            {'error': _('This period uses the legacy Closed credit card mode.')},
+            status=400,
+        )
+
+    bills = get_payable_bills(card, family, paid_in_period)
+    own_payment = get_card_bill_payment(family, card, paid_in_period)
+    return JsonResponse({
+        'status': 'success',
+        'card_id': card.id,
+        'card_name': card.name,
+        'paid_in_period': paid_in_period.isoformat(),
+        'paid_in_label': _bill_label(family, paid_in_period),
+        'bills': [serialize_bill(family, b) for b in bills],
+        'own_bill_paid': (
+            serialize_card_bill_payment(own_payment, family)
+            if (own_payment and own_payment.paid_in_period != paid_in_period)
+            else None
+        ),
+    })
+
+
+@login_required
+@require_POST
+@db_transaction.atomic
+def mark_credit_card_bill_paid_ajax(request):
+    """AJAX: Sets the paid bills recorded in ``paid_in_period`` (toggle/multi/revert).
+
+    Registry-only: no FlowGroup/transaction is created and no bank balance
+    is touched. Amounts are computed server-side from each bill copy.
+    """
+    if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return HttpResponseBadRequest(_("Not an AJAX request."))
+
+    family, current_member, _unused = get_family_context(request.user)
+    if not family:
+        return HttpResponseForbidden(_("User is not associated with a family."))
+
+    if current_member.role not in ['ADMIN', 'PARENT']:
+        return HttpResponseForbidden(
+            _("Only Parents and Admins can register bill payments."))
+
+    try:
+        data = json.loads(request.body)
+        card_id = data.get('card_id')
+        paid_in_period_raw = data.get('paid_in_period')
+
+        if not card_id or not paid_in_period_raw:
+            return JsonResponse({'error': _(
+                'Missing card_id or paid_in_period.')}, status=400)
+
+        card = get_object_or_404(
+            FlowGroup, id=card_id, family=family,
+            is_credit_card=True, linked_card__isnull=True)
+
+        try:
+            paid_in_period = date.fromisoformat(str(paid_in_period_raw))
+        except ValueError:
+            return JsonResponse({'error': _(
+                'Invalid payment period.')}, status=400)
+
+        from ..utils.credit_card_utils import (
+            build_card_cycle_context, set_bill_payments, uses_cycle_model,
+        )
+
+        if not uses_cycle_model(family, paid_in_period):
+            return JsonResponse({'error': _(
+                'This period uses the legacy Closed credit card mode.')},
+                status=400)
+
+        if 'bill_periods' in data:
+            raw_periods = data.get('bill_periods')
+            if not isinstance(raw_periods, list):
+                return JsonResponse(
+                    {'error': _('bill_periods must be a list.')}, status=400)
+        else:
+            single = data.get('bill_period') or data.get('bill_month')
+            raw_periods = [single] if single else []
+
+        parsed_periods = []
+        for raw in raw_periods:
+            try:
+                parsed_periods.append(date.fromisoformat(str(raw)))
+            except ValueError:
+                return JsonResponse(
+                    {'error': _('Invalid bill period.')}, status=400)
+
+        try:
+            created, removed = set_bill_payments(
+                card, family, paid_in_period, parsed_periods, user=request.user)
+        except ValueError:
+            return JsonResponse(
+                {'error': _('One or more selected bills are not payable in this period.')},
+                status=400)
+
+        cycle_ctx = build_card_cycle_context(card, family, paid_in_period)
+
+        db_transaction.on_commit(
+            lambda: WebSocketBroadcaster.broadcast_credit_card_bill_paid(
+                card=card,
+                paid_in_period=paid_in_period,
+                cycle_context=cycle_ctx,
+                actor_user=request.user,
+            )
+        )
+
+        return JsonResponse({
+            'status': 'success',
+            'card_id': card.id,
+            'paid_in_period': paid_in_period.isoformat(),
+            'created': [d.isoformat() for d in created],
+            'removed': [d.isoformat() for d in removed],
+            'card_cycle': cycle_ctx,
+        })
+
+    except json.JSONDecodeError:
+        return JsonResponse({'error': _('Invalid JSON body.')}, status=400)
+    except Exception as e:
+        return JsonResponse({'error': _(
+            'A server error occurred: %(error)s') % {'error': str(e)}},
+            status=500)
 
 
 def _validate_credit_card_payload(family, data, exclude_id=None):
@@ -577,6 +934,10 @@ def create_credit_card_ajax(request):
                 {'error': _('A Flow Group with the name \'%(name)s\' already exists in this period.') % {'name': name}},
                 status=400)
 
+        from ..utils.credit_card_utils import uses_cycle_model
+        if uses_cycle_model(family, start_date):
+            budget_decimal = Decimal('0.00')
+
         card = FlowGroup.objects.create(
             family=family,
             owner=request.user,
@@ -654,7 +1015,8 @@ def update_credit_card_ajax(request):
 
         # Bug 3.1 (v1.8.0): the due day of a closed bill is locked. Only the
         # Dashboard's global bill-edit flow (source='bill_edit') may change it.
-        if card.closed and due_day != card.due_day and data.get('source') != 'bill_edit':
+        from ..utils.credit_card_utils import is_card_bill_locked
+        if is_card_bill_locked(card, family, card.period_start_date) and due_day != card.due_day and data.get('source') != 'bill_edit':
             return JsonResponse(
                 {'error': _('The due day of a closed bill can only be changed through the bill edit on the Dashboard.')},
                 status=400)
@@ -670,6 +1032,7 @@ def update_credit_card_ajax(request):
                 {'error': _('A Flow Group with the name \'%(name)s\' already exists in this period.') % {'name': name}},
                 status=400)
 
+        old_name = card.name
         card.name = name
         card.due_day = due_day
         card.is_shared = is_shared
@@ -688,6 +1051,14 @@ def update_credit_card_ajax(request):
             card.assigned_members.clear()
 
         card.save()
+
+        if old_name != name:
+            CreditCardBillPayment.objects.filter(
+                family=family,
+                card_name=old_name,
+                currency=card.currency,
+                bill_month=card.period_start_date,
+            ).update(card_name=name)
 
         # Real-time WebSocket broadcast
         try:
@@ -728,33 +1099,45 @@ def list_credit_cards_ajax(request):
             linked_card__isnull=True
         ).order_by('order', 'name')
 
-        # Restrict to the requester's active currency silo (v1.8.0)
-        from ..utils.currency_utils import get_active_currency, flowgroup_currency_q
-        active_currency = get_active_currency(request, family)
+        # Restrict to the viewed period's currency silo (v1.8.1: past periods
+        # of a removed currency stay reachable)
+        from ..utils.currency_utils import resolve_view_currency, flowgroup_currency_q
+        active_currency = resolve_view_currency(request, family, query_period)
         cards = cards.filter(flowgroup_currency_q(family, active_currency))
 
-        from ..utils.credit_card_utils import get_card_bill_total, get_card_next_bill_total
+        from ..utils.credit_card_utils import (
+            get_card_bill_total, get_card_mode, get_card_next_bill_total,
+        )
 
+        card_mode = get_card_mode(family, start_date)
         include_totals = request.GET.get('include_totals') == '1'
         serialized = []
         if include_totals:
-            from ..utils.credit_card_utils import is_card_bill_overdue
+            from ..utils.credit_card_utils import (
+                is_card_bill_overdue, build_card_cycle_context
+            )
         for card in cards:
             card_data = _serialize_credit_card(card)
             if include_totals:
                 bill_total = get_card_bill_total(card, start_date)
-                budgeted = money_to_decimal(card.budgeted_amount)
-                card_data['bill_total'] = str(bill_total)
                 next_total = get_card_next_bill_total(card, start_date)
+                card_data['bill_total'] = str(bill_total)
                 card_data['next_bill_total'] = str(next_total) if next_total is not None else None
                 card_data['bill_overdue'] = is_card_bill_overdue(card, start_date)
-                card_data['over_budget'] = bool(budgeted) and bill_total > budgeted
-                card_data['budgeted_amount'] = str(budgeted)
+                if card_mode == 'cycle':
+                    card_data['over_budget'] = False
+                    card_data['budgeted_amount'] = '0.00'
+                else:
+                    budgeted = money_to_decimal(card.budgeted_amount)
+                    card_data['over_budget'] = bool(budgeted) and bill_total > budgeted
+                    card_data['budgeted_amount'] = str(budgeted)
+                card_data.update(build_card_cycle_context(card, family, start_date))
             serialized.append(card_data)
 
         return JsonResponse({
             'status': 'success',
             'period_start_date': start_date.isoformat(),
+            'card_mode': card_mode,
             'credit_cards': serialized
         })
 
@@ -793,12 +1176,27 @@ def reorder_flow_groups_ajax(request):
                         flow_group.order = new_order
                         flow_group.save(update_fields=['order'])
 
-        # Real-time WebSocket broadcast for reorder
+        # Real-time WebSocket broadcast for reorder.
+        # v1.8.1 (T17): rebuild the payload from the DB so it carries the
+        # currency silo — clients ignore broadcasts from another currency
+        # silo (see base.js broadcastMatchesActiveCurrency). Legacy keys
+        # ('id', 'order') are preserved; 'currency' is added per group.
+        affected_ids = [g.get('id') for g in groups_data if g.get('id')]
+        reordered_groups = FlowGroup.objects.filter(
+            id__in=affected_ids, family=family
+        ).order_by('order')
+        broadcast_data = {
+            'currency': reordered_groups.first().currency if reordered_groups.exists() else '',
+            'groups': [
+                {'id': g.id, 'order': g.order, 'currency': g.currency}
+                for g in reordered_groups
+            ],
+        }
         try:
             WebSocketBroadcaster.broadcast_to_family(
                 family_id=family.id,
                 message_type='flowgroup_reordered',
-                data={'groups': groups_data},
+                data=broadcast_data,
                 actor_user=request.user
             )
         except Exception as e:
@@ -849,6 +1247,37 @@ def reorder_income_items_ajax(request):
                         income_item.order = new_order
                         income_item.save(update_fields=['order'])
 
+        # v1.8.1 (T18): broadcast the new income order so other clients
+        # re-sort the income widget without a reload. This view is not
+        # atomic (each save auto-commits), so a direct broadcast after the
+        # loop is already post-commit.
+        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+        reordered_items = Transaction.objects.filter(
+            id__in=affected_ids,
+            flow_group__family=family,
+            flow_group__group_type='INCOME'
+        ).order_by('order')
+        if reordered_items.exists():
+            first = reordered_items.first()
+            broadcast_data = {
+                # Transaction carries no currency of its own: the silo lives
+                # on the FlowGroup (empty for the default currency).
+                'currency': (first.flow_group.currency if first.flow_group else '') or '',
+                'items': [
+                    {'id': t.id, 'order': t.order}
+                    for t in reordered_items
+                ],
+            }
+            try:
+                WebSocketBroadcaster.broadcast_to_family(
+                    family_id=family.id,
+                    message_type='income_items_reordered',
+                    data=broadcast_data,
+                    actor_user=request.user
+                )
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on income items reorder: {e}")
+
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
@@ -873,39 +1302,10 @@ def delete_flow_group_view(request, group_id):
         group_name = flow_group.name
         group_id_str = str(flow_group.id)
         family_id = flow_group.family.id
-        period_start = flow_group.period_start_date
 
-        # Step 1: Unmark current FlowGroup as recurring to prevent recreation
-        if flow_group.is_recurring:
-            flow_group.is_recurring = False
-            flow_group.save()
-
-        # Step 2: Unmark all fixed transactions in current FlowGroup
-        Transaction.objects.filter(
-            flow_group=flow_group,
-            is_fixed=True
-        ).update(is_fixed=False)
-
-        # Step 3: If this FlowGroup was created from a recurring group, unmark the source as recurring
-        # Find the most recent FlowGroup with same name in previous periods
-        previous_group = FlowGroup.objects.filter(
-            family=family,
-            name=group_name,
-            currency=flow_group.currency,
-            period_start_date__lt=period_start,
-            is_recurring=True
-        ).order_by('-period_start_date').first()
-
-        if previous_group:
-            # Unmark previous group as recurring to prevent recreation
-            previous_group.is_recurring = False
-            previous_group.save()
-
-            # Unmark all fixed transactions in the previous group
-            Transaction.objects.filter(
-                flow_group=previous_group,
-                is_fixed=True
-            ).update(is_fixed=False)
+        # Steps 1-3: unmark the recurring chain so nothing is recreated later
+        from ..recurring_utils import suppress_group_recreation
+        suppress_group_recreation(family, flow_group)
 
         # Step 4: Now safely delete the FlowGroup
         flow_group.delete()
@@ -964,7 +1364,32 @@ def copy_previous_period_ajax(request):
         )
 
         result = copy_previous_period_data(family, previous_start, start_date, end_date)
-        
+
+        # v1.8.1 (T20): tell other clients viewing the target period that
+        # data was just imported so they refresh. Deferred to on_commit:
+        # this view is atomic and the broadcast must never fire for a
+        # rolled-back copy.
+        config = getattr(family, 'configuration', None)
+
+        def _broadcast_period_data_imported():
+            try:
+                WebSocketBroadcaster.broadcast_to_family(
+                    family_id=family.id,
+                    message_type='period_data_imported',
+                    data={
+                        'period_start': start_date.strftime('%Y-%m-%d'),
+                        'period_end': end_date.strftime('%Y-%m-%d'),
+                        'groups_copied': result['groups_copied'],
+                        'transactions_copied': result['transactions_copied'],
+                        'currency': config.base_currency if config else '',
+                    },
+                    actor_user=request.user
+                )
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on period data imported: {e}")
+
+        db_transaction.on_commit(_broadcast_period_data_imported)
+
         return JsonResponse({
             'status': 'success',
             'groups_copied': result['groups_copied'],
@@ -1287,6 +1712,30 @@ def create_period_ajax(request):
         from ..recurring_utils import replicate_recurring_flowgroups
         replication_result = replicate_recurring_flowgroups(family, start_date)
 
+        # v1.8.1 (T19): tell every other client a period was created so they
+        # can refresh the base period dropdown without a reload. Deferred to
+        # on_commit: this view is atomic and the broadcast must never fire for
+        # a rolled-back creation.
+        def _broadcast_period_created():
+            try:
+                WebSocketBroadcaster.broadcast_to_family(
+                    family_id=family.id,
+                    message_type='period_created',
+                    data={
+                        'period_start': period.start_date.strftime('%Y-%m-%d'),
+                        'period_end': period.end_date.strftime('%Y-%m-%d'),
+                        'label': f"{period.start_date.strftime('%b %d')} - {period.end_date.strftime('%b %d, %Y')}",
+                        'currency': period.currency,
+                        'groups_created': replication_result['groups_created'],
+                        'transactions_created': replication_result['transactions_created'],
+                    },
+                    actor_user=request.user
+                )
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on period created: {e}")
+
+        db_transaction.on_commit(_broadcast_period_created)
+
         return JsonResponse({
             'status': 'success',
             'message': _('Period created successfully'),
@@ -1575,9 +2024,10 @@ def get_balance_summary_ajax(request):
         query_period = request.GET.get('period')
         start_date, end_date, _unused = get_current_period_dates(family, query_period)
 
-        # Restrict to the requester's active currency silo (v1.8.0)
-        from ..utils.currency_utils import get_active_currency
-        active_currency = get_active_currency(request, family)
+        # Viewed period's currency silo (v1.8.1: past periods of a removed
+        # currency stay reachable)
+        from ..utils.currency_utils import resolve_view_currency
+        active_currency = resolve_view_currency(request, family, query_period)
 
         # Get balance summary using the new shared function
         balance_data = get_balance_summary(family, current_member, family_members, start_date, end_date, currency=active_currency)
@@ -1621,9 +2071,10 @@ def get_ytd_metrics_ajax(request):
         query_period = request.GET.get('period')
         start_date, end_date, _unused = get_current_period_dates(family, query_period)
 
-        # Restrict to the requester's active currency silo (v1.8.0)
-        from ..utils.currency_utils import get_active_currency
-        active_currency = get_active_currency(request, family)
+        # Viewed period's currency silo (v1.8.1: past periods of a removed
+        # currency stay reachable)
+        from ..utils.currency_utils import resolve_view_currency
+        active_currency = resolve_view_currency(request, family, query_period)
 
         # Get YTD metrics (using end_date as current_period_end)
         ytd_data = get_year_to_date_metrics(family, end_date, current_member, currency=active_currency)
@@ -1812,6 +2263,7 @@ def health_check_api(request):
     """
     from ..models import SystemVersion
     from django.conf import settings
+    from ..context_processors import VERSION
 
     try:
         # Try to access the database to ensure it's responsive
@@ -1820,6 +2272,12 @@ def health_check_api(request):
         return JsonResponse({
             'status': 'ok',
             'db_version': db_version or '0.0.0',
+            # Code version next to the DB version: after an update the pair
+            # instantly shows whether the new code is actually serving
+            # (issue #47: a release cut from the wrong ref serves the old
+            # code with db_version == code_version while the release tag
+            # stays higher).
+            'code_version': VERSION,
             'debug': getattr(settings, 'DEBUG', False)
         })
     except Exception as e:
@@ -1846,9 +2304,10 @@ def get_bank_reconciliation_summary_ajax(request):
         config = family.configuration
         tolerance = config.bank_reconciliation_tolerance
 
-        # Restrict everything to the requester's active currency silo (v1.8.0)
-        from ..utils.currency_utils import get_active_currency, flowgroup_currency_q
-        active_currency = get_active_currency(request, family)
+        # Viewed period's currency silo (v1.8.1: past periods of a removed
+        # currency stay reachable)
+        from ..utils.currency_utils import resolve_view_currency, flowgroup_currency_q
+        active_currency = resolve_view_currency(request, family, query_period)
         fcq_trans = flowgroup_currency_q(family, active_currency, prefix='flow_group__')
 
         # This logic is duplicated from bank_reconciliation_view.
@@ -1858,6 +2317,7 @@ def get_bank_reconciliation_summary_ajax(request):
         
         balance_data = get_balance_summary(family, current_member, family_members, start_date, end_date, currency=active_currency)
         
+        from ..utils.reconciliation_utils import compute_discrepancy_percentage
         reconciliation_data = {}
 
         if mode == 'general':
@@ -1870,11 +2330,8 @@ def get_bank_reconciliation_summary_ajax(request):
             total_bank_balance = money_to_decimal(tot_bank)
 
             discrepancy = total_bank_balance - calculated_balance
-            if calculated_balance != 0:
-                discrepancy_percentage = Decimal(str(abs(discrepancy / calculated_balance * 100)))
-            else:
-                discrepancy_percentage = Decimal('0.00')
-            has_warning = discrepancy_percentage > Decimal(str(tolerance))
+            discrepancy_percentage, has_warning = compute_discrepancy_percentage(
+                discrepancy, calculated_balance, tolerance)
 
             reconciliation_data = {
                 'mode': 'general',
@@ -1883,7 +2340,8 @@ def get_bank_reconciliation_summary_ajax(request):
                 'calculated_balance': str(calculated_balance.quantize(Decimal('0.01'))),
                 'total_bank_balance': str(total_bank_balance.quantize(Decimal('0.01'))),
                 'discrepancy': str(discrepancy.quantize(Decimal('0.01'))),
-                'discrepancy_percentage': str(discrepancy_percentage.quantize(Decimal('0.01'))),
+                'discrepancy_percentage': (
+                    str(discrepancy_percentage) if discrepancy_percentage is not None else None),
                 'has_warning': has_warning,
             }
         else:
@@ -1917,11 +2375,8 @@ def get_bank_reconciliation_summary_ajax(request):
                 member_bank_balance = money_to_decimal(mem_bank)
 
                 member_discrepancy = member_bank_balance - member_calculated_balance
-                if member_calculated_balance != 0:
-                    member_discrepancy_percentage = Decimal(str(abs(member_discrepancy / member_calculated_balance * 100)))
-                else:
-                    member_discrepancy_percentage = Decimal('0.00')
-                member_has_warning = member_discrepancy_percentage > Decimal(str(tolerance))
+                member_discrepancy_percentage, member_has_warning = compute_discrepancy_percentage(
+                    member_discrepancy, member_calculated_balance, tolerance)
 
                 members_data.append({
                     'member_id': member.id,
@@ -1931,7 +2386,9 @@ def get_bank_reconciliation_summary_ajax(request):
                     'calculated_balance': str(member_calculated_balance.quantize(Decimal('0.01'))),
                     'bank_balance': str(member_bank_balance.quantize(Decimal('0.01'))),
                     'discrepancy': str(member_discrepancy.quantize(Decimal('0.01'))),
-                    'discrepancy_percentage': str(member_discrepancy_percentage.quantize(Decimal('0.01'))),
+                    'discrepancy_percentage': (
+                        str(member_discrepancy_percentage)
+                        if member_discrepancy_percentage is not None else None),
                     'has_warning': member_has_warning,
                 })
             
@@ -2004,34 +2461,33 @@ def toggle_reconciliation_mode_ajax(request):
 
 @login_required
 def get_investment_balance_ajax(request):
-    """AJAX: Get current investment balance for real-time updates."""
+    """AJAX: stored Available Investment Balance + Total Invested for one
+    currency silo (canonical source for the summary cards, v1.8.1)."""
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
-    if not family:
-        return HttpResponseForbidden(_("User is not associated with a family."))
-
-    # Block Child users
-    if current_member.role == 'CHILD':
-        return HttpResponseForbidden(_("Child users cannot access investments."))
+    family, current_member, error = _investment_member_guard(request)
+    if error:
+        return error
 
     try:
-        from decimal import Decimal, ROUND_DOWN
-
-        # Get current period
-        query_period = request.GET.get('period')
-        start_date, end_date, _unused = get_current_period_dates(family, query_period)
-
-        # Restrict to the requester's active currency silo (v1.8.0)
         from ..utils.currency_utils import get_active_currency
-        active_currency = get_active_currency(request, family)
+        from ..views.views_utils import get_total_invested
 
-        available_balance = get_available_investment_balance(family, active_currency, end_date)
+        currency = str(request.GET.get('currency') or '').strip().upper()
+        if not currency:
+            currency = get_active_currency(request, family)
+        error_response = _validate_silo_currency(family, currency)
+        if error_response:
+            return error_response
+
+        available_balance = get_available_investment_balance(family, currency)
 
         return JsonResponse({
             'status': 'success',
-            'available_balance': str(available_balance)
+            'currency': currency,
+            'available_balance': str(available_balance),
+            'total_invested': str(get_total_invested(family, currency)),
         })
 
     except Exception as e:
@@ -2107,6 +2563,14 @@ def save_shop_list_item_ajax(request):
             parsed = urlparse(item.link)
             link_domain = parsed.netloc
 
+        # v1.8.1 (T23): realtime broadcast. This view is not atomic — the
+        # save above already auto-committed.
+        try:
+            WebSocketBroadcaster.broadcast_shoplist_item_saved(
+                item, actor_user=request.user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on shoplist item save: {e}")
+
         return JsonResponse({
             'status': 'success',
             'item_id': item.id,
@@ -2145,7 +2609,16 @@ def delete_shop_list_item_ajax(request):
         if not can_access_shop_list(item.shop_list, current_member):
             return HttpResponseForbidden(_("You don't have permission to edit this list."))
 
+        shop_list = item.shop_list
         item.delete()
+
+        # v1.8.1 (T23): realtime broadcast with post-delete list aggregates.
+        try:
+            WebSocketBroadcaster.broadcast_shoplist_item_deleted(
+                item_id, shop_list, actor_user=request.user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on shoplist item delete: {e}")
+
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
@@ -2185,6 +2658,27 @@ def reorder_shop_list_items_ajax(request):
                     item.order = new_order
                     item.save(update_fields=['order'])
 
+        # v1.8.1 (T23): broadcast the new order per affected list, so other
+        # clients re-sort their rows without a reload. Deferred to
+        # on_commit: this view is atomic.
+        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+
+        def _broadcast_shoplist_items_reordered():
+            items_by_list = {}
+            for saved_item in ShopListItem.objects.filter(
+                id__in=affected_ids, shop_list__family=family
+            ).select_related('shop_list'):
+                items_by_list.setdefault(saved_item.shop_list, []).append(
+                    {'id': saved_item.id, 'order': saved_item.order})
+            for sl, saved_items in items_by_list.items():
+                try:
+                    WebSocketBroadcaster.broadcast_shoplist_items_reordered(
+                        sl, saved_items, actor_user=request.user)
+                except Exception as e:
+                    print(f"[WebSocket] Broadcast error on shoplist items reorder: {e}")
+
+        db_transaction.on_commit(_broadcast_shoplist_items_reordered)
+
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
@@ -2209,7 +2703,18 @@ def delete_shop_list_ajax(request, list_id):
         if shop_list.owner != request.user and current_member.role != 'ADMIN':
             return HttpResponseForbidden(_("Permission denied. Only the list owner or an Admin can delete it."))
 
+        family_id = shop_list.family_id
+        deleted_list_id = shop_list.id
         shop_list.delete()
+
+        # v1.8.1 (T23): realtime broadcast (this view is not atomic — the
+        # delete above already auto-committed).
+        try:
+            WebSocketBroadcaster.broadcast_shoplist_deleted(
+                deleted_list_id, family_id, actor_user=request.user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on shoplist delete: {e}")
+
         return JsonResponse({
             'status': 'success',
             'redirect_url': '/lists/'
@@ -2260,6 +2765,18 @@ def clone_shop_list_ajax(request, list_id):
         ShopListItem.objects.bulk_create(cloned_items)
 
         request.session['pending_clone_id'] = cloned.id
+
+        # v1.8.1 (T23): broadcast the new list so other clients see it on
+        # the lists dashboard without a reload. Deferred to on_commit:
+        # this view is atomic.
+        def _broadcast_shoplist_cloned():
+            try:
+                WebSocketBroadcaster.broadcast_shoplist_created(
+                    cloned, actor_user=request.user)
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on shoplist clone: {e}")
+
+        db_transaction.on_commit(_broadcast_shoplist_cloned)
 
         return JsonResponse({
             'status': 'success',
@@ -2332,7 +2849,11 @@ def add_family_currency_ajax(request):
 def remove_family_currency_ajax(request):
     """AJAX: Removes a secondary currency (default cannot be removed).
 
-    The currency's existing data is kept; only the menu chip disappears.
+    Past periods of the removed currency stay available; the CURRENT
+    period's FlowGroups/transactions of that currency are deleted (with
+    recreation suppression so future periods are not recreated) and a
+    current Period row stamped with the removed currency is deleted too.
+    BankBalances and Investments are preserved.
     """
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
@@ -2357,6 +2878,23 @@ def remove_family_currency_ajax(request):
             family=family, code=code).delete()
         if not deleted:
             return JsonResponse({'error': _('Currency not found.')}, status=404)
+
+        # Delete the currency's CURRENT-period data (v1.8.1); past periods
+        # stay accessible. Suppression stops future periods from being
+        # recreated by the recurring engine.
+        from ..recurring_utils import suppress_group_recreation
+        from ..utils.period_utils import get_current_period_dates
+        current_start, _unused_end, _unused_label = get_current_period_dates(family, None)
+        current_groups = FlowGroup.objects.filter(
+            family=family,
+            period_start_date=current_start,
+            currency=code
+        )
+        for group in current_groups:
+            suppress_group_recreation(family, group)
+            group.delete()
+        Period.objects.filter(
+            family=family, start_date=current_start, currency=code).delete()
 
         if request.session.get('currency') == code:
             request.session['currency'] = get_default_currency(family)
@@ -2404,6 +2942,22 @@ def _parse_amount(value):
     if amount.is_nan() or amount.is_infinite():
         raise ValueError
     return amount.quantize(Decimal('0.01'))
+
+
+def _validate_silo_currency(family, currency):
+    """Server-side guard for a silo currency code: non-empty uppercase
+    3-letter code that is either an active family currency or a currency
+    with existing investments (e.g. Custom/International records). Returns
+    a 400 JsonResponse when invalid, None when valid."""
+    import re
+    if not re.fullmatch(r'[A-Z]{3}', currency or ''):
+        return JsonResponse({'error': _('Invalid currency.')}, status=400)
+    from ..utils.currency_utils import get_family_currencies
+    from ..models import Investment
+    if currency not in get_family_currencies(family) and \
+            not Investment.objects.filter(family=family, currency=currency).exists():
+        return JsonResponse({'error': _('Unknown currency for this family.')}, status=400)
+    return None
 
 
 def _resolve_period(family, query_period):
@@ -2567,7 +3121,8 @@ def edit_investment_ajax(request, investment_id):
 @login_required
 @require_POST
 def deposit_investment_ajax(request, investment_id):
-    """AJAX: Deposit; optionally deducts the Available Investment Balance."""
+    """AJAX: Deposit; consumes the stored Available Investment Balance of
+    the investment's currency (no dashboard FlowGroup/Transaction)."""
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
@@ -2579,14 +3134,14 @@ def deposit_investment_ajax(request, investment_id):
     try:
         data = json.loads(request.body)
         amount = _parse_amount(data.get('amount'))
-        deduct = bool(data.get('deduct_from_available'))
-        period = _resolve_period(family, data.get('period'))
-        from ..utils.investment_utils import deposit
-        deposit(investment, amount, deduct, user=request.user, period=period)
+        from ..utils.investment_utils import deposit, InsufficientBalanceError
+        deposit(investment, amount, user=request.user)
         return JsonResponse({
             'status': 'success',
             'investment': WebSocketBroadcaster.investment_payload(investment),
         })
+    except InsufficientBalanceError as e:
+        return JsonResponse({'error': str(e)}, status=400)
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
@@ -2638,9 +3193,8 @@ def list_investments_ajax(request):
         active_currency = get_active_currency(request, family)
         investments = Investment.objects.filter(family=family).order_by('name')
         payload = [WebSocketBroadcaster.investment_payload(i) for i in investments]
-        total = sum(
-            (Decimal(i['balance']) for i in payload if i['currency'] == active_currency),
-            Decimal('0.00'))
+        from ..views.views_utils import get_total_invested
+        total = get_total_invested(family, active_currency)
         return JsonResponse({
             'status': 'success',
             'investments': payload,
@@ -2648,5 +3202,45 @@ def list_investments_ajax(request):
             'currency_symbol': get_currency_symbol(active_currency),
             'total_invested': str(total),
         })
+    except Exception as e:
+        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+
+
+@login_required
+@require_POST
+def edit_available_balance_ajax(request):
+    """AJAX: Store the Available Investment Balance for one currency silo
+    (v1.8.1: the balance is a stored, on-screen editable value)."""
+    if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
+        return HttpResponseBadRequest(_("Not an AJAX request."))
+
+    family, _current_member, error = _investment_member_guard(request)
+    if error:
+        return error
+
+    try:
+        data = json.loads(request.body)
+        currency = str(data.get('currency') or '').strip().upper()
+        error_response = _validate_silo_currency(family, currency)
+        if error_response:
+            return error_response
+        amount = _parse_amount(data.get('amount'))
+        if amount < 0:
+            return JsonResponse({'error': _('Amount must be non-negative.')}, status=400)
+
+        from ..models import InvestmentAvailableBalance
+        balance, _created = InvestmentAvailableBalance.objects.get_or_create(
+            family=family, currency=currency,
+            defaults={'amount': Decimal('0.00')})
+        balance.amount = amount
+        balance.updated_by = request.user
+        balance.save(update_fields=['amount', 'updated_by', 'updated_at'])
+
+        payload = WebSocketBroadcaster.available_balance_payload(currency, balance.amount)
+        WebSocketBroadcaster.broadcast_investment_balance_updated(
+            family, currency, balance.amount, actor_user=request.user)
+        return JsonResponse({'status': 'success', **payload})
+    except (InvalidOperation, ValueError):
+        return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
         return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)

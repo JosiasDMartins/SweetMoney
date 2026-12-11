@@ -4,7 +4,8 @@
  * Centralizes ALL event listeners to eliminate inline event handlers
  * This allows removal of 'unsafe-inline' from CSP
  *
- * Version: 20261112-001 - skip currency-menu actions so chip anchors keep
+ * Version: 20261209-001 - Handle toggle-edit-closed-bill and pay-credit-card-bill actions
+ * Previous: 20261112-001 - skip currency-menu actions so chip anchors keep
  *                         native navigation (issue #44 comment 322)
  * Previous: 1.0.0
  * Created: 2025-12-24
@@ -269,6 +270,13 @@ class EventDelegationManager {
                     window.toggleCreditCardClosed(currentState);
                 } else {
                     console.error('[EventDelegation] window.toggleCreditCardClosed is not defined');
+                }
+            },
+            'toggle-edit-closed-bill': () => {
+                if (typeof window.toggleEditClosedBill === 'function') {
+                    window.toggleEditClosedBill();
+                } else {
+                    console.error('[EventDelegation] window.toggleEditClosedBill is not defined');
                 }
             },
             'toggle-fixed': () => {

@@ -1,6 +1,6 @@
 import json
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from django.utils import translation
 from django.db.models import Sum, Q
 from django.utils import timezone
@@ -21,26 +21,28 @@ from ..utils import (
 from ..context_processors import VERSION
 
 
-def get_available_investment_balance(family, currency, end_date):
-    """Available Investment Balance for one currency silo (v1.8.0).
+def get_available_investment_balance(family, currency):
+    """Stored Available Investment Balance for one currency silo (v1.8.1).
 
-    Sums realized transactions in investment FlowGroups from Jan 1st of the
-    period's year up to the period end, restricted to the given currency
-    silo. Single source shared by the investments page and the AJAX endpoint.
+    The value is a stored, on-screen editable amount per (family, currency);
+    deposits decrement it. Families updated from <= 1.8.0 start at 0.00 (no
+    backfill). Single source shared by the investments page and the AJAX
+    endpoint.
     """
-    import datetime as _dt
-    from decimal import ROUND_DOWN
-    from ..utils.currency_utils import flowgroup_currency_q
+    from ..models import InvestmentAvailableBalance
+    record = InvestmentAvailableBalance.objects.filter(
+        family=family, currency=currency).first()
+    return record.amount if record else Decimal('0.00')
 
-    year_start = _dt.date(end_date.year, 1, 1)
-    total = Transaction.objects.filter(
-        flow_group__family=family,
-        flow_group__is_investment=True,
-        flow_group__period_start_date__range=(year_start, end_date),
-        realized=True
-    ).filter(
-        flowgroup_currency_q(family, currency, prefix='flow_group__')
-    ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+
+def get_total_invested(family, currency):
+    """Sum of the family's investment balances in one currency silo.
+    Single totals source shared by the page, the balance endpoint and the
+    list endpoint."""
+    from ..models import Investment
+    total = Decimal('0.00')
+    for investment in Investment.objects.filter(family=family, currency=currency):
+        total += money_to_decimal(investment.balance)
     return total.quantize(Decimal('0.01'), rounding=ROUND_DOWN)
 
 
@@ -354,6 +356,10 @@ def get_default_date_for_period(start_date, end_date):
 
 def get_periods_history(family, current_period_start, currency=None):
     """Returns the historical data for the last 12 periods, which can be used for the chart."""
+    from ..models import CreditCardBillPayment
+    from ..utils.credit_card_utils import (
+        get_card_expense_totals, uses_cycle_model,
+    )
     from ..utils.currency_utils import flowgroup_currency_q
 
     fcq_group = flowgroup_currency_q(family, currency) if currency else None
@@ -367,6 +373,7 @@ def get_periods_history(family, current_period_start, currency=None):
     for period in available_periods[:24]:
         period_start = period['start_date']
         period_end = period['end_date']
+        cycle_mode = uses_cycle_model(family, period_start)
 
         has_data_q = Transaction.objects.filter(
             flow_group__family=family,
@@ -375,6 +382,14 @@ def get_periods_history(family, current_period_start, currency=None):
         if fcq_trans:
             has_data_q = has_data_q.filter(fcq_trans)
         has_data = has_data_q.exists()
+
+        if not has_data and cycle_mode:
+            cc_pay_exists_q = CreditCardBillPayment.objects.filter(
+                family=family, paid_in_period=period_start
+            )
+            if fcq_group:
+                cc_pay_exists_q = cc_pay_exists_q.filter(fcq_group)
+            has_data = cc_pay_exists_q.exists()
 
         if not has_data:
             continue
@@ -393,9 +408,23 @@ def get_periods_history(family, current_period_start, currency=None):
             flow_group__period_start_date=period_start,
             realized=True
         ).exclude(internal_allocation)
+        if cycle_mode:
+            total_expenses_q = total_expenses_q.filter(flow_group__is_credit_card=False)
+        else:
+            total_expenses_q = total_expenses_q.filter(
+                Q(flow_group__is_credit_card=False)
+                | Q(flow_group__is_credit_card=True, flow_group__closed=True)
+            )
         if fcq_trans:
             total_expenses_q = total_expenses_q.filter(fcq_trans)
-        total_expenses = total_expenses_q.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        total_expenses = money_to_decimal(
+            total_expenses_q.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        )
+        if cycle_mode:
+            paid_cards_total, _unused_expected = get_card_expense_totals(
+                family, period_start, currency=currency
+            )
+            total_expenses += paid_cards_total
 
         investment_expenses_q = Transaction.objects.filter(
             flow_group__family=family,
@@ -626,16 +655,52 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
         total_income_dec = money_to_decimal(total_income)
 
         # Total Expenses (realized only)
+        from ..models import CreditCardBillPayment
+        from ..utils.credit_card_utils import get_card_cycle_start, get_payment_amount
+
+        cycle_start = get_card_cycle_start(family)
+
         total_expenses_q = Transaction.objects.filter(
             flow_group__family=family,
             flow_group__group_type__in=FLOW_TYPE_EXPENSE,
             flow_group__is_investment=False,
+            flow_group__is_credit_card=False,
             flow_group__period_start_date__range=(year_start, current_period_end),
             realized=True
         )
         if fcq_trans:
             total_expenses_q = total_expenses_q.filter(fcq_trans)
-        total_expenses = total_expenses_q.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        total_expenses_dec = money_to_decimal(
+            total_expenses_q.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+        )
+
+        if cycle_start is not None:
+            legacy_cc_q = Transaction.objects.filter(
+                flow_group__family=family,
+                flow_group__group_type__in=FLOW_TYPE_EXPENSE,
+                flow_group__is_investment=False,
+                flow_group__is_credit_card=True,
+                flow_group__closed=True,
+                flow_group__period_start_date__range=(year_start, current_period_end),
+                flow_group__period_start_date__lt=cycle_start,
+                realized=True,
+            )
+            if fcq_trans:
+                legacy_cc_q = legacy_cc_q.filter(fcq_trans)
+            total_expenses_dec += money_to_decimal(
+                legacy_cc_q.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+            )
+
+        cc_payments_q = CreditCardBillPayment.objects.filter(
+            family=family,
+            paid_in_period__range=(year_start, current_period_end),
+        )
+        if cycle_start is not None:
+            cc_payments_q = cc_payments_q.filter(paid_in_period__gte=cycle_start)
+        if fcq_group:
+            cc_payments_q = cc_payments_q.filter(fcq_group)
+        for payment in cc_payments_q:
+            total_expenses_dec += get_payment_amount(family, payment)
 
         # Add kids groups realized budgets (exclude investment kids groups)
         kids_realized_q = FlowGroup.objects.filter(
@@ -649,8 +714,7 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
             kids_realized_q = kids_realized_q.filter(fcq_group)
         kids_realized = kids_realized_q.aggregate(total=Sum('budgeted_amount'))['total'] or Decimal('0.00')
 
-        total_expenses += kids_realized
-        total_expenses_dec = money_to_decimal(total_expenses)
+        total_expenses_dec += money_to_decimal(kids_realized)
 
         # Total Investments (realized only)
         total_investments_q = Transaction.objects.filter(
@@ -710,8 +774,16 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
     from django.db.models import Sum, Q
     from ..models import FlowGroup, Transaction, FLOW_TYPE_INCOME, FLOW_TYPE_EXPENSE
     from ..utils import get_member_role_for_period
+    from ..utils.credit_card_utils import get_card_expense_totals, uses_cycle_model
 
     member_role_for_period = get_member_role_for_period(current_member, start_date)
+    cycle_mode = uses_cycle_model(family, start_date)
+    paid_cards_total = Decimal('0.00')
+    expected_cards_total = Decimal('0.00')
+    if cycle_mode and member_role_for_period != 'CHILD':
+        paid_cards_total, expected_cards_total = get_card_expense_totals(
+            family, start_date, currency=currency
+        )
 
     # Get expense groups and calculate budgeted_expense
     accessible_expense_groups, display_only_expense_groups = get_visible_flow_groups_for_dashboard(
@@ -730,6 +802,8 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
     budgeted_expense = Decimal('0.00')
 
     for group in accessible_expense_groups_annotated:
+        if cycle_mode and group.is_credit_card and member_role_for_period != 'CHILD':
+            continue
         total_estimated = money_to_decimal(group.total_estimated) or Decimal('0.00')
         budgeted_amt = money_to_decimal(group.budgeted_amount)
         effective_budget = total_estimated if total_estimated > budgeted_amt else budgeted_amt
@@ -746,12 +820,17 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
             budgeted_expense += effective_budget
 
     for group in display_only_expense_groups_annotated:
+        if cycle_mode and group.is_credit_card and member_role_for_period != 'CHILD':
+            continue
         total_estimated = money_to_decimal(group.total_estimated) or Decimal('0.00')
         budgeted_amt = money_to_decimal(group.budgeted_amount)
         effective_budget = total_estimated if total_estimated > budgeted_amt else budgeted_amt
 
         if member_role_for_period != 'CHILD':
             budgeted_expense += effective_budget
+
+    if cycle_mode and member_role_for_period != 'CHILD':
+        budgeted_expense += expected_cards_total
 
     # Initialize return values
     recent_income_transactions = []
@@ -866,12 +945,17 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
         # Users should see realized expenses from all groups, even those they cannot edit
         all_expense_groups = list(accessible_expense_groups) + list(display_only_expense_groups)
 
-        realized_exp_calc = Transaction.objects.filter(
+        realized_exp_q = Transaction.objects.filter(
             flow_group__in=all_expense_groups,
             realized=True, is_child_expense=False
-        ).filter(
-            Q(flow_group__is_credit_card=False) | Q(flow_group__is_credit_card=True, flow_group__closed=True)
-        ).aggregate(
+        )
+        if cycle_mode:
+            realized_exp_q = realized_exp_q.filter(flow_group__is_credit_card=False)
+        else:
+            realized_exp_q = realized_exp_q.filter(
+                Q(flow_group__is_credit_card=False) | Q(flow_group__is_credit_card=True, flow_group__closed=True)
+            )
+        realized_exp_calc = realized_exp_q.aggregate(
             # Issue #44 (comment 230): ignore the Investments screen internal
             # allocation entries (negative expenses in the pass-through group)
             total=Sum('amount', filter=~(Q(flow_group__is_investment=True) & Q(amount__lt=0))),
@@ -880,6 +964,8 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
         realized_expense = realized_exp_calc['total'] or Decimal('0.00')
         realized_expense = money_to_decimal(realized_expense)
         realized_expense += kids_groups_realized_budget
+        if cycle_mode:
+            realized_expense += paid_cards_total
         realized_investment = realized_exp_calc['total_investment'] or Decimal('0.00')
         realized_investment = money_to_decimal(realized_investment)
     

@@ -323,6 +323,7 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
     flow_group_to_check: Optional - se fornecido, verifica apenas este FlowGroup
     """
     from ..models import FlowGroup, Notification
+    from ..utils.credit_card_utils import uses_cycle_model
     from django.db.models import Sum, Q
     import logging
     logger = logging.getLogger(__name__)
@@ -371,6 +372,34 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
 
         if not has_access:
             # Member does not have access to this FlowGroup - skip notification
+            continue
+
+        # Starting in v1.8.1, cycle-mode credit card containers have no budget.
+        is_cycle_card_container = bool(
+            flow_group.is_credit_card
+            and flow_group.linked_card_id is None
+            and uses_cycle_model(family, flow_group.period_start_date)
+        )
+        if is_cycle_card_container:
+            deleted_notifications = Notification.objects.filter(
+                member=member,
+                flow_group=flow_group,
+                notification_type='OVERBUDGET'
+            )
+            if deleted_notifications.exists():
+                notification_ids = list(deleted_notifications.values_list('id', flat=True))
+                deleted_notifications.delete()
+                from finances.websocket_utils import WebSocketBroadcaster
+                for notif_id in notification_ids:
+                    WebSocketBroadcaster.broadcast_to_family(
+                        family_id=family.id,
+                        message_type='notification_removed',
+                        data={
+                            'notification_id': notif_id,
+                            'type': 'OVERBUDGET',
+                            'flow_group_id': flow_group.id
+                        }
+                    )
             continue
 
         # Calculate total amount spent

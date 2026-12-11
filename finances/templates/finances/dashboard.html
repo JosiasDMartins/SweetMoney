@@ -10,6 +10,8 @@
 <div id="dashboard-config" style="display: none;"
      data-income-flowgroup-id="{{ income_flow_group_id }}"
      data-member-role="{{ member_role_for_period }}"
+     data-selected-period="{{ selected_period|default:'' }}"
+     data-active-currency="{{ active_currency|default:'' }}"
      data-decimal-separator="{{ decimal_separator }}"
      data-thousand-separator="{{ thousand_separator }}"
      data-currency-symbol="{{ currency_symbol }}"
@@ -23,9 +25,12 @@
      data-url-credit-card-update="{% url 'update_credit_card_ajax' %}"
      data-url-credit-card-list="{% url 'list_credit_cards_ajax' %}"
      data-url-credit-card-toggle-closed="{% url 'toggle_credit_card_closed_ajax' %}"
+     data-url-credit-card-closed-cycles="{% url 'list_credit_card_closed_cycles_ajax' %}"
+     data-url-credit-card-mark-bill-paid="{% url 'mark_credit_card_bill_paid_ajax' %}"
      data-url-credit-card-delete="{% url 'delete_flow_group' 0 %}"
      data-url-edit-flow-group-base="{% url 'edit_flow_group' 0 %}"
      data-can-manage-credit-cards="{{ can_manage_credit_cards|yesno:'true,false' }}"
+     data-card-mode="{{ card_mode|default:'cycle' }}"
      data-url-balance-summary="{% url 'get_balance_summary_ajax' %}"
      data-url-ytd-metrics="{% url 'get_ytd_metrics_ajax' %}"
      data-i18n-delete-confirm="{% trans 'Are you sure you want to delete this item?' %}"
@@ -205,7 +210,8 @@
 
         <div class="lg:col-span-2 space-y-6">
 
-            {% comment %} Credit Cards box (v1.7.2) {% endcomment %}
+            {% comment %} Credit Cards box (per-cycle mode only; legacy periods use Expense Flow Groups) {% endcomment %}
+            {% if card_mode == 'cycle' %}
             <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
                 <div class="p-4 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
                     <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{% trans "Credit Cards" %}</h2>
@@ -234,10 +240,12 @@
                             data-card-shared="{{ card.is_shared|yesno:'true,false' }}"
                             data-card-closed="{{ card.closed|yesno:'true,false' }}"
                             data-card-overdue="{{ card.bill_overdue|yesno:'true,false' }}"
-                            data-card-over-budget="{{ card.over_budget|yesno:'true,false' }}"
+                            data-card-bill-locked="{{ card.is_bill_locked|yesno:'true,false' }}"
+                            data-paid-here-total="{{ card.paid_here_total|default:'0.00' }}"
+                            data-paid-toggle="{{ card.paid_toggle_on|yesno:'true,false' }}"
                             data-card-order="{{ card.order }}"
                             draggable="true"
-                            class="draggable-card-row cursor-pointer {% if card.closed %}opacity-60{% endif %} hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                            class="draggable-card-row cursor-pointer hover:bg-slate-50 dark:hover:bg-gray-700/50">
 
                             <td class="px-2 py-4 text-center drag-handle-cell-card">
                                 <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 drag-handle-card cursor-grab active:cursor-grabbing">drag_indicator</span>
@@ -248,35 +256,28 @@
                                 <div class="card-due-info text-xs flex items-center gap-2 flex-wrap mt-0.5">
                                     {% if card.due_day %}
                                         <span class="text-gray-500 dark:text-gray-400">{% blocktrans with day=card.due_day %}Closes on day {{ day }}{% endblocktrans %}</span>
-                                        {% if card.bill_overdue %}
-                                        <span class="card-overdue-badge inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 font-medium" title="{% trans 'The bill closing date has passed. Review the bill and close it.' %}">
-                                            <span class="material-symbols-outlined text-sm">error</span>{% trans "Bill past due" %}
-                                        </span>
-                                        {% endif %}
                                     {% else %}
                                         <span class="text-amber-600 dark:text-amber-400 font-medium inline-flex items-center gap-1">
                                             <span class="material-symbols-outlined text-sm">warning</span>
                                             {% trans "Set closing date" %}
                                         </span>
                                     {% endif %}
-                                    {% if card.closed %}
-                                        <span class="card-closed-badge inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-orange-50 dark:bg-orange-900/30 text-orange-600 dark:text-orange-400 font-medium">
-                                            <span class="material-symbols-outlined text-sm">lock</span>{% trans "Bill closed" %}
-                                        </span>
-                                    {% endif %}
                                 </div>
-                                {% if card.over_budget %}
-                                <div class="overbudget-warning text-xs text-yellow-600 dark:text-yellow-400 font-medium mt-0.5">{% trans "⚠ Over budget" %}</div>
-                                {% endif %}
                             </td>
 
-                            <td class="py-3 px-3 text-sm text-right font-semibold">
-                                <div class="text-red-600 dark:text-red-500" data-card-total="{{ card.bill_total|stringformat:'.2f' }}">
-                                    {{ currency_symbol }} {{ card.bill_total|format_amount }}
+                            <td class="py-3 px-3 text-xs text-right space-y-1 whitespace-nowrap">
+                                <div data-card-paid-total="{{ card.paid_here_total|default:'0.00' }}">
+                                    <span class="text-gray-500 dark:text-gray-400 font-normal">{% trans "Paid bill" %}:</span>
+                                    <span class="card-paid-amount text-red-600 dark:text-red-400 font-semibold">{{ currency_symbol }} {{ card.paid_here_total|default:"0.00"|format_amount }}</span>
                                 </div>
-                                {% if card.due_day %}
-                                <div class="text-xs text-gray-500 dark:text-gray-400 font-normal mt-0.5" data-card-next-total="{{ card.next_bill_total|stringformat:'.2f' }}">
-                                    {% trans "Next bill" %}: {{ currency_symbol }} {{ card.next_bill_total|format_amount }}
+                                <div data-card-total="{{ card.bill_total|stringformat:'.2f' }}" data-card-bill-closed="{{ card.is_bill_locked|yesno:'true,false' }}">
+                                    <span class="card-bill-state-label text-gray-500 dark:text-gray-400 font-normal">{% if card.is_bill_locked %}{% trans "Closed bill" %}{% else %}{% trans "Open bill" %}{% endif %}:</span>
+                                    <span class="card-bill-amount text-orange-600 dark:text-orange-400 font-semibold">{{ currency_symbol }} {{ card.bill_total|format_amount }}</span>
+                                </div>
+                                {% if card.next_bill_total is not None %}
+                                <div data-card-next-total="{{ card.next_bill_total|stringformat:'.2f' }}">
+                                    <span class="text-gray-500 dark:text-gray-400 font-normal">{% trans "Next bill" %}:</span>
+                                    <span class="card-next-bill-amount text-blue-600 dark:text-blue-400 font-semibold">{{ currency_symbol }} {{ card.next_bill_total|format_amount }}</span>
                                 </div>
                                 {% endif %}
                             </td>
@@ -284,11 +285,17 @@
                             <td class="py-3 px-2 text-center whitespace-nowrap mobile-hide-column">
                                 <div class="flex items-center justify-center gap-1">
                                     {% if can_manage_credit_cards %}
+                                    <button type="button"
+                                            data-action="pay-credit-card-bill"
+                                            data-card-id="{{ card.id }}"
+                                            data-paid-state="{{ card.paid_toggle_on|yesno:'true,false' }}"
+                                            class="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors {% if card.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600/60 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
+                                            title="{% trans 'Register or revert bill payment' %}">
+                                        <span class="material-symbols-outlined text-base">payments</span>
+                                        <span class="pay-bill-label">{% if card.paid_toggle_on %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
+                                    </button>
                                     <button type="button" data-action="edit-credit-card" data-card-id="{{ card.id }}" class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-blue-600 dark:text-blue-500" title="{% trans 'Edit card' %}">
                                         <span class="material-symbols-outlined text-lg">edit</span>
-                                    </button>
-                                    <button type="button" data-action="toggle-card-closed" data-card-id="{{ card.id }}" data-card-closed="{{ card.closed|yesno:'true,false' }}" class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-orange-500 dark:text-orange-400" title="{% if card.closed %}{% trans 'Reopen bill' %}{% else %}{% trans 'Close bill' %}{% endif %}">
-                                        <span class="material-symbols-outlined text-lg">{% if card.closed %}lock_open{% else %}lock{% endif %}</span>
                                     </button>
                                     <button type="button" data-action="delete-credit-card" data-card-id="{{ card.id }}" class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-red-600 dark:text-red-500" title="{% trans 'Delete card' %}">
                                         <span class="material-symbols-outlined text-lg">delete</span>
@@ -305,6 +312,7 @@
                     </tbody>
                 </table>
             </div>
+            {% endif %}
 
             <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
                 <div class="p-4 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
@@ -574,8 +582,8 @@
 <script src="{% static 'finances/js/utils.js' %}?v=20260219-6" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-3" defer></script>
 <script src="{% static 'finances/js/dashboard.js' %}?v=20261106-1" defer></script>
-<script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261112-001" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261111-001" defer></script>
+<script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261209-001" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261209-005" defer></script>
 
 <script type="application/json" id="credit-cards-i18n">
 {
@@ -601,7 +609,32 @@
     "overBudget": "{% trans '⚠ Over budget' %}",
     "nextBill": "{% trans 'Next bill' %}",
     "noCards": "{% trans 'No credit cards yet.' %}",
-    "closesOnDay": "{% blocktrans with day='%(day)s' %}Closes on day {{ day }}{% endblocktrans %}"
+    "closesOnDay": "{% blocktrans with day='%(day)s' %}Closes on day {{ day }}{% endblocktrans %}",
+    "billPaid": "{% trans 'Paid' %}",
+    "payAction": "{% trans 'Pay' %}",
+    "paidBillLabel": "{% trans 'Paid bill' %}",
+    "openBillLabel": "{% trans 'Open bill' %}",
+    "closedBillLabel": "{% trans 'Closed bill' %}",
+    "paidIn": "{% trans 'Paid in' %}",
+    "billLabel": "{% trans 'Bill' %}",
+    "unpaid": "{% trans 'unpaid' %}",
+    "billOpen": "{% trans 'Open' %}",
+    "billPaidHere": "{% trans 'Paid here' %}",
+    "openPaidBill": "{% trans 'Open paid bill' %}",
+    "viewPaymentPeriod": "{% trans 'View payment period' %}",
+    "payBill": "{% trans 'Register or revert bill payment' %}",
+    "payBillTitle": "{% trans 'Credit card bill payment' %}",
+    "selectBillsTitle": "{% trans 'Select the bill(s) to mark as paid in %(period)s' %}",
+    "confirmPayment": "{% trans 'Save payment' %}",
+    "revertAllPayments": "{% trans 'Revert payment' %}",
+    "selectedTotal": "{% trans 'Selected total' %}",
+    "noneSelectedRevert": "{% trans 'No bills selected (saving will revert payments in this period)' %}",
+    "noPayableBills": "{% trans 'No bills available for payment in this period.' %}",
+    "alreadyPaidInOtherPeriod": "{% trans 'The bill for this period was already paid in %(period)s.' %}",
+    "openPaymentPeriod": "{% trans 'Open payment period' %}",
+    "errorMissingPeriod": "{% trans 'Could not determine the payment period.' %}",
+    "editCardTitle": "{% trans 'Edit card' %}",
+    "deleteCardTitle": "{% trans 'Delete card' %}"
 }
 </script>
 

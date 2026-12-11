@@ -3,9 +3,10 @@ manual balance adjustment.
 
 All operations are transactional, backend-first, and record an
 InvestmentEvent for every balance change. Withdrawals land as realized
-income on the dashboard of the investment's OWN currency silo; deposits
-may optionally deduct the Available Investment Balance by creating an
-expense in the investment pass-through group of the same silo.
+income on the dashboard of the investment's OWN currency silo. Deposits
+consume the stored Available Investment Balance of the investment's
+currency (v1.8.1: a one-way, on-screen editable value) and create NO
+FlowGroup/Transaction.
 """
 
 from decimal import Decimal
@@ -14,7 +15,7 @@ from django.db import transaction
 from django.utils.translation import gettext as _
 from moneyed import Money
 
-from ..models import Investment, InvestmentEvent, FlowGroup, Transaction
+from ..models import Investment, InvestmentEvent, Transaction
 
 
 def _broadcaster():
@@ -25,30 +26,18 @@ def _broadcaster():
 
 
 class InsufficientBalanceError(ValueError):
-    """Raised when a withdrawal exceeds the investment balance."""
+    """Raised when a withdrawal exceeds the investment balance or a deposit
+    exceeds the stored Available Investment Balance."""
 
 
-def _pass_through_group(family, user, period_start_date, currency):
-    """The investment pass-through FlowGroup (is_investment=True) for one
-    currency silo; created on first deposit that deducts from available."""
-    group = FlowGroup.objects.filter(
-        family=family,
-        period_start_date=period_start_date,
-        is_investment=True,
-        currency=currency,
-    ).first()
-    if group:
-        return group
-    return FlowGroup.objects.create(
-        family=family,
-        name=_('Investment Transfer'),
-        group_type='EXPENSE_MAIN',
-        budgeted_amount=Money(Decimal('0.00'), currency),
-        period_start_date=period_start_date,
-        currency=currency,
-        is_investment=True,
-        owner=user,
-    )
+def _available_balance_record(family, currency):
+    """The stored Available Investment Balance row for one silo,
+    created on demand at 0.00."""
+    from ..models import InvestmentAvailableBalance
+    balance, _created = InvestmentAvailableBalance.objects.get_or_create(
+        family=family, currency=currency,
+        defaults={'amount': Decimal('0.00')})
+    return balance
 
 
 def _income_group_for(family, user, period_start_date, currency):
@@ -81,38 +70,45 @@ def _member_for(user, family):
 
 
 @transaction.atomic
-def deposit(investment, amount, deduct_from_available, user, period):
-    """Deposit ``amount`` into ``investment``.
-
-    ``deduct_from_available``: also write a realized expense transaction
-    into the pass-through group of the investment's silo so the Available
-    Investment Balance decreases. Returns the updated investment.
+def deposit(investment, amount, user):
+    """Deposit ``amount`` into ``investment``, consuming the stored
+    Available Investment Balance of the investment's currency (one-way:
+    withdrawals never credit it back). Creates NO FlowGroup/Transaction.
+    Returns the updated investment.
     """
     amount = Decimal(amount)
     if amount <= 0:
         raise ValueError(_('Amount must be positive.'))
 
+    currency = investment.currency or str(investment.balance.currency)
+    stored = _available_balance_record(investment.family, currency)
+    if amount > stored.amount:
+        raise InsufficientBalanceError(_(
+            'Insufficient available investment balance: edit the Available '
+            'Investment Balance first.'))
+
     investment.balance += Money(amount, str(investment.balance.currency))
     investment.save(update_fields=['balance'])
 
+    stored.amount -= amount
+    stored.updated_by = user
+    stored.save(update_fields=['amount', 'updated_by', 'updated_at'])
+
     _record_event(investment, InvestmentEvent.EVENT_DEPOSIT, amount, user)
+    # v1.8.1 (T21): broadcast only after the atomic block commits — firing
+    # inside it could push pre-commit state (or fire after a rollback).
+    def _broadcast_deposit():
+        try:
+            _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on investment deposit: {e}")
+        try:
+            _broadcaster().broadcast_investment_balance_updated(
+                investment.family, currency, stored.amount, actor_user=user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on investment balance deposit: {e}")
 
-    if deduct_from_available:
-        member = _member_for(user, investment.family)
-        group = _pass_through_group(
-            investment.family, user, period.start_date, investment.currency or str(investment.balance.currency))
-        Transaction.objects.create(
-            flow_group=group,
-            description=f"{investment.name} — deposit",
-            amount=Money(-amount, str(investment.balance.currency)),
-            member=member,
-            realized=True,
-        )
-        _record_event(
-            investment, InvestmentEvent.EVENT_DEDUCTED, amount, user,
-            note=_('Deducted from Available Investment Balance'))
-
-    _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+    transaction.on_commit(_broadcast_deposit)
     return investment
 
 
@@ -145,7 +141,14 @@ def withdraw(investment, amount, user, period):
     )
 
     _record_event(investment, InvestmentEvent.EVENT_WITHDRAWAL, amount, user)
-    _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+    # v1.8.1 (T21): broadcast only after the atomic block commits.
+    def _broadcast_withdraw():
+        try:
+            _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on investment withdraw: {e}")
+
+    transaction.on_commit(_broadcast_withdraw)
     return investment
 
 
@@ -159,7 +162,14 @@ def adjust_balance(investment, new_balance, user, note=''):
 
     delta_note = (f"{note}; " if note else "") + f"delta {delta:+.2f}"
     _record_event(investment, InvestmentEvent.EVENT_ADJUSTMENT, delta, user, note=delta_note)
-    _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+    # v1.8.1 (T21): broadcast only after the atomic block commits.
+    def _broadcast_adjust():
+        try:
+            _broadcaster().broadcast_investment_updated(investment, actor_user=user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on investment adjust: {e}")
+
+    transaction.on_commit(_broadcast_adjust)
     return investment
 
 

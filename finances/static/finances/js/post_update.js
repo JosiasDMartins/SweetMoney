@@ -1,5 +1,6 @@
 // finances/static/finances/js/post_update.js
-// Version: 20261112-001 - CSP: i18n moved to a JSON data block (issue #44 comment 322)
+// Version: 20261209-001 - Credit card cycle boundary selection step
+// Previous: 20261112-001 - CSP: i18n moved to a JSON data block (issue #44 comment 322)
 // Previous: 20261017-001 - Admin dropdown identify flow, general admin
 // selection, all-users email assignment with disabled OK until complete
 
@@ -230,6 +231,60 @@
             } catch (error) {
                 showError('save-emails-errors', error.message);
                 updateSaveButton();
+            }
+        });
+    }
+
+    // --- Stage 4: credit card legacy/cycle boundary ---
+    const cardCycleForm = document.getElementById('save-card-cycle-form');
+    if (cardCycleForm) {
+        function updateCardCyclePreview(select) {
+            const familyId = select.dataset.familyId;
+            const previewEl = document.querySelector('[data-preview-for="' + familyId + '"]');
+            if (!previewEl) return;
+            if (select.value === 'none') {
+                previewEl.textContent = i18n().previewAllNew ||
+                    'All periods will use the new Paid toggle model.';
+            } else {
+                const opt = select.options[select.selectedIndex];
+                const label = (opt && opt.dataset.label) ? opt.dataset.label : select.value;
+                const tpl = i18n().previewBoundary ||
+                    'Periods up to %(period)s stay in legacy Closed mode; later periods use the new Paid toggle model.';
+                previewEl.textContent = tpl.replace(/%\(period\)s/g, label);
+            }
+        }
+
+        cardCycleForm.querySelectorAll('.card-cycle-legacy-select').forEach(function (select) {
+            updateCardCyclePreview(select);
+            select.addEventListener('change', function () {
+                updateCardCyclePreview(select);
+            });
+        });
+
+        cardCycleForm.addEventListener('submit', async function (event) {
+            event.preventDefault();
+            hideError('save-card-cycle-errors');
+
+            const selections = {};
+            cardCycleForm.querySelectorAll('.card-cycle-legacy-select').forEach(function (select) {
+                selections[select.dataset.familyId] = select.value;
+            });
+
+            const btn = document.getElementById('btn-save-card-cycle');
+            if (btn) btn.disabled = true;
+            try {
+                const data = await postJson('/post-update/save-card-cycle/', {
+                    selections: selections
+                });
+                if (data.success) {
+                    window.location.reload();
+                } else {
+                    showError('save-card-cycle-errors', data.error || (i18n().invalidResponse || 'Unexpected response.'));
+                    if (btn) btn.disabled = false;
+                }
+            } catch (error) {
+                showError('save-card-cycle-errors', error.message);
+                if (btn) btn.disabled = false;
             }
         });
     }

@@ -15,6 +15,7 @@ urlpatterns = [
     path('post-update/choose-admin/', views.post_update_choose_admin, name='post_update_choose_admin'),
     path('post-update/step-data/', views.post_update_step_data, name='post_update_step_data'),
     path('post-update/save-emails/', views.post_update_save_emails, name='post_update_save_emails'),
+    path('post-update/save-card-cycle/', views.post_update_save_card_cycle, name='post_update_save_card_cycle'),
     path('post-update/finalize/', views.post_update_finalize, name='post_update_finalize'),
 
     # === PWA ===
@@ -51,6 +52,7 @@ urlpatterns = [
     path('api/investments/deposit/<int:investment_id>/', views.deposit_investment_ajax, name='api_investments_deposit'),
     path('api/investments/withdraw/<int:investment_id>/', views.withdraw_investment_ajax, name='api_investments_withdraw'),
     path('api/investments/list/', views.list_investments_ajax, name='api_investments_list'),
+    path('api/investments/available-balance/', views.edit_available_balance_ajax, name='api_investments_edit_available_balance'),
 
     # Shopping Lists
     path('lists/', views.shop_lists_dashboard_view, name='shop_lists_dashboard'),
@@ -78,6 +80,10 @@ urlpatterns = [
 
     # Toggle Credit Card group closed status
     path('api/credit-card/toggle-closed/', views.toggle_credit_card_closed_ajax, name='toggle_credit_card_closed_ajax'),
+
+    # Credit card bill cycles + payment registry (v1.8.1)
+    path('api/credit-card/closed-cycles/', views.list_credit_card_closed_cycles_ajax, name='list_credit_card_closed_cycles_ajax'),
+    path('api/credit-card/mark-bill-paid/', views.mark_credit_card_bill_paid_ajax, name='mark_credit_card_bill_paid_ajax'),
 
     # Multi-currency menu (v1.8.0)
     path('api/currencies/add/', views.add_family_currency_ajax, name='add_family_currency_ajax'),

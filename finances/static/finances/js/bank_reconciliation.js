@@ -2,7 +2,8 @@
  * Bank Reconciliation JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Money mask, CRUD operations, real-time updates
- * Version: 20260114-001 - Fixed column order and total sync
+ * Version: 20261202-001 - T22: refresh reconciliation summary on transaction events
+ * Previous: 20261120-001 - Percentage uses calculated-balance ratio, dash when undefined
  */
 
 // Wait for DOM to be ready
@@ -419,10 +420,13 @@ function updateReconciliationSummary() {
                     }
                 }
 
-                // Update percentage
+                // Update percentage (null = undefined ratio, zero calculated balance)
                 const percentEl = document.getElementById('reconciliation-discrepancy-percentage');
                 if (percentEl) {
-                    percentEl.textContent = `(${parseFloat(summary.discrepancy_percentage).toFixed(2)}%)`;
+                    percentEl.textContent = (summary.discrepancy_percentage === null ||
+                        summary.discrepancy_percentage === undefined)
+                        ? '—'
+                        : `(${parseFloat(summary.discrepancy_percentage).toFixed(2)}%)`;
                 }
 
                 // Update discrepancy color
@@ -486,7 +490,11 @@ function updateReconciliationSummary() {
                         container.querySelector('.reconciliation-member-calculated-2').textContent = formatCurrency(memberData.calculated_balance, currencySymbol, thousandSeparator, decimalSeparator);
                         container.querySelector('.reconciliation-member-bank').textContent = formatCurrency(memberData.bank_balance, currencySymbol, thousandSeparator, decimalSeparator);
                         container.querySelector('.reconciliation-member-discrepancy').textContent = formatCurrency(memberData.discrepancy, currencySymbol, thousandSeparator, decimalSeparator);
-                        container.querySelector('.reconciliation-member-discrepancy-percentage').textContent = `(${parseFloat(memberData.discrepancy_percentage).toFixed(2)}%)`;
+                        container.querySelector('.reconciliation-member-discrepancy-percentage').textContent =
+                            (memberData.discrepancy_percentage === null ||
+                                memberData.discrepancy_percentage === undefined)
+                                ? '—'
+                                : `(${parseFloat(memberData.discrepancy_percentage).toFixed(2)}%)`;
 
                         const discrepancy_val = parseFloat(memberData.discrepancy);
                         const discrepancy_el = container.querySelector('.reconciliation-member-discrepancy');
@@ -839,6 +847,46 @@ function initRealtimeListeners() {
         console.log('[BankRecon RT] Event received: realtime:reconciliation:mode_changed', event.detail);
         if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.handleModeChange) {
             window.BankReconciliationRealtime.handleModeChange(event.detail.data);
+        }
+    });
+
+    // v1.8.1 (T22): transaction changes move money in/out of the window the
+    // reconciliation page is summing, so refresh the summary when other
+    // users (or other tabs of the same user) create/update/delete
+    // transactions. The summary re-fetches server state, so applying these
+    // events repeatedly is safe — no own-action skip needed here.
+    function transactionMatchesActiveCurrency(transactionData) {
+        const cfg = document.getElementById('base-config');
+        if (!cfg) return true;
+        const active = cfg.dataset.activeCurrency || '';
+        if (!active) return true;
+        const silo = transactionData?.currency || transactionData?.flow_group?.currency || '';
+        if (!silo) return true;
+        return silo === active;
+    }
+
+    document.addEventListener('realtime:transaction:created', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:created', event.detail);
+        if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
+        }
+    });
+
+    document.addEventListener('realtime:transaction:updated', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:updated', event.detail);
+        if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
+        }
+    });
+
+    document.addEventListener('realtime:transaction:deleted', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:deleted', event.detail);
+        // deletion payloads carry no currency (only the id), so they are
+        // not silo-guarded: a summary refresh is idempotent.
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
         }
     });
 

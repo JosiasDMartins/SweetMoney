@@ -9,7 +9,7 @@ from .models import Notification
 logger = logging.getLogger(__name__)
 
 #Files version
-VERSION = "1.8.0"
+VERSION = "1.8.1"
 
 #General contect for the entire system
 def database_version(request):
@@ -192,7 +192,7 @@ def currency_menu(request):
         return {}
 
     from .utils.currency_utils import (
-        get_family_currencies, get_active_currency, set_session_currency
+        get_family_currencies, set_session_currency, resolve_view_currency
     )
 
     try:
@@ -202,8 +202,10 @@ def currency_menu(request):
 
         family = member.family
         codes = get_family_currencies(family)
-        active = get_active_currency(request, family)
-        if request.session.get('currency') != active:
+        # v1.8.1: viewing a past period of a removed currency resolves to
+        # that currency for display only; never persist it in the session.
+        active = resolve_view_currency(request, family, request.GET.get('period'))
+        if active in codes and request.session.get('currency') != active:
             set_session_currency(request, active)
 
         from .forms import CURRENCY_CHOICES

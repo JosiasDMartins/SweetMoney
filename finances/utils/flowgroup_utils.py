@@ -35,7 +35,8 @@ def copy_previous_period_data(family, old_period_start, new_period_start, new_pe
     Copies FlowGroups and their structure from one period to another.
     Also moves transactions that belong to the new period.
 
-    Returns the number of FlowGroups copied.
+    Returns a dict with the copy counts:
+    {'groups_copied': int, 'transactions_copied': int}
     """
     # Get all FlowGroups from the old period.
     # Cards (linked_card NULL) are copied first so linked groups can
@@ -49,6 +50,7 @@ def copy_previous_period_data(family, old_period_start, new_period_start, new_pe
     )
 
     copied_count = 0
+    moved_transactions_count = 0
 
     for old_group in old_flow_groups:
         # Check if already exists in new period
@@ -71,12 +73,31 @@ def copy_previous_period_data(family, old_period_start, new_period_start, new_pe
                     )
 
             # Create new FlowGroup for new period
+            from djmoney.money import Money
+            from finances.utils.credit_card_utils import uses_cycle_model
+            from finances.utils.currency_utils import get_period_currency
+            is_cycle_card_container = (
+                old_group.is_credit_card
+                and old_group.linked_card_id is None
+                and uses_cycle_model(family, new_period_start)
+            )
+            if is_cycle_card_container:
+                raw_budget = old_group.budgeted_amount
+                budget_curr = (
+                    getattr(getattr(raw_budget, 'currency', None), 'code', None)
+                    or old_group.currency
+                    or get_period_currency(family, new_period_start)
+                )
+                new_budget = Money(Decimal('0.00'), budget_curr)
+            else:
+                new_budget = old_group.budgeted_amount
+
             new_group = FlowGroup.objects.create(
                 family=family,
                 owner=old_group.owner,
                 name=old_group.name,
                 group_type=old_group.group_type,
-                budgeted_amount=old_group.budgeted_amount,
+                budgeted_amount=new_budget,
                 period_start_date=new_period_start,
                 is_shared=old_group.is_shared,
                 is_kids_group=old_group.is_kids_group,
@@ -97,15 +118,36 @@ def copy_previous_period_data(family, old_period_start, new_period_start, new_pe
             copied_count += 1
 
             # Move transactions that belong to the new period
-            transactions_to_move = Transaction.objects.filter(
-                flow_group=old_group,
-                date__gte=new_period_start,
-                date__lte=new_period_end
-            )
+            if (
+                old_group.is_credit_card
+                and old_group.linked_card_id is None
+                and old_group.due_day is not None
+            ):
+                from finances.utils.credit_card_utils import (
+                    move_post_closing_card_transactions, uses_cycle_model,
+                )
+                if uses_cycle_model(family, old_period_start):
+                    moved_transactions_count += move_post_closing_card_transactions(
+                        old_group, next_card=new_group)
+                else:
+                    transactions_to_move = Transaction.objects.filter(
+                        flow_group=old_group,
+                        date__gte=new_period_start,
+                        date__lte=new_period_end
+                    )
+                    moved_transactions_count += transactions_to_move.update(flow_group=new_group)
+            else:
+                transactions_to_move = Transaction.objects.filter(
+                    flow_group=old_group,
+                    date__gte=new_period_start,
+                    date__lte=new_period_end
+                )
+                moved_transactions_count += transactions_to_move.update(flow_group=new_group)
 
-            transactions_to_move.update(flow_group=new_group)
-
-    return copied_count
+    return {
+        'groups_copied': copied_count,
+        'transactions_copied': moved_transactions_count,
+    }
 
 
 def apply_period_configuration_change(family, old_config, new_config, adjustment_period=None):
@@ -170,7 +212,8 @@ def apply_period_configuration_change(family, old_config, new_config, adjustment
             adj_start,      # Target period start
             adj_end         # Target period end
         )
-        results['flow_groups_copied'] += copied
+        results['flow_groups_copied'] += copied['groups_copied']
+        results['transactions_moved'] += copied['transactions_copied']
 
     else:
         # No adjustment period, but current period boundaries changed
@@ -195,6 +238,7 @@ def apply_period_configuration_change(family, old_config, new_config, adjustment
         new_start,      # New period start
         new_end         # New period end
     )
-    results['flow_groups_copied'] += copied
+    results['flow_groups_copied'] += copied['groups_copied']
+    results['transactions_moved'] += copied['transactions_copied']
 
     return results

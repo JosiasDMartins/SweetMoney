@@ -39,14 +39,14 @@
              data-list-id="{{ sl.id }}">
             <a href="{% url 'edit_shop_list' sl.id %}" class="block">
                 <div class="flex items-center justify-between gap-2 mb-2">
-                    <h3 class="text-lg font-semibold text-[#0d171b] dark:text-white truncate">{{ sl.name }}</h3>
+                    <h3 class="shoplist-list-name text-lg font-semibold text-[#0d171b] dark:text-white truncate">{{ sl.name }}</h3>
                     <span class="flex-shrink-0 inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-400 border border-green-200 dark:border-green-800">{{ sl.currency_symbol }}</span>
                 </div>
                 <div class="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 mb-3">
                     <span class="material-symbols-outlined text-base">shopping_cart</span>
-                    <span>{{ sl.item_count }} {% trans "items" %}</span>
+                    <span class="shoplist-item-count">{{ sl.item_count }} {% trans "items" %}</span>
                 </div>
-                <div class="text-xl font-bold text-primary">
+                <div class="shoplist-list-total text-xl font-bold text-primary">
                     {{ sl.currency_symbol }} {{ sl.total_amount_value|format_amount }}
                 </div>
             </a>
@@ -83,11 +83,11 @@
             <!-- Row content -->
             <a href="{% url 'edit_shop_list' sl.id %}" class="list-row-content flex items-center justify-between px-4 py-4">
                 <div class="flex-1 min-w-0">
-                    <h3 class="text-base font-semibold text-[#0d171b] dark:text-white truncate">{{ sl.name }} <span class="text-xs font-medium text-green-700 dark:text-green-400">{{ sl.currency_symbol }}</span></h3>
-                    <p class="text-sm text-gray-500 dark:text-gray-400">{{ sl.item_count }} {% trans "items" %}</p>
+                    <h3 class="shoplist-list-name text-base font-semibold text-[#0d171b] dark:text-white truncate">{{ sl.name }} <span class="text-xs font-medium text-green-700 dark:text-green-400">{{ sl.currency_symbol }}</span></h3>
+                    <p class="shoplist-item-count text-sm text-gray-500 dark:text-gray-400">{{ sl.item_count }} {% trans "items" %}</p>
                 </div>
                 <div class="text-right ml-4">
-                    <span class="text-base font-bold text-primary">{{ sl.currency_symbol }} {{ sl.total_amount_value|format_amount }}</span>
+                    <span class="shoplist-list-total text-base font-bold text-primary">{{ sl.currency_symbol }} {{ sl.total_amount_value|format_amount }}</span>
                 </div>
             </a>
         </div>
@@ -106,6 +106,7 @@
      data-i18n-clone-success="{% trans 'List cloned successfully' %}"
      data-i18n-error="{% trans 'An error occurred.' %}"
      data-i18n-network-error="{% trans 'A network error occurred.' %}"
+     data-i18n-items="{% trans 'items' %}"
 ></div>
 
 <style>
@@ -199,6 +200,6 @@
     }
 </style>
 
-<script src="{% static 'finances/js/ShopListDashboard.js' %}?v=20260625-1" defer></script>
+<script src="{% static 'finances/js/ShopListDashboard.js' %}?v=20261202-001" defer></script>
 
 {% endblock content %}
