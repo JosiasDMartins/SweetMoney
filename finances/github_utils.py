@@ -1,6 +1,7 @@
 # finances/github_utils.py
 
 import re
+import time
 import requests
 import zipfile
 import shutil
@@ -21,6 +22,16 @@ GITHUB_RAW_CONTENT_URL = f"https://raw.githubusercontent.com/{GITHUB_OWNER}/{GIT
 # Cache for container update version (to avoid multiple GitHub requests)
 _cached_container_version = None
 
+# TTL cache for GitHub releases API responses (prevents blocking every page load)
+DEFAULT_RELEASE_CACHE_TTL = 3600  # 1 hour
+DEFAULT_RELEASE_ERROR_CACHE_TTL = 300  # 5 minutes
+_release_cache = {}
+
+
+def clear_github_release_cache():
+    """Clear the in-memory GitHub release TTL cache."""
+    _release_cache.clear()
+
 
 def _get_releases_url() -> str:
     return getattr(settings, 'UPDATE_RELEASES_URL', GITHUB_RELEASES_URL)
@@ -37,19 +48,32 @@ def _get_auth_headers() -> dict:
     return {}
 
 
-def get_latest_github_release() -> Optional[Dict]:
+def get_latest_github_release(force_refresh: bool = False) -> Optional[Dict]:
     """
     Fetches the latest release from the configured repository.
     Since /latest endpoint doesn't exist, fetch all releases and get the first one.
+    Results are cached in memory per releases URL to avoid blocking page loads.
+
+    Args:
+        force_refresh: If True, bypasses the TTL cache and fetches from GitHub.
 
     Returns:
         Dict with release info or None if failed
     """
+    releases_url = _get_releases_url()
+    now = time.monotonic()
+
+    if not force_refresh:
+        cached = _release_cache.get(releases_url)
+        if cached is not None and now < cached['expires_at']:
+            return cached['release']
+
+    cache_ttl = getattr(settings, 'GITHUB_UPDATE_CHECK_CACHE_SECONDS', DEFAULT_RELEASE_CACHE_TTL)
+
     try:
-        releases_url = _get_releases_url()
         headers = _get_auth_headers()
         print(f"Fetching releases from: {releases_url}")
-        response = requests.get(releases_url, headers=headers, timeout=10)
+        response = requests.get(releases_url, headers=headers, timeout=5)
         
         if response.status_code == 200:
             releases = response.json()
@@ -59,16 +83,32 @@ def get_latest_github_release() -> Optional[Dict]:
                 # The first release in the list is the most recent
                 latest_release = releases[0]
                 print(f"Latest release found: {latest_release.get('tag_name', 'unknown')}")
+                _release_cache[releases_url] = {
+                    'release': latest_release,
+                    'expires_at': now + cache_ttl,
+                }
                 return latest_release
             else:
                 print("No releases found in repository")
+                _release_cache[releases_url] = {
+                    'release': None,
+                    'expires_at': now + DEFAULT_RELEASE_ERROR_CACHE_TTL,
+                }
                 return None
         else:
             print(f"Failed to fetch releases. Status code: {response.status_code}")
+            _release_cache[releases_url] = {
+                'release': None,
+                'expires_at': now + DEFAULT_RELEASE_ERROR_CACHE_TTL,
+            }
             return None
             
     except Exception as e:
         print(f"Error fetching GitHub releases: {str(e)}")
+        _release_cache[releases_url] = {
+            'release': None,
+            'expires_at': now + DEFAULT_RELEASE_ERROR_CACHE_TTL,
+        }
         return None
 
 
@@ -118,18 +158,19 @@ def get_min_container_version_from_github(force_refresh: bool = False) -> Option
         return None
 
 
-def check_github_update(current_version: str) -> Tuple[bool, Optional[Dict]]:
+def check_github_update(current_version: str, force_refresh: bool = False) -> Tuple[bool, Optional[Dict]]:
     """
     Checks if a newer version is available on GitHub.
     
     Args:
         current_version: Current version string (e.g., "1.0.0-alpha3")
+        force_refresh: If True, bypasses the release TTL cache.
     
     Returns:
         Tuple of (has_update: bool, release_info: dict or None)
     """
     try:
-        release = get_latest_github_release()
+        release = get_latest_github_release(force_refresh=force_refresh)
         
         if not release:
             return False, None

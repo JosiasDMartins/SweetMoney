@@ -1,7 +1,8 @@
 /**
  * FlowGroup_realtime.js - Real-time Updates for FlowGroup Page
  * PHASE 3 CSP Compliance: All inline real-time scripts moved to external file
- * Version: 20261209-006 - Style next-bill card items in gold without inline badge
+ * Version: 20261218-001 - Preserve totals-row on reorder, respect bill lock on remote add, preserve legacy_migration bucket, sync inputs
+ * Previous: 20261209-006 - Style next-bill card items in gold without inline badge
  * Previous: 20261202-001 - T18: reorder items on flowgroup_items_reordered broadcasts
  * Previous: 20261105-001 - card view keeps the linked-card dropdown hidden on remote updates
  * Previous: 20260615-001 - Keep stored date verbatim for date-full/input (fix timezone date rebuild bug)
@@ -118,6 +119,13 @@
                         window.RealtimeUI.utils.highlightElement(newRow, 2000);
                     }
 
+                    // Re-apply bill lock state if viewing a locked bill outside Edit Bill mode
+                    if (window.FLOWGROUP_CONFIG?.isBillLocked &&
+                        !window.FLOWGROUP_CONFIG?.isEditingClosedBill &&
+                        typeof window.blockAllFields === 'function') {
+                        window.blockAllFields(true);
+                    }
+
                     // Update summary locally after addition
                     if (typeof window.updateSummary === 'function') {
                         window.updateSummary();
@@ -176,7 +184,9 @@
                 ? window.formatCurrency(amountValue, currencySymbol, thousandSeparator, decimalSeparator)
                 : amountValue.toFixed(2);
             
-            const rawAmount = amountValue.toFixed(2).replace('.', decimalSeparator);
+            const rawAmount = typeof window.formatAmountForInput === 'function'
+                ? window.formatAmountForInput(amountValue, thousandSeparator, decimalSeparator)
+                : amountValue.toFixed(2).replace('.', decimalSeparator);
             
             // Robust member extraction
             let memberName = '-';
@@ -327,6 +337,24 @@
                 if (descDisplay) {
                     descDisplay.textContent = transactionData.description;
                 }
+                if (row.getAttribute('data-mode') !== 'edit') {
+                    const descInput = row.querySelector('input[data-field="description"]');
+                    if (descInput && transactionData.description !== undefined) {
+                        descInput.value = transactionData.description;
+                    }
+                    const dateInput = row.querySelector('input[data-field="date"]');
+                    if (dateInput && transactionData.date) {
+                        dateInput.value = transactionData.date;
+                    }
+                    const amountInput = row.querySelector('input[data-field="amount"]');
+                    if (amountInput && transactionData.amount !== undefined && typeof window.formatAmountForInput === 'function') {
+                        amountInput.value = window.formatAmountForInput(
+                            transactionData.amount,
+                            window.FLOWGROUP_CONFIG?.thousandSeparator || '.',
+                            window.FLOWGROUP_CONFIG?.decimalSeparator || ','
+                        );
+                    }
+                }
 
                 // Update amount display (preserve mobile action buttons!)
                 const amountDisplay = row.querySelector('.cell-budget-display');
@@ -371,7 +399,8 @@
                         dateShort.textContent = `${day}/${month}`;
                     }
                     const closing = window.FLOWGROUP_CONFIG?.cardClosingDate || '';
-                    if (window.FLOWGROUP_CONFIG?.isCardView) {
+                    if (window.FLOWGROUP_CONFIG?.isCardView &&
+                        row.getAttribute('data-bill-bucket') !== 'legacy_migration') {
                         const isNextBill = !!(closing && transactionData.date > closing);
                         row.setAttribute('data-bill-bucket', isNextBill ? 'next' : 'current');
                         row.classList.toggle('next-bill-expense-row', isNextBill);
@@ -537,31 +566,19 @@
                 // Update budgeted_amount input with money mask formatting
                 // Backend sends "2500.00" format (value in reais, NOT cents)
                 const budgetInput = document.getElementById('id_budgeted_amount');
-                if (budgetInput && flowgroupData.budgeted_amount) {
+                if (budgetInput && flowgroupData.budgeted_amount !== undefined && flowgroupData.budgeted_amount !== null) {
                     const decimalSep = window.FLOWGROUP_CONFIG?.decimalSeparator || ',';
                     const thousandSep = window.FLOWGROUP_CONFIG?.thousandSeparator || '.';
-
-                    // Backend sends standard decimal format "2500.00"
-                    let value = flowgroupData.budgeted_amount.toString();
-
-                    // Check if value already has decimal separator from locale (comma in PTBR)
-                    // Backend might send localized value in some cases
-                    if (value.includes(',')) {
-                        // Already localized, just use it
-                        budgetInput.value = value;
+                    const rawBudget = typeof window.parseLocaleNumber === 'function'
+                        ? window.parseLocaleNumber(String(flowgroupData.budgeted_amount), thousandSep, decimalSep)
+                        : String(flowgroupData.budgeted_amount);
+                    if (typeof window.formatAmountForInput === 'function') {
+                        budgetInput.value = window.formatAmountForInput(rawBudget, thousandSep, decimalSep);
                     } else {
-                        // Backend standard format with dot separator
-                        let parts = value.split('.');
-                        let integerPart = parts[0] || '0';
-                        let decimalPart = (parts[1] || '00').padEnd(2, '0').substring(0, 2);
-
-                        // Add thousand separators to integer part
-                        // Only add separators for values >= 10000
-                        if (integerPart.length >= 5) {
-                            integerPart = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandSep);
-                        }
-
-                        budgetInput.value = integerPart + decimalSep + decimalPart;
+                        const num = parseFloat(rawBudget);
+                        budgetInput.value = isNaN(num)
+                            ? ('0' + decimalSep + '00')
+                            : num.toFixed(2).replace('.', decimalSep);
                     }
                 }
 
@@ -1125,8 +1142,13 @@
             const orderB = parseInt(b.dataset.order, 10);
             return (isNaN(orderA) ? 0 : orderA) - (isNaN(orderB) ? 0 : orderB);
         });
+        const anchor = document.getElementById('new-item-template') || document.getElementById('totals-row');
         rows.forEach(function(row) {
-            tbody.appendChild(row);
+            if (anchor) {
+                tbody.insertBefore(row, anchor);
+            } else {
+                tbody.appendChild(row);
+            }
         });
 
         console.log('[FlowGroup RT] Items reordered successfully');

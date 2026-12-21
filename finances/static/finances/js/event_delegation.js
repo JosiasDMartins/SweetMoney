@@ -4,7 +4,8 @@
  * Centralizes ALL event listeners to eliminate inline event handlers
  * This allows removal of 'unsafe-inline' from CSP
  *
- * Version: 20261209-001 - Handle toggle-edit-closed-bill and pay-credit-card-bill actions
+ * Version: 20261218-001 - Fix toggle-new-item-fixed/cancel-new-row rowId and add toggle-new-item-realized
+ * Previous: 20261209-001 - Handle toggle-edit-closed-bill and pay-credit-card-bill actions
  * Previous: 20261112-001 - skip currency-menu actions so chip anchors keep
  *                         native navigation (issue #44 comment 322)
  * Previous: 1.0.0
@@ -296,14 +297,21 @@ class EventDelegationManager {
             },
             'toggle-new-item-fixed': () => {
                 if (typeof window.toggleNewItemFixed === 'function') {
-                    window.toggleNewItemFixed(button.dataset.itemId);
+                    window.toggleNewItemFixed(rowId);
                 } else {
                     console.error('[EventDelegation] window.toggleNewItemFixed is not defined');
                 }
             },
+            'toggle-new-item-realized': () => {
+                if (typeof window.toggleNewItemRealized === 'function') {
+                    window.toggleNewItemRealized(rowId);
+                } else {
+                    console.error('[EventDelegation] window.toggleNewItemRealized is not defined');
+                }
+            },
             'cancel-new-row': () => {
                 if (typeof window.cancelNewRow === 'function') {
-                    window.cancelNewRow(button.dataset.itemId);
+                    window.cancelNewRow(rowId);
                 } else {
                     console.error('[EventDelegation] window.cancelNewRow is not defined');
                 }

@@ -80,11 +80,14 @@ document.addEventListener('DOMContentLoaded', function() {
             window.FinancesUtils.initializeMoneyInputs('input[data-field="amount"]', thousandSep, decimalSep);
         }
 
-        // Reformat server-rendered amounts (Django floatformat:2 -> standard "1234.56") to locale.
-        // Uses parseFloat-based formatAmountForInput so comma-decimal families don't misparse.
+        // Reformat server-rendered amounts (format_amount) cleanly for both EN and PT-BR.
         document.querySelectorAll('input[data-field="amount"]').forEach(function (input) {
             if (input.value && input.value.trim() !== '') {
-                input.value = formatAmountForInput(input.value, thousandSep, decimalSep);
+                var raw = parseLocaleNumber(input.value, thousandSep, decimalSep);
+                var num = parseFloat(raw);
+                input.value = !isNaN(num)
+                    ? formatAmountForInput(raw, thousandSep, decimalSep)
+                    : ('0' + decimalSep + '00');
             } else {
                 input.value = '0' + decimalSep + '00';
             }

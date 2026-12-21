@@ -7,6 +7,7 @@ from .models import (
     Family, FamilyMember, FamilyConfiguration, FlowGroup,
     Transaction, Investment, ShopList, EXPENSE_MAIN
 )
+from django.utils.formats import get_format
 from django.utils.translation import gettext_lazy as _
 from django.forms import modelformset_factory
 from djmoney.forms.fields import MoneyField as MoneyFormField
@@ -228,6 +229,7 @@ class FlowGroupForm(forms.ModelForm):
         widget=forms.TextInput(attrs={
             'class': 'w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-right',
             'data-field': 'amount',
+            'data-raw-decimal': 'true',
             'inputmode': 'decimal',
             'placeholder': '0.00'
         }),
@@ -292,6 +294,10 @@ class FlowGroupForm(forms.ModelForm):
         # group names only collide inside the same currency silo.
         self.currency = kwargs.pop('currency', None)
         super().__init__(*args, **kwargs)
+
+        # Keep placeholder localized while keeping POST value unlocalized dot-decimal
+        decimal_sep = get_format('DECIMAL_SEPARATOR')
+        self.fields['budgeted_amount'].widget.attrs['placeholder'] = f'0{decimal_sep}00'
         
         # If editing existing FlowGroup, populate with current amount value (extract from Money)
         # CRITICAL: This must happen AFTER super().__init__ to override Django's automatic population

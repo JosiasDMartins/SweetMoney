@@ -51,6 +51,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'django.middleware.gzip.GZipMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'csp.middleware.CSPMiddleware',  # Content Security Policy
     'django.contrib.sessions.middleware.SessionMiddleware',
@@ -409,6 +410,19 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 #Deploy CFG
 STATIC_ROOT = os.path.join(Path(__file__).resolve().parent.parent, 'staticfiles')
 
+# WhiteNoise compression and browser caching for static assets (respect local_settings overrides)
+if 'STORAGES' not in globals():
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "whitenoise.storage.CompressedStaticFilesStorage",
+        },
+    }
+if 'WHITENOISE_MAX_AGE' not in globals():
+    WHITENOISE_MAX_AGE = 604800  # 7 days browser cache for static assets
+
 # Demo mode settings (defaults to False if not set in local_settings)
 DEMO_MODE = False
 DEMO_REPO_URL = ''
@@ -513,35 +527,42 @@ if DEBUG and not use_in_memory:
 else:
     redis_available = not use_in_memory
 
-# Configure channel layer based on Redis availability
-if redis_available:
-    # Use Redis for production or when Redis is available in development
-    if redis_password:
-        # Format: redis://:password@host:port
-        redis_url = f"redis://:{redis_password}@{redis_host}:{redis_port}"
-    else:
-        # Format: redis://host:port (no password)
-        redis_url = f"redis://{redis_host}:{redis_port}"
+# Configure channel layer based on Redis availability (respect local_settings override)
+if 'CHANNEL_LAYERS' not in globals():
+    if redis_available:
+        # Use Redis for production or when Redis is available in development
+        if redis_password:
+            # Format: redis://:password@host:port
+            redis_url = f"redis://:{redis_password}@{redis_host}:{redis_port}"
+        else:
+            # Format: redis://host:port (no password)
+            redis_url = f"redis://{redis_host}:{redis_port}"
 
-    CHANNEL_LAYERS = {
-        'default': {
-            'BACKEND': 'channels_redis.core.RedisChannelLayer',
-            'CONFIG': {
-                "hosts": [redis_url],
-                "capacity": 1500,  # Max messages per channel
-                "expiry": 10,  # Message expiry in seconds
+        CHANNEL_LAYERS = {
+            'default': {
+                'BACKEND': 'channels_redis.core.RedisChannelLayer',
+                'CONFIG': {
+                    # socket_timeout=None prevents redis-py >= 8.0 default 5s read timeout
+                    # from racing with channels_redis's 5s blocking BZPOPMIN calls.
+                    "hosts": [{
+                        "address": redis_url,
+                        "socket_timeout": None,
+                        "socket_connect_timeout": 5,
+                    }],
+                    "capacity": 1500,  # Max messages per channel
+                    "expiry": 10,  # Message expiry in seconds
+                },
             },
-        },
-    }
-    print(f"[Django Channels] Using Redis channel layer at {redis_host}:{redis_port}")
-else:
-    # Use in-memory layer for development when Redis is not available
-    CHANNEL_LAYERS = {
-        'default': {
-            'BACKEND': 'channels.layers.InMemoryChannelLayer'
         }
-    }
-    print("[Django Channels] Using InMemoryChannelLayer (development mode without Redis)")
+        print(f"[Django Channels] Using Redis channel layer at {redis_host}:{redis_port}")
+    else:
+        # Use in-memory layer for development when Redis is not available
+        CHANNEL_LAYERS = {
+            'default': {
+                'BACKEND': 'channels.layers.InMemoryChannelLayer'
+            }
+        }
+        print("[Django Channels] Using InMemoryChannelLayer (development mode without Redis)")
 
 
 # =====================================================

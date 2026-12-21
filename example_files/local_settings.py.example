@@ -214,14 +214,17 @@ CSRF_TRUSTED_ORIGINS = [
 # Not required for: Single-server deployments, <100 users
 #
 # Uncomment and configure if using Redis:
+# Note: socket_timeout=None prevents redis-py >= 8.0's default 5s read timeout
+# from racing with channels_redis's 5s blocking BZPOPMIN calls.
 # CHANNEL_LAYERS = {
 #     'default': {
 #         'BACKEND': 'channels_redis.core.RedisChannelLayer',
 #         'CONFIG': {
-#             'hosts': [(
-#                 os.environ.get('REDIS_HOST', '127.0.0.1'),
-#                 int(os.environ.get('REDIS_PORT', 6379))
-#             )],
+#             'hosts': [{
+#                 'address': f'redis://{os.environ.get("REDIS_HOST", "127.0.0.1")}:{os.environ.get("REDIS_PORT", 6379)}/0',
+#                 'socket_timeout': None,
+#                 'socket_connect_timeout': 5,
+#             }],
 #             'capacity': 1500,  # Max messages per channel
 #             'expiry': 10,      # Message expiry in seconds
 #         },
@@ -235,7 +238,11 @@ CSRF_TRUSTED_ORIGINS = [
 #         'CONFIG': {
 #             'hosts': [{
 #                 'address': f'redis://:{os.environ.get("REDIS_PASSWORD")}@{os.environ.get("REDIS_HOST", "127.0.0.1")}:{os.environ.get("REDIS_PORT", 6379)}/0',
+#                 'socket_timeout': None,
+#                 'socket_connect_timeout': 5,
 #             }],
+#             'capacity': 1500,
+#             'expiry': 10,
 #         },
 #     },
 # }

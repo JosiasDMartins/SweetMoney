@@ -5,7 +5,10 @@ When a new period is created, this module replicates recurring data.
 """
 
 from datetime import date
+import sys
+import time
 from dateutil.relativedelta import relativedelta
+from django.conf import settings
 from django.db.models import Q
 from .models import FlowGroup, Transaction
 from .utils.flowgroup_utils import find_card_in_period
@@ -13,6 +16,24 @@ from .utils.flowgroup_utils import find_card_in_period
 import logging
 
 logger = logging.getLogger(__name__)
+
+# Short-TTL cache for periods already verified to have all recurring data.
+_RECURRING_CACHE_TTL = 30.0
+_recurring_checked_cache = {}
+
+
+def _recurring_cache_enabled():
+    return not getattr(settings, 'DISABLE_RECURRING_CACHE', 'test' in sys.argv)
+
+
+def invalidate_recurring_cache(family_id=None):
+    """Invalidate cached recurring-check entries (all families if family_id is None)."""
+    if family_id is None:
+        _recurring_checked_cache.clear()
+        return
+    stale_keys = [k for k in _recurring_checked_cache if k[0] == family_id]
+    for k in stale_keys:
+        _recurring_checked_cache.pop(k, None)
 
 
 def credit_interest_for_previous_period(family, new_period_start_date):
@@ -72,6 +93,7 @@ def suppress_group_recreation(family, flow_group):
             flow_group=previous_group,
             is_fixed=True
         ).update(is_fixed=False)
+    invalidate_recurring_cache(family.id)
 
 
 def _get_previous_period_date(family, current_period_start):
@@ -144,10 +166,24 @@ def ensure_recurring_data_for_period(family, period_start_date):
         }
     """
 
+    cache_enabled = _recurring_cache_enabled()
+    cache_key = (family.id, period_start_date)
+    now = time.monotonic()
+    if cache_enabled:
+        expires_at = _recurring_checked_cache.get(cache_key)
+        if expires_at is not None and now < expires_at:
+            return {
+                'groups_created': 0,
+                'transactions_created': 0,
+                'already_existed': True
+            }
+
     # Calculate the IMMEDIATE previous period date
     previous_period_date = _get_previous_period_date(family, period_start_date)
 
     if not previous_period_date:
+        if cache_enabled:
+            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
         return {
             'groups_created': 0,
             'transactions_created': 0,
@@ -155,13 +191,17 @@ def ensure_recurring_data_for_period(family, period_start_date):
         }
 
     # Check if there are any recurring groups from the IMMEDIATE previous period only
-    previous_recurring_groups = FlowGroup.objects.filter(
-        family=family,
-        period_start_date=previous_period_date,
-        is_recurring=True
+    previous_recurring_groups = list(
+        FlowGroup.objects.filter(
+            family=family,
+            period_start_date=previous_period_date,
+            is_recurring=True
+        )
     )
 
-    if not previous_recurring_groups.exists():
+    if not previous_recurring_groups:
+        if cache_enabled:
+            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
         return {
             'groups_created': 0,
             'transactions_created': 0,
@@ -186,6 +226,8 @@ def ensure_recurring_data_for_period(family, period_start_date):
     )
 
     if not groups_to_check:
+        if cache_enabled:
+            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
         return {
             'groups_created': 0,
             'transactions_created': 0,

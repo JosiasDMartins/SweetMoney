@@ -9,16 +9,36 @@ from .models import Notification
 logger = logging.getLogger(__name__)
 
 #Files version
-VERSION = "1.8.1"
+VERSION = "1.8.2"
+
+_UNSET = object()
+
+
+def _get_request_member(request):
+    """Fetch the authenticated user's FamilyMember once per request."""
+    cached = getattr(request, '_cached_family_member', _UNSET)
+    if cached is not _UNSET:
+        return cached
+    from .models import FamilyMember
+    member = FamilyMember.objects.select_related(
+        'family', 'family__configuration'
+    ).filter(user=request.user).first()
+    request._cached_family_member = member
+    return member
+
 
 #General contect for the entire system
 def database_version(request):
     """
     Context processor that provides the current database version.
-    This is called on every request, ensuring the version is always up-to-date.
+    Reuses the version fetched by PostUpdateRequiredMiddleware when available.
     """
+    cached = getattr(request, '_cached_db_version', _UNSET)
+    if cached is not _UNSET:
+        return {'db_version': cached or '0.0.0'}
     try:
         db_version = SystemVersion.get_current_version()
+        request._cached_db_version = db_version
         return {'db_version': db_version or '0.0.0'}
     except (OperationalError, ProgrammingError) as e:
         logger.warning(f"Could not fetch database version: {e}")
@@ -51,10 +71,8 @@ def user_role_processor(request):
             'admin_warning_seen': True
         }
 
-    from .models import FamilyMember
-
     try:
-        member = FamilyMember.objects.filter(user=request.user).first()
+        member = _get_request_member(request)
         if not member:
             logger.debug(f"FamilyMember not found for user {request.user.username}")
             return {
@@ -126,11 +144,8 @@ def notifications_processor(request):
             'unread_notifications': []
         }
 
-    # Search for the current user's FamilyMember
-    from .models import FamilyMember
-
     try:
-        member = FamilyMember.objects.filter(user=request.user).first()
+        member = _get_request_member(request)
         if not member:
             logger.debug(f"notifications_processor: Member not found for user {request.user.username}")
             return {
@@ -141,17 +156,19 @@ def notifications_processor(request):
         logger.debug(f"notifications_processor: Loading notifications for {member.user.username} (ID: {member.id})")
 
         # Search for unrecognized notifications
-        unread = Notification.objects.filter(
-            member=member,
-            is_acknowledged=False
-        ).select_related('transaction', 'flow_group').order_by('-created_at')[:99]
+        unread_list = list(
+            Notification.objects.filter(
+                member=member,
+                is_acknowledged=False
+            ).select_related('transaction', 'flow_group').order_by('-created_at')[:99]
+        )
 
-        count = unread.count()
+        count = len(unread_list)
         logger.debug(f"notifications_processor: User {request.user.username} has {count} unread notifications")
 
         return {
             'unread_notifications_count': min(count, 99),
-            'unread_notifications': list(unread)
+            'unread_notifications': unread_list
         }
 
     except Exception as e:
@@ -196,7 +213,7 @@ def currency_menu(request):
     )
 
     try:
-        member = request.user.memberships.select_related('family').first()
+        member = _get_request_member(request)
         if not member:
             return {}
 
@@ -204,7 +221,12 @@ def currency_menu(request):
         codes = get_family_currencies(family)
         # v1.8.1: viewing a past period of a removed currency resolves to
         # that currency for display only; never persist it in the session.
-        active = resolve_view_currency(request, family, request.GET.get('period'))
+        query_period = request.GET.get('period')
+        cached_currency = getattr(request, '_resolved_view_currency', None)
+        if cached_currency is not None and cached_currency[0] == (query_period, family.id):
+            active = cached_currency[1]
+        else:
+            active = resolve_view_currency(request, family, query_period)
         if active in codes and request.session.get('currency') != active:
             set_session_currency(request, active)
 

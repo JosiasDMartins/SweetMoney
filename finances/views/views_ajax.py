@@ -139,6 +139,22 @@ def reorder_flow_items_ajax(request):
         return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
 
 
+def _is_post_closing_next_bill_tx(family, flow_group, tx_date):
+    """True when ``tx_date`` falls after ``flow_group``'s cycle closing date."""
+    if (
+        tx_date is None
+        or not flow_group.is_credit_card
+        or flow_group.linked_card_id is not None
+        or flow_group.due_day is None
+    ):
+        return False
+    from ..utils.credit_card_utils import get_bill_closing_date, uses_cycle_model
+    if not uses_cycle_model(family, flow_group.period_start_date):
+        return False
+    closing_date = get_bill_closing_date(flow_group.due_day, flow_group.period_start_date)
+    return bool(closing_date is not None and tx_date > closing_date)
+
+
 @login_required
 @require_POST
 @db_transaction.atomic
@@ -232,6 +248,25 @@ def save_flow_item_ajax(request):
                 member = get_object_or_404(FamilyMember, id=member_id, family=family)
                 transaction.member = member
 
+        # Backend-first lock enforcement for closed/paid credit card bills
+        if flow_group.is_credit_card:
+            from ..utils.credit_card_utils import is_card_bill_locked
+            if is_card_bill_locked(flow_group, family, flow_group.period_start_date):
+                is_next_bill_only = (
+                    _is_post_closing_next_bill_tx(family, flow_group, date)
+                    and (is_new or _is_post_closing_next_bill_tx(family, flow_group, old_date))
+                )
+                if not is_next_bill_only:
+                    if current_member.role == 'CHILD':
+                        return HttpResponseForbidden(
+                            _("Only Parents and Admins can edit a closed credit card bill.")
+                        )
+                    if data.get('allow_closed_edit') is False:
+                        return JsonResponse(
+                            {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
+                            status=400,
+                        )
+
         transaction.description = description
         # Allow negative amounts for Credit Card groups (refunds), use abs() for other types
         if flow_group.is_credit_card:
@@ -254,6 +289,7 @@ def save_flow_item_ajax(request):
 
         bill_bucket = 'current'
         moved_to_next_bill = False
+        moved_direction = ''
         next_bill_label = ''
         next_bill_url = ''
         target_flow_group = transaction.flow_group
@@ -266,8 +302,10 @@ def save_flow_item_ajax(request):
             and flow_group.due_day is not None
         ):
             from ..utils.credit_card_utils import (
-                _bill_label, _bill_url, find_cycle_copy_for_bill_month,
-                get_billing_period, get_cycle_bill_month, uses_cycle_model,
+                _bill_label, _bill_url, _get_cycle_card_pool_copies,
+                find_cycle_copy_for_bill_month, get_billing_period,
+                get_cycle_bill_month, has_next_period_card_copy,
+                uses_cycle_model,
             )
             if uses_cycle_model(family, flow_group.period_start_date):
                 current_bill_month = get_cycle_bill_month(
@@ -289,6 +327,10 @@ def save_flow_item_ajax(request):
                             transaction.flow_group = target_copy
                             transaction.save(update_fields=['flow_group'])
                         moved_to_next_bill = True
+                        moved_direction = (
+                            'next' if (current_bill_month and new_bill_month > current_bill_month)
+                            else 'previous'
+                        )
                         target_flow_group = target_copy
                         next_bill_label = _bill_label(family, target_copy.period_start_date)
                         next_bill_url = _bill_url(target_copy)
@@ -297,7 +339,22 @@ def save_flow_item_ajax(request):
                             else 'current'
                         )
                     elif current_bill_month and new_bill_month > current_bill_month:
-                        bill_bucket = 'next'
+                        if has_next_period_card_copy(flow_group, flow_group.period_start_date):
+                            latest_copy = _get_cycle_card_pool_copies(flow_group).last()
+                            if latest_copy is not None and latest_copy.id != flow_group.id:
+                                if transaction.flow_group_id != latest_copy.id:
+                                    transaction.flow_group = latest_copy
+                                    transaction.save(update_fields=['flow_group'])
+                                moved_to_next_bill = True
+                                moved_direction = 'next'
+                                target_flow_group = latest_copy
+                                next_bill_label = _bill_label(family, latest_copy.period_start_date)
+                                next_bill_url = _bill_url(latest_copy)
+                                bill_bucket = 'next'
+                            else:
+                                bill_bucket = 'next'
+                        else:
+                            bill_bucket = 'next'
                     else:
                         bill_bucket = 'legacy_migration'
 
@@ -412,6 +469,7 @@ def save_flow_item_ajax(request):
             'is_fixed': transaction.is_fixed,
             'bill_bucket': bill_bucket,
             'moved_to_next_bill': moved_to_next_bill,
+            'moved_direction': moved_direction,
             'next_bill_label': next_bill_label,
             'next_bill_url': next_bill_url,
             'target_flow_group_id': target_flow_group.id,
@@ -453,6 +511,20 @@ def delete_flow_item_ajax(request):
 
         if not can_access_flow_group(transaction.flow_group, current_member):
             return HttpResponseForbidden(_("You don't have permission to delete from this group."))
+
+        if transaction.flow_group.is_credit_card:
+            from ..utils.credit_card_utils import is_card_bill_locked
+            if is_card_bill_locked(transaction.flow_group, family, transaction.flow_group.period_start_date):
+                if not _is_post_closing_next_bill_tx(family, transaction.flow_group, transaction.date):
+                    if current_member.role == 'CHILD':
+                        return HttpResponseForbidden(
+                            _("Only Parents and Admins can edit a closed credit card bill.")
+                        )
+                    if data.get('allow_closed_edit') is False:
+                        return JsonResponse(
+                            {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
+                            status=400,
+                        )
 
         # Store data before deleting
         family_id = transaction.flow_group.family.id
@@ -1309,6 +1381,8 @@ def delete_flow_group_view(request, group_id):
 
         # Step 4: Now safely delete the FlowGroup
         flow_group.delete()
+        from ..recurring_utils import invalidate_recurring_cache
+        invalidate_recurring_cache(family_id)
 
         # Real-time WebSocket broadcast
         try:
@@ -2161,6 +2235,8 @@ def toggle_flowgroup_recurring_ajax(request):
         # Toggle the recurring status
         flow_group.is_recurring = not flow_group.is_recurring
         flow_group.save()
+        from ..recurring_utils import invalidate_recurring_cache
+        invalidate_recurring_cache(family.id)
 
         # Real-time WebSocket broadcast
         try:
@@ -2207,12 +2283,24 @@ def toggle_transaction_fixed_ajax(request):
         if not transaction_id:
             return JsonResponse({'status': 'error', 'error': _('Transaction ID is required')}, status=400)
 
-        transaction = get_object_or_404(Transaction, id=transaction_id)
+        transaction = get_object_or_404(Transaction, id=transaction_id, flow_group__family=family)
         flow_group = transaction.flow_group
 
         # Check access permissions
         if not can_access_flow_group(flow_group, current_member):
             return HttpResponseForbidden(_("You do not have permission to modify this transaction."))
+
+        if flow_group.is_credit_card:
+            from ..utils.credit_card_utils import is_card_bill_locked
+            if is_card_bill_locked(flow_group, family, flow_group.period_start_date):
+                if (
+                    not _is_post_closing_next_bill_tx(family, flow_group, transaction.date)
+                    and data.get('allow_closed_edit') is False
+                ):
+                    return JsonResponse(
+                        {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
+                        status=400,
+                    )
 
         # Toggle the fixed status
         transaction.is_fixed = not transaction.is_fixed

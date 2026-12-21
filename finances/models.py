@@ -97,6 +97,17 @@ class SystemVersion(models.Model):
             return None
         return (version_obj.version or '').strip().replace(',', '.') or None
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        from .middleware import invalidate_middleware_caches
+        invalidate_middleware_caches()
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        from .middleware import invalidate_middleware_caches
+        invalidate_middleware_caches()
+        return result
+
     @classmethod
     def set_version(cls, version):
         """Sets or updates the system version in DB.
@@ -454,6 +465,10 @@ class FlowGroup(models.Model):
         # the same name may exist in different currency silos of the same
         # period (independent instances), but never twice in one silo.
         unique_together = ('family', 'name', 'period_start_date', 'currency')
+        indexes = [
+            models.Index(fields=['family', 'period_start_date'], name='fg_family_period_idx'),
+            models.Index(fields=['family', 'is_credit_card', 'period_start_date'], name='fg_family_cc_period_idx'),
+        ]
         
     def __str__(self):
         return f"{self.name} ({self.family.name}) - {self.period_start_date}"
@@ -504,7 +519,11 @@ class Transaction(models.Model):
     
     class Meta:
         # Ordering by order ensures items within a group maintain user-defined order
-        ordering = ['order', '-date'] 
+        ordering = ['order', '-date']
+        indexes = [
+            models.Index(fields=['flow_group', 'realized'], name='tx_group_realized_idx'),
+            models.Index(fields=['date'], name='tx_date_idx'),
+        ]
 
     def __str__(self):
         return f"{self.description}: {self.amount}"
@@ -710,6 +729,9 @@ class CreditCardBillPayment(models.Model):
                 fields=['family', 'card_name', 'currency', 'bill_month'],
                 name='unique_credit_card_bill_payment'
             )
+        ]
+        indexes = [
+            models.Index(fields=['family', 'paid_in_period'], name='ccbp_family_paid_period_idx'),
         ]
 
     def __str__(self):

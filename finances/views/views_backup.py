@@ -361,6 +361,18 @@ def restore_backup(request):
     except Exception:
         pass
 
+    # Invalidate cached middleware and recurring state immediately after restore
+    try:
+        from finances.middleware import invalidate_middleware_caches
+        invalidate_middleware_caches()
+    except Exception:
+        pass
+    try:
+        from finances.recurring_utils import invalidate_recurring_cache
+        invalidate_recurring_cache()
+    except Exception:
+        pass
+
     # Create JSON response
     response = JsonResponse(result)
 

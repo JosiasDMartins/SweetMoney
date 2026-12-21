@@ -4,7 +4,7 @@
  * Centralized utility functions used across multiple templates
  * to avoid code duplication and maintain consistency.
  *
- * Version: 20260219-6
+ * Version: 20261220-001
  * Created: 2025-12-31
  */
 
@@ -47,13 +47,22 @@
     function parseLocaleNumber(maskedValue, thousandSeparator, decimalSeparator) {
         thousandSeparator = thousandSeparator || window.thousandSeparator || ',';
         decimalSeparator = decimalSeparator || window.decimalSeparator || '.';
-        if (!maskedValue || maskedValue === '') return '0';
+        if (maskedValue === null || maskedValue === undefined || maskedValue === '') return '0';
+        const trimmed = String(maskedValue).trim();
+        if (trimmed === '') return '0';
 
-        const isNegative = maskedValue.startsWith('-');
-        let value = maskedValue.substring(isNegative ? 1 : 0);
+        const isNegative = trimmed.startsWith('-');
+        let value = trimmed.substring(isNegative ? 1 : 0);
 
         // Remove currency symbols and whitespace
-        value = value.replace(/[^\d.,\-]/g, '');
+        value = value.replace(/[^\d.,]/g, '');
+
+        // Defense-in-depth: in comma-decimal locales (e.g. PT-BR), a string with no
+        // decimal separator and exactly 1-2 digits after a single dot (e.g. "2224.00",
+        // "12.5") is unambiguously canonical dot-decimal, not thousand-grouped.
+        if (decimalSeparator !== '.' && !value.includes(decimalSeparator) && /^\d+\.\d{1,2}$/.test(value)) {
+            return (isNegative ? '-' : '') + value;
+        }
 
         // Remove thousand separators
         const escapedSep = thousandSeparator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -493,6 +502,6 @@
     window.showSuccessMessage = showSuccessMessage;
     window.showErrorMessage = showErrorMessage;
 
-    console.log('[FinancesUtils] Utility functions loaded successfully (v20260219-5)');
+    console.log('[FinancesUtils] Utility functions loaded successfully (v20261220-001)');
 
 })();

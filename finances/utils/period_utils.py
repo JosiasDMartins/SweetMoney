@@ -438,26 +438,31 @@ def get_available_periods(family):
     today = timezone.localdate()
     periods = []
 
-    # Get all Period entries from database
-    period_entries = Period.objects.filter(family=family).order_by('-start_date')
+    # Get all Period entries from database in a single query
+    period_entries = list(Period.objects.filter(family=family).order_by('-start_date'))
 
-    # Get current period date range
-    current_start, current_end, current_label = get_current_period_dates(family, None)
+    # Fetch all periods that contain FlowGroups in a single query
+    dates_with_data = set(
+        FlowGroup.objects.filter(family=family)
+        .values_list('period_start_date', flat=True)
+        .distinct()
+    )
+
+    # Get current period date range once
+    current_start, _current_end, _current_label = get_current_period_dates(family, None)
 
     # Build list of available periods from Period table
     for period in period_entries:
-        # Calculate period label using get_current_period_dates
-        _, period_end, period_label = get_current_period_dates(family, period.start_date.strftime('%Y-%m-%d'))
-
+        period_label = f"{period.start_date.strftime('%b %d')} - {period.end_date.strftime('%b %d, %Y')}"
         is_current = (period.start_date == current_start)
 
         periods.append({
             'label': period_label,
             'value': period.start_date.strftime('%Y-%m-%d'),
             'start_date': period.start_date,
-            'end_date': period_end,
+            'end_date': period.end_date,
             'is_current': is_current,
-            'has_data': FlowGroup.objects.filter(family=family, period_start_date=period.start_date).exists()
+            'has_data': period.start_date in dates_with_data
         })
 
     # If no periods exist at all, return empty list

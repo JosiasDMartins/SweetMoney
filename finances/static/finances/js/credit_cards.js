@@ -1,5 +1,5 @@
-// Version: 20261209-005 - Cycle-isolated credit cards, Paid toggle (transparent/green,
-// single/multi-bill selection, reversal), clickable paid-bill navigation, and no budget on cycle cards.
+// Version: 20261211-001 - Sync dashboard balance sheet on card and card-item updates;
+// cycle-isolated credit cards, Paid toggle, clickable paid-bill navigation, no budget on cycle cards.
 /**
  * Credit Cards dashboard box & card detail Paid toggle (v1.8.2).
  * Handles: card list rendering, Add/Edit card modal, Paid toggle modal
@@ -397,7 +397,9 @@
         if (row) {
             row.remove();
             ensureEmptyState();
+            return true;
         }
+        return false;
     }
 
     function ensureEmptyState() {
@@ -412,6 +414,12 @@
     }
 
     // ---------- totals refresh ----------
+
+    function refreshDashboardBalance() {
+        if (document.getElementById('credit-cards-body') && typeof window.updateBalanceSheet === 'function') {
+            window.updateBalanceSheet();
+        }
+    }
 
     function refreshTotals() {
         const config = getConfig();
@@ -511,6 +519,7 @@
                     if (data.credit_card) {
                         upsertRow(withTotalFromRow(data.credit_card));
                         refreshTotals();
+                        refreshDashboardBalance();
                     }
                 })
                 .catch(() => window.GenericModal.alert(i18n.errorNetwork));
@@ -524,6 +533,7 @@
                     if (data.credit_card) {
                         upsertRow(withTotalFromRow(data.credit_card));
                         refreshTotals();
+                        refreshDashboardBalance();
                     }
                 })
                 .catch(() => window.GenericModal.alert(i18n.errorNetwork));
@@ -558,7 +568,9 @@
                         window.GenericModal.alert(data.error);
                         return;
                     }
-                    removeRow(cardId);
+                    if (removeRow(cardId)) {
+                        refreshDashboardBalance();
+                    }
                 })
                 .catch(() => window.GenericModal.alert(i18n.errorNetwork));
         });
@@ -921,6 +933,7 @@
             if (!matchesActiveSilo(data)) return;
             if (isCardPayload(data)) {
                 refreshTotals();
+                refreshDashboardBalance();
                 refreshLinkedCardSelects();
             }
         });
@@ -933,14 +946,18 @@
                 const row = document.getElementById('credit-card-' + data.id);
                 if (row) updateRowFromPayload(row, data);
                 refreshTotals();
+                refreshDashboardBalance();
             } else if (data.linked_card_id) {
                 refreshTotals();
+                refreshDashboardBalance();
             }
         });
 
         window.wsManager.registerHandler('flowgroup_deleted', function (payload) {
             const data = payload && payload.data ? payload.data : payload;
-            if (data && data.id) removeRow(String(data.id));
+            if (data && data.id && removeRow(String(data.id))) {
+                refreshDashboardBalance();
+            }
         });
 
         window.wsManager.registerHandler('credit_card_updated', function (payload) {
@@ -950,6 +967,7 @@
                 const row = document.getElementById('credit-card-' + data.credit_card.id);
                 if (row) updateRowFromPayload(row, data.credit_card);
                 refreshTotals();
+                refreshDashboardBalance();
                 refreshLinkedCardSelects();
             }
         });
@@ -957,7 +975,9 @@
         window.wsManager.registerHandler('credit_card_deleted', function (payload) {
             const data = payload && payload.data ? payload.data : payload;
             if (data && data.id) {
-                removeRow(String(data.id));
+                if (removeRow(String(data.id))) {
+                    refreshDashboardBalance();
+                }
                 refreshLinkedCardSelects();
             }
         });
@@ -988,7 +1008,10 @@
             if (!matchesActiveSilo(data)) return;
             const group = data && data.flow_group ? data.flow_group : null;
             if (!group) return;
-            if (group.is_card || group.linked_card_id) refreshTotals();
+            if (group.is_card || group.linked_card_id) {
+                refreshTotals();
+                refreshDashboardBalance();
+            }
         });
 
         window.wsManager.registerHandler('transaction_updated', function (payload) {
@@ -996,7 +1019,10 @@
             if (!matchesActiveSilo(data)) return;
             const group = data && data.flow_group ? data.flow_group : null;
             if (!group) return;
-            if (group.is_card || group.linked_card_id) refreshTotals();
+            if (group.is_card || group.linked_card_id) {
+                refreshTotals();
+                refreshDashboardBalance();
+            }
         });
 
         window.wsManager.registerHandler('transaction_deleted', function (payload) {
@@ -1004,6 +1030,7 @@
             if (data && (data.flow_group_is_card || data.flow_group_linked_card_id ||
                 data.is_credit_card)) {
                 refreshTotals();
+                refreshDashboardBalance();
             }
         });
     }

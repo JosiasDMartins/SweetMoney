@@ -1,7 +1,8 @@
 /**
  * FlowGroup.js - FlowGroup page functionality
  * PHASE 3 CSP Compliance: All inline scripts moved to external file
- * Version: 20261209-006 - Style next-bill card items in gold without inline badge
+ * Version: 20261220-001 - Fix PT-BR localization for budgeted_amount and credit card budget updates
+ * Previous: 20261218-001 - Fix Edit Bill unlocking, Add New Item, duplicate click handlers, and mobile/tablet lock handling
  */
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -75,6 +76,8 @@ function initFlowGroup() {
         isCreditCard: config.dataset.isCreditCard === 'true',
         isCardView: config.dataset.isCardView === 'true',
         cardClosingDate: config.dataset.cardClosingDate || '',
+        defaultDate: config.dataset.defaultDate || '',
+        cardEditDefaultDate: config.dataset.cardEditDefaultDate || '',
         cardNextBillDefaultDate: config.dataset.cardNextBillDefaultDate || '',
         canAddNextBill: config.dataset.canAddNextBill === 'true',
         isClosed: config.dataset.isClosed === 'true',
@@ -121,6 +124,7 @@ function initFlowGroup() {
             nextBill: config.dataset.i18nNextBill,
             closedBillDateError: config.dataset.i18nClosedBillDateError || 'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.',
             movedToNextBill: config.dataset.i18nMovedToNextBill || 'Item added to Next Bill (%(period)s).',
+            movedToBill: config.dataset.i18nMovedToBill || 'Item moved to Bill (%(period)s).',
             itemsMarkedRealized: config.dataset.i18nItemsMarkedRealized,
             pleaseSaveFlowGroupBeforeClosed: config.dataset.i18nPleaseSaveFlowGroupBeforeClosed,
             pleaseSaveFlowGroupBeforeRealized: config.dataset.i18nPleaseSaveFlowGroupBeforeRealized,
@@ -294,19 +298,25 @@ function initFlowGroup() {
     // Initialize existing amount fields with money mask on page load
     document.querySelectorAll('input[data-field="amount"]').forEach(function(input) {
         if (input.value && input.value.trim() !== '') {
-            // Use parseLocaleNumber to parse the existing value locale-aware
-            let raw = parseLocaleNumber(input.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
+            let raw;
+            if (input.dataset.rawDecimal === 'true') {
+                // Server rendered unlocalized dot-decimal value (e.g. FlowGroupForm budgeted_amount "2224.00")
+                raw = input.value.trim();
+                delete input.dataset.rawDecimal;
+            } else {
+                // Use parseLocaleNumber to parse locale-formatted values
+                raw = parseLocaleNumber(input.value, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
+            }
             let num = parseFloat(raw);
             if (!isNaN(num)) {
-                let cents = Math.round(num * 100);
-                let integerPart = Math.floor(cents / 100).toString();
-                let decimalPart = (cents % 100).toString().padStart(2, '0');
-                integerPart = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, window.FLOWGROUP_CONFIG.thousandSeparator);
-                input.value = integerPart + window.FLOWGROUP_CONFIG.decimalSeparator + decimalPart;
+                input.value = formatAmountForInput(raw, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
             } else {
                 input.value = '0' + window.FLOWGROUP_CONFIG.decimalSeparator + '00';
             }
         } else {
+            if (input.dataset.rawDecimal === 'true') {
+                delete input.dataset.rawDecimal;
+            }
             input.value = '0' + window.FLOWGROUP_CONFIG.decimalSeparator + '00';
         }
     });
@@ -333,51 +343,8 @@ function initFlowGroup() {
         });
     }
 
-    // Event delegation for data-action buttons
-    document.addEventListener('click', function(event) {
-        const button = event.target.closest('[data-action]');
-        if (!button) return;
-
-        const action = button.getAttribute('data-action');
-        const rowId = button.getAttribute('data-row-id') || button.getAttribute('data-item-id');
-
-        console.log('[Event Delegation] Action:', action, 'RowId:', rowId);
-
-        switch (action) {
-            case 'add-new-row':
-                event.preventDefault();
-                window.addNewRow();
-                break;
-            case 'cancel-new-row':
-                event.preventDefault();
-                window.cancelNewRow(rowId);
-                break;
-            case 'save':
-                event.preventDefault();
-                window.saveItem(rowId);
-                break;
-            case 'cancel':
-                event.preventDefault();
-                window.cancelEdit(rowId);
-                break;
-            case 'edit':
-                event.preventDefault();
-                window.toggleEditMode(rowId);
-                break;
-            case 'delete':
-                event.preventDefault();
-                window.deleteItem(rowId);
-                break;
-            case 'toggle-transaction-fixed':
-                event.preventDefault();
-                window.toggleTransactionFixed(rowId);
-                break;
-            case 'toggle-new-item-fixed':
-                event.preventDefault();
-                window.toggleNewItemFixed();
-                break;
-        }
-    });
+    // Note: [data-action] clicks are handled centrally by event_delegation.js
+    // to prevent duplicate handler execution on FlowGroup pages.
 }
 
 // Utility for getting CSRF token
@@ -655,9 +622,12 @@ window.toggleCreditCardClosed = function(currentStatus) {
 
                 // Update budget field with actual total from backend
                 const budgetInput = document.querySelector('input[name="budgeted_amount"]');
-                if (budgetInput && data.budget) {
-                    budgetInput.value = data.budget;
-                    console.log('[Credit Card Toggle] Updated budget to:', data.budget);
+                if (budgetInput && data.budget !== undefined && data.budget !== null) {
+                    const thousandSep = window.FLOWGROUP_CONFIG.thousandSeparator;
+                    const decimalSep = window.FLOWGROUP_CONFIG.decimalSeparator;
+                    const rawBudget = parseLocaleNumber(String(data.budget), thousandSep, decimalSep);
+                    budgetInput.value = formatAmountForInput(rawBudget, thousandSep, decimalSep);
+                    console.log('[Credit Card Toggle] Updated budget to:', budgetInput.value);
                 }
 
                 // Update summary section
@@ -816,6 +786,42 @@ window.toggleEditClosedBill = function() {
     window.syncEditClosedBillUI(nextEditing);
 };
 
+function getDefaultNewItemDate() {
+    const today = getTodayInUserTimezone();
+    const cfg = window.FLOWGROUP_CONFIG || {};
+    if (cfg.isCardView && cfg.isBillLocked) {
+        if (cfg.isEditingClosedBill) {
+            return cfg.cardEditDefaultDate || (
+                cfg.cardClosingDate && today > cfg.cardClosingDate
+                    ? cfg.cardClosingDate
+                    : (cfg.defaultDate || today)
+            );
+        }
+        if (cfg.canAddNextBill &&
+            cfg.cardNextBillDefaultDate &&
+            cfg.cardClosingDate &&
+            today <= cfg.cardClosingDate) {
+            return cfg.cardNextBillDefaultDate;
+        }
+    } else if (cfg.isBillLocked && cfg.isEditingClosedBill && cfg.defaultDate) {
+        return cfg.defaultDate;
+    }
+    return today;
+}
+
+function setNewItemTemplateDate(templateRow) {
+    if (!templateRow) return;
+    const dateInput = templateRow.querySelector('input[data-field="date"]');
+    if (!dateInput) return;
+    const defaultDate = getDefaultNewItemDate();
+    dateInput.value = defaultDate;
+    const userTz = getUserTimezone();
+    const displayDate = new Intl.DateTimeFormat(undefined, {
+        day: '2-digit', month: '2-digit', timeZone: userTz
+    }).format(new Date(defaultDate + 'T00:00:00'));
+    dateInput.setAttribute('data-display-value', displayDate);
+}
+
 // Function to block/unblock all fields when bill is closed/opened
 function blockAllFields(shouldBlock) {
     console.log('[Block Fields] shouldBlock:', shouldBlock);
@@ -877,23 +883,28 @@ function blockAllFields(shouldBlock) {
 
                 if (!isReadonlyLinked) {
                     row.classList.toggle('row-bill-locked', rowLocked);
+                    if (rowLocked && row.getAttribute('data-mode') === 'edit' && typeof window.cancelEdit === 'function') {
+                        window.cancelEdit(row.id);
+                    }
                 }
 
-                const allInputs = row.querySelectorAll('input, select');
-                allInputs.forEach(input => {
-                    input.disabled = rowLocked;
-                    if (rowLocked) {
-                        input.style.backgroundColor = '#f3f4f6';
-                        input.style.color = '#9ca3af';
-                        input.style.cursor = 'not-allowed';
-                        input.style.opacity = '0.6';
-                    } else {
-                        input.style.backgroundColor = '';
-                        input.style.color = '';
-                        input.style.cursor = '';
-                        input.style.opacity = '';
-                    }
-                });
+                if (!isReadonlyLinked) {
+                    const allInputs = row.querySelectorAll('input, select');
+                    allInputs.forEach(input => {
+                        input.disabled = rowLocked;
+                        if (rowLocked) {
+                            input.style.backgroundColor = '#f3f4f6';
+                            input.style.color = '#9ca3af';
+                            input.style.cursor = 'not-allowed';
+                            input.style.opacity = '0.6';
+                        } else {
+                            input.style.backgroundColor = '';
+                            input.style.color = '';
+                            input.style.cursor = '';
+                            input.style.opacity = '';
+                        }
+                    });
+                }
 
                 const realizedToggle = row.querySelector('.realized-toggle');
                 if (realizedToggle) {
@@ -925,13 +936,18 @@ function blockAllFields(shouldBlock) {
                 const actionButtons = row.querySelectorAll('[data-action]');
                 actionButtons.forEach(btn => {
                     btn.disabled = rowLocked;
-                    if (rowLocked) {
+                    if (btn.classList.contains('edit-save-icon')) {
+                        btn.style.display = (!rowLocked && row.getAttribute('data-mode') === 'edit') ? 'inline-block' : 'none';
+                    } else if (rowLocked) {
                         btn.style.display = 'none';
+                    } else {
+                        btn.style.display = '';
+                    }
+                    if (rowLocked) {
                         btn.style.opacity = '0.3';
                         btn.style.cursor = 'not-allowed';
                         btn.style.pointerEvents = 'none';
                     } else {
-                        btn.style.display = '';
                         btn.style.opacity = '';
                         btn.style.cursor = '';
                         btn.style.pointerEvents = '';
@@ -1004,7 +1020,7 @@ function blockAllFields(shouldBlock) {
                     }
                 }
 
-                if (rowLocked) {
+                if (isReadonlyLinked || rowLocked) {
                     row.setAttribute('draggable', 'false');
                     row.style.cursor = 'default';
                 } else {
@@ -1021,7 +1037,28 @@ function blockAllFields(shouldBlock) {
         );
         const newItemTemplate = document.getElementById('new-item-template');
         if (newItemTemplate) {
-            newItemTemplate.style.display = (shouldBlock && !allowAddForNextBill) ? 'none' : '';
+            if (shouldBlock && !allowAddForNextBill) {
+                if (!newItemTemplate.classList.contains('hidden') && typeof window.cancelNewRow === 'function') {
+                    window.cancelNewRow('new-item-template');
+                } else {
+                    newItemTemplate.classList.add('hidden');
+                    newItemTemplate.style.display = 'none';
+                }
+            } else {
+                newItemTemplate.querySelectorAll('input, select, button').forEach(el => {
+                    el.disabled = false;
+                    el.style.opacity = '';
+                    el.style.cursor = '';
+                    el.style.pointerEvents = '';
+                });
+                newItemTemplate.style.display = '';
+                if (!newItemTemplate.classList.contains('hidden')) {
+                    const descInput = newItemTemplate.querySelector('input[data-field="description"]');
+                    if (!descInput || !descInput.value.trim()) {
+                        setNewItemTemplateDate(newItemTemplate);
+                    }
+                }
+            }
         }
     }
 
@@ -1037,6 +1074,8 @@ function blockAllFields(shouldBlock) {
             btn.style.cursor = 'not-allowed';
             btn.style.pointerEvents = 'none';
         } else {
+            btn.classList.remove('hidden');
+            btn.style.display = '';
             btn.style.opacity = '';
             btn.style.cursor = '';
             btn.style.pointerEvents = '';
@@ -1045,6 +1084,7 @@ function blockAllFields(shouldBlock) {
 
     console.log('[Block Fields] All fields', shouldBlock ? 'blocked' : 'unblocked');
 }
+window.blockAllFields = blockAllFields;
 
 // Helper function to show success messages
 function showSuccessMessage(message) {
@@ -1168,6 +1208,7 @@ async function fetchWithRetry(url, options, maxRetries = 3) {
 window.toggleRealized = function(rowId, currentStatus) {
     const row = document.getElementById(rowId);
     if (!row) return;
+    if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
     const transactionId = row.getAttribute('data-item-id');
     if (transactionId === 'NEW') return;
 
@@ -1179,8 +1220,8 @@ window.toggleRealized = function(rowId, currentStatus) {
     const newStatus = !currentStatus;
 
     // Get other field values from display mode
-    const description = row.querySelector('.cell-description-display')?.textContent ||
-                       row.querySelector('input[data-field="description"]')?.value || '';
+    const description = (row.querySelector('.cell-description-display')?.textContent ||
+                       row.querySelector('input[data-field="description"]')?.value || '').trim();
 
     // Get amount from edit input - send locale-formatted value directly
     // Backend handles both standard and locale format via normalize_decimal_input
@@ -1205,6 +1246,7 @@ window.toggleRealized = function(rowId, currentStatus) {
         'member_id': memberId,
         'realized': newStatus,
         'is_fixed': isFixed,
+        'allow_closed_edit': !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isEditingClosedBill),
     };
 
     fetch(window.FLOWGROUP_CONFIG.urls.saveFlowItem, {
@@ -1269,6 +1311,7 @@ window.toggleTransactionFixed = function(rowId) {
         console.error('[toggleTransactionFixed] Row not found:', rowId);
         return;
     }
+    if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
     const itemId = rowId.replace('item-', '');
     if (itemId === 'NEW' || itemId === 'new-item-template') {
         alert(window.FLOWGROUP_CONFIG.i18n.pleaseSaveTransactionBeforeFixed);
@@ -1278,7 +1321,11 @@ window.toggleTransactionFixed = function(rowId) {
     const currentFixed = row.getAttribute('data-fixed') === 'true';
     const newFixed = !currentFixed;
 
-    const requestData = { 'transaction_id': itemId, 'fixed': newFixed };
+    const requestData = {
+        'transaction_id': itemId,
+        'fixed': newFixed,
+        'allow_closed_edit': !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isEditingClosedBill)
+    };
     console.log('[toggleTransactionFixed] Sending request:', requestData);
 
     fetch(window.FLOWGROUP_CONFIG.urls.toggleTransactionFixed, {
@@ -1315,8 +1362,8 @@ window.toggleTransactionFixed = function(rowId) {
                     fixedBtn.classList.remove('text-blue-600', 'dark:text-blue-400');
                     fixedBtn.classList.add('text-gray-400', 'dark:text-gray-500');
                 }
-                fixedBtn.setAttribute('data-action', 'toggle-transaction-fixed');
-                fixedBtn.setAttribute('data-row-id', rowId);
+                fixedBtn.setAttribute('data-action', 'toggle-fixed');
+                fixedBtn.setAttribute('data-item-id', rowId);
             }
 
             // Update mobile fixed button
@@ -1350,29 +1397,37 @@ window.toggleTransactionFixed = function(rowId) {
 };
 
 window.toggleNewItemFixed = function(rowId) {
-    const row = document.getElementById(rowId);
+    const row = document.getElementById(rowId || 'new-item-template') || document.getElementById('new-item-template');
     if (!row) return;
-    const currentFixed = row.getAttribute('data-fixed') === 'true';
+    const fixedBtn = row.querySelector('.fixed-toggle-new');
+    if (!fixedBtn) return;
+    const currentFixed = fixedBtn.getAttribute('data-fixed') === 'true';
     const newFixed = !currentFixed;
-    row.setAttribute('data-fixed', newFixed.toString());
-    const fixedBtn = row.querySelector('.fixed-toggle-btn');
-    const mobileFixedBtn = row.querySelector('.mobile-fixed-btn');
+    fixedBtn.setAttribute('data-fixed', newFixed.toString());
     if (newFixed) {
-        if (fixedBtn) {
-            fixedBtn.classList.remove('text-gray-400', 'dark:text-gray-500');
-            fixedBtn.classList.add('text-blue-600', 'dark:text-blue-400');
-        }
-        if (mobileFixedBtn) {
-            mobileFixedBtn.classList.add('active');
-        }
+        fixedBtn.classList.remove('bg-gray-200', 'dark:bg-gray-700', 'text-gray-400', 'dark:text-gray-500', 'hover:bg-blue-200', 'dark:hover:bg-blue-900/30');
+        fixedBtn.classList.add('bg-blue-600', 'text-white', 'hover:bg-blue-700');
     } else {
-        if (fixedBtn) {
-            fixedBtn.classList.remove('text-blue-600', 'dark:text-blue-400');
-            fixedBtn.classList.add('text-gray-400', 'dark:text-gray-500');
-        }
-        if (mobileFixedBtn) {
-            mobileFixedBtn.classList.remove('active');
-        }
+        fixedBtn.classList.remove('bg-blue-600', 'text-white', 'hover:bg-blue-700');
+        fixedBtn.classList.add('bg-gray-200', 'dark:bg-gray-700', 'text-gray-400', 'dark:text-gray-500', 'hover:bg-blue-200', 'dark:hover:bg-blue-900/30');
+    }
+};
+
+window.toggleNewItemRealized = function(rowId) {
+    const row = document.getElementById(rowId || 'new-item-template') || document.getElementById('new-item-template');
+    if (!row) return;
+    const toggleBtn = row.querySelector('.realized-toggle-new');
+    if (!toggleBtn) return;
+    const toggleCircle = toggleBtn.querySelector('span');
+    const isRealized = toggleBtn.classList.contains('bg-green-500');
+    if (isRealized) {
+        toggleBtn.classList.remove('bg-green-500');
+        toggleBtn.classList.add('bg-gray-300', 'dark:bg-gray-600');
+        if (toggleCircle) toggleCircle.classList.remove('translate-x-4');
+    } else {
+        toggleBtn.classList.remove('bg-gray-300', 'dark:bg-gray-600');
+        toggleBtn.classList.add('bg-green-500');
+        if (toggleCircle) toggleCircle.classList.add('translate-x-4');
     }
 };
 
@@ -1383,6 +1438,14 @@ window.addNewRow = function() {
         console.error('[addNewRow] Template not found');
         return;
     }
+
+    // Ensure controls inside template row are always enabled when opening
+    templateRow.querySelectorAll('input, select, button').forEach(el => {
+        el.disabled = false;
+        el.style.opacity = '';
+        el.style.cursor = '';
+        el.style.pointerEvents = '';
+    });
 
     // Debug current state
     const hasHiddenClass = templateRow.classList.contains('hidden');
@@ -1403,27 +1466,7 @@ window.addNewRow = function() {
         }
 
         // Ensure date field is initialized BEFORE showing the row
-        const dateInput = templateRow.querySelector('input[data-field="date"]');
-        if (dateInput) {
-            const today = getTodayInUserTimezone();
-            let defaultDate = today;
-            const cfg = window.FLOWGROUP_CONFIG || {};
-            if (cfg.isCardView &&
-                cfg.isBillLocked &&
-                !cfg.isEditingClosedBill &&
-                cfg.canAddNextBill &&
-                cfg.cardNextBillDefaultDate &&
-                cfg.cardClosingDate &&
-                today <= cfg.cardClosingDate) {
-                defaultDate = cfg.cardNextBillDefaultDate;
-            }
-            dateInput.value = defaultDate;
-            const userTz = getUserTimezone();
-            const displayDate = new Intl.DateTimeFormat(undefined, {
-                day: '2-digit', month: '2-digit', timeZone: userTz
-            }).format(new Date(defaultDate + 'T00:00:00'));
-            dateInput.setAttribute('data-display-value', displayDate);
-        }
+        setNewItemTemplateDate(templateRow);
 
         // CRITICAL FIX: Remove both class and inline style
         templateRow.classList.remove('hidden');
@@ -1543,7 +1586,8 @@ window.saveItem = function(rowId) {
         date: date,
         member_id: memberId,
         is_fixed: fixed,  // Backend expects 'is_fixed'
-        realized: realized
+        realized: realized,
+        allow_closed_edit: !!cfg.isEditingClosedBill
     };
 
     console.log('[saveItem] Sending data:', JSON.stringify(data, null, 2));
@@ -1576,9 +1620,11 @@ window.saveItem = function(rowId) {
                 }
                 updateSummary();
                 row.dataset.saving = 'false';
+                const movedMsg = data.moved_direction === 'previous'
+                    ? (cfg.i18n.movedToBill || 'Item moved to Bill (%(period)s).')
+                    : (cfg.i18n.movedToNextBill || 'Item added to Next Bill (%(period)s).');
                 showSuccessMessage(
-                    (cfg.i18n.movedToNextBill || 'Item added to Next Bill (%(period)s).')
-                        .replace('%(period)s', data.next_bill_label || '')
+                    movedMsg.replace('%(period)s', data.next_bill_label || '')
                 );
                 return;
             }
@@ -1620,7 +1666,7 @@ window.saveItem = function(rowId) {
                 if (dragCell) {
                     // Build mobile fixed button HTML
                     let mobileFixedBtnHtml = '';
-                    if (window.FLOWGROUP_CONFIG.memberRole !== 'CHILD') {
+                    if (window.FLOWGROUP_CONFIG.memberRoleForPeriod !== 'CHILD') {
                         const activeClass = data.is_fixed ? 'active' : '';
                         mobileFixedBtnHtml = `<div class="mobile-fixed-btn-container">
                             <button type="button" data-action="toggle-transaction-fixed" data-row-id="item-${data.transaction_id}"
@@ -1677,12 +1723,12 @@ window.saveItem = function(rowId) {
 
                 // Convert Fixed toggle
                 const fixedToggleNew = newRow.querySelector('.fixed-toggle-new');
-                if (fixedToggleNew && window.FLOWGROUP_CONFIG.memberRole !== 'CHILD') {
+                if (fixedToggleNew && window.FLOWGROUP_CONFIG.memberRoleForPeriod !== 'CHILD') {
                     const fixedCell = fixedToggleNew.closest('td');
                     const bgClass = data.is_fixed ? 'bg-blue-600 text-white hover:bg-blue-700' : 'bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 hover:bg-blue-200 dark:hover:bg-blue-900/30';
                     fixedCell.innerHTML =
                         '<div class="flex items-center justify-center w-full">' +
-                        '<button type="button" data-action="toggle-transaction-fixed" data-row-id="item-' + data.transaction_id + '" ' +
+                        '<button type="button" data-action="toggle-fixed" data-item-id="item-' + data.transaction_id + '" ' +
                         'class="fixed-toggle-btn inline-flex items-center justify-center w-8 h-8 rounded transition-all duration-200 ' + bgClass + '" ' +
                         'title="Mark as recurring expense">' +
                         '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">' +
@@ -2225,6 +2271,7 @@ window.cancelNewRow = function(rowId) {
 window.deleteItem = async function(rowId) {
     const row = document.getElementById(rowId);
     if (!row) return;
+    if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
     const itemId = rowId.replace('item-', '');
     if (itemId === 'NEW') return;
 
@@ -2242,7 +2289,10 @@ window.deleteItem = async function(rowId) {
     fetch(window.FLOWGROUP_CONFIG.urls.deleteFlowItem, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.FLOWGROUP_CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify({ transaction_id: itemId })
+        body: JSON.stringify({
+            transaction_id: itemId,
+            allow_closed_edit: !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isEditingClosedBill)
+        })
     })
     .then(response => response.json())
     .then(data => {
@@ -2263,6 +2313,8 @@ window.deleteItem = async function(rowId) {
 function initializeDragAndDrop() {
     const tbody = document.getElementById('expense-items-body');
     if (!tbody) return;
+    if (tbody.dataset.dragInitialized === 'true') return;
+    tbody.dataset.dragInitialized = 'true';
     let draggedElement = null;
     let touchStartY = 0;
     let touchCurrentY = 0;
@@ -2527,6 +2579,7 @@ function initMobileExpenseFeatures() {
 
         // Touch start
         row.addEventListener('touchstart', (e) => {
+            if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
             // Se começou no drag handle, NÃO processar swipe
             const isDragHandle = e.target.closest('.drag-handle');
             if (isDragHandle) {
@@ -2549,6 +2602,7 @@ function initMobileExpenseFeatures() {
 
         // Touch move
         row.addEventListener('touchmove', (e) => {
+            if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
             // Se já detectou scroll, ignora tudo
             if (isScrolling) return;
 
@@ -2597,6 +2651,7 @@ function initMobileExpenseFeatures() {
 
         // Touch end
         row.addEventListener('touchend', (e) => {
+            if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
             // Se foi scroll, não processar nada
             if (isScrolling) {
                 isScrolling = false;

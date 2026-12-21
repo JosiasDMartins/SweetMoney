@@ -2,6 +2,8 @@
 
 import logging
 import sqlite3
+import sys
+import time
 from pathlib import Path
 from datetime import datetime
 from django.shortcuts import redirect
@@ -15,6 +17,26 @@ from django.utils import timezone as django_timezone
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+# Short-TTL in-process caches for hot per-request middleware checks.
+# Automatically disabled under `manage.py test` so rolled-back TestCase
+# transactions never leak state across tests (override via DISABLE_MIDDLEWARE_CACHE).
+_MIDDLEWARE_CACHE_TTL = 60.0
+_users_exist_cache = {'value': False, 'expires_at': 0.0}
+_db_version_cache = {'set': False, 'value': None, 'expires_at': 0.0}
+
+
+def _middleware_cache_enabled():
+    return not getattr(settings, 'DISABLE_MIDDLEWARE_CACHE', 'test' in sys.argv)
+
+
+def invalidate_middleware_caches():
+    """Clear SetupRequired and PostUpdateRequired middleware caches."""
+    _users_exist_cache['value'] = False
+    _users_exist_cache['expires_at'] = 0.0
+    _db_version_cache['set'] = False
+    _db_version_cache['value'] = None
+    _db_version_cache['expires_at'] = 0.0
 
 
 def handle_corrupted_database():
@@ -154,11 +176,14 @@ class SetupRequiredMiddleware:
         
         # Check if database is accessible and if users exist
         try:
-            # CRITICAL: Check if database was recently modified (e.g., restored from backup)
+            # CRITICAL: Check if SQLite database was recently modified (e.g., restored from backup)
             # If so, close all connections to force Django to reconnect to the new database
-            db_path = Path(settings.DATABASES['default']['NAME'])
+            db_config = settings.DATABASES['default']
+            is_sqlite = 'sqlite3' in db_config.get('ENGINE', '')
+            db_path = Path(db_config['NAME']) if is_sqlite else None
 
-            if db_path.exists():
+            db_recently_modified = False
+            if is_sqlite and db_path.exists():
                 from datetime import datetime, timedelta
                 db_modified_time = datetime.fromtimestamp(db_path.stat().st_mtime)
                 time_since_modification = datetime.now() - db_modified_time
@@ -166,6 +191,8 @@ class SetupRequiredMiddleware:
                 # If DB was modified in the last 10 seconds, close all connections FIRST
                 # This ensures we reconnect to the new database
                 if time_since_modification < timedelta(seconds=10):
+                    db_recently_modified = True
+                    invalidate_middleware_caches()
                     from django.db import connections
                     logger.info(f"[MIDDLEWARE] DB modified {time_since_modification.total_seconds():.2f}s ago - closing {len(connections.all())} connections BEFORE querying")
                     for conn in connections.all():
@@ -180,17 +207,24 @@ class SetupRequiredMiddleware:
 
                     # CRITICAL: Wait for a moment to allow the OS to release file
                     # handles and for Django to be ready to create a new connection.
-                    import time
                     time.sleep(1)
 
                     logger.info(f"[MIDDLEWARE] All connections closed, will reconnect to new DB")
 
-            # Try to access the database
-            UserModel = get_user_model()
+            cache_enabled = _middleware_cache_enabled() and not db_recently_modified
+            now = time.monotonic()
+            if cache_enabled and _users_exist_cache['value'] and now < _users_exist_cache['expires_at']:
+                users_exist = True
+            else:
+                # Try to access the database
+                UserModel = get_user_model()
 
-            # Check if users table exists and has any records
-            users_exist = UserModel.objects.exists()
-            logger.info(f"[MIDDLEWARE] Path: {current_path}, DB exists: {db_path.exists()}, Users exist: {users_exist}")
+                # Check if users table exists and has any records
+                users_exist = UserModel.objects.exists()
+                if cache_enabled and users_exist:
+                    _users_exist_cache['value'] = True
+                    _users_exist_cache['expires_at'] = now + _MIDDLEWARE_CACHE_TTL
+                logger.info(f"[MIDDLEWARE] Path: {current_path}, DB exists: {db_path.exists() if db_path else True}, Users exist: {users_exist}")
 
             if not users_exist:
                 # No users exist - redirect to setup
@@ -334,9 +368,16 @@ class PostUpdateRequiredMiddleware:
         if current_path in self.ALWAYS_ALLOWED_PATHS:
             return self.get_response(request)
 
+        from .context_processors import VERSION
+
+        cache_enabled = _middleware_cache_enabled()
+        now = time.monotonic()
+        if cache_enabled and _db_version_cache['set'] and _db_version_cache['value'] == VERSION and now < _db_version_cache['expires_at']:
+            request._cached_db_version = _db_version_cache['value']
+            return self.get_response(request)
+
         try:
             from .models import SystemVersion
-            from .context_processors import VERSION
 
             db_version = SystemVersion.get_current_version()
         except Exception as e:
@@ -346,6 +387,11 @@ class PostUpdateRequiredMiddleware:
             return self.get_response(request)
 
         if db_version == VERSION:
+            if cache_enabled:
+                _db_version_cache['set'] = True
+                _db_version_cache['value'] = db_version
+                _db_version_cache['expires_at'] = now + _MIDDLEWARE_CACHE_TTL
+            request._cached_db_version = db_version
             return self.get_response(request)
 
         logger.info(

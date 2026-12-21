@@ -191,8 +191,8 @@
                     {% endif %}
                 </div>
 
-                <!-- Mobile: Buttons below name/budget fields -->
-                <div class="md:hidden flex flex-wrap items-center gap-3">
+                <!-- Mobile/Tablet: Buttons below name/budget fields -->
+                <div class="lg:hidden flex flex-wrap items-center gap-3">
                     {% if not is_new and current_member.role != 'CHILD' %}
                     <!-- Recurring Button -->
                     <button type="button"
@@ -572,7 +572,7 @@
                                     </div>
                                 </td>
                                 <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                                    <input type="text" inputmode="decimal" value="{{ transaction.amount.amount|default:transaction.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                                    <input type="text" inputmode="decimal" value="{{ transaction.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
                                     <div class="actions-display">
@@ -629,7 +629,7 @@
                                     {{ t.amount|format_money:currency_symbol }}
                                 </td>
                                 <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                                    <input type="text" inputmode="decimal" value="{{ t.amount.amount|default:t.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" tabindex="-1" readonly>
+                                    <input type="text" inputmode="decimal" value="{{ t.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" tabindex="-1" readonly>
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
                                     <div class="actions-display">
@@ -754,7 +754,7 @@
                                 </div>
                             </td>
                             <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                                <input type="text" inputmode="decimal" value="{{ transaction.amount.amount|default:transaction.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                                <input type="text" inputmode="decimal" value="{{ transaction.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
                             </td>
 
                             <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
@@ -821,7 +821,7 @@
                                 {{ t.amount|format_money:currency_symbol }}
                             </td>
                             <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                                <input type="text" inputmode="decimal" value="{{ t.amount.amount|default:t.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" tabindex="-1" readonly>
+                                <input type="text" inputmode="decimal" value="{{ t.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" tabindex="-1" readonly>
                             </td>
                             <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
                                 <div class="actions-display">
@@ -864,7 +864,8 @@
 
                             <td class="px-6 py-4 mobile-hide-column">
                                 <div class="flex items-center justify-center w-full">
-                                    <div class="realized-toggle-new relative inline-block w-10 h-6 transition duration-200 ease-in-out rounded-full bg-gray-300 dark:bg-gray-600">
+                                    <div class="realized-toggle-new relative inline-block w-10 h-6 transition duration-200 ease-in-out rounded-full bg-gray-300 dark:bg-gray-600 cursor-pointer"
+                                         data-action="toggle-new-item-realized" data-item-id="new-item-template">
                                         <span class="absolute left-1 top-1 inline-block w-4 h-4 transition-transform duration-200 ease-in-out transform bg-white rounded-full"></span>
                                     </div>
                                 </div>
@@ -1015,6 +1016,8 @@
      data-is-card-view="{% if is_card_view %}true{% else %}false{% endif %}"
      data-card-mode="{{ card_mode|default:'cycle' }}"
      data-card-closing-date="{{ card_closing_date|default:'' }}"
+     data-default-date="{{ today_date }}"
+     data-card-edit-default-date="{{ card_edit_default_date|default:'' }}"
      data-card-next-bill-default-date="{{ card_next_bill_default_date|default:'' }}"
      data-can-add-next-bill="{% if can_add_next_bill %}true{% else %}false{% endif %}"
      data-is-bill-locked="{% if is_bill_locked %}true{% else %}false{% endif %}"
@@ -1027,6 +1030,7 @@
      data-i18n-next-bill="{% trans 'Next bill:' %}"
      data-i18n-closed-bill-date-error="{% trans 'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.' %}"
      data-i18n-moved-to-next-bill="{% trans 'Item added to Next Bill (%(period)s).' %}"
+     data-i18n-moved-to-bill="{% trans 'Item moved to Bill (%(period)s).' %}"
 
      data-url-toggle-kids-group-realized="{% url 'toggle_kids_group_realized_ajax' %}"
      data-url-toggle-flowgroup-recurring="{% url 'toggle_flowgroup_recurring_ajax' %}"
@@ -1627,11 +1631,11 @@
 </style>
 
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external files -->
-<script src="{% static 'finances/js/utils.js' %}?v=20260219-6" defer></script>
+<script src="{% static 'finances/js/utils.js' %}?v=20261220-001" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261211-001" defer></script>
-<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261209-006" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261209-005" defer></script>
+<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261220-001" defer></script>
+<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261220-001" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261211-001" defer></script>
 
 <script type="application/json" id="credit-cards-i18n">
 {

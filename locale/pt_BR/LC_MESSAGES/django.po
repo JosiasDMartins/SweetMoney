@@ -4918,6 +4918,18 @@ msgstr ""
 msgid "Legacy migration"
 msgstr "Migração legada"
 
+#: finances/templates/finances/FlowGroup.html
+msgid "Item moved to Bill (%(period)s)."
+msgstr "Item movido para a Fatura (%(period)s)."
+
+#: finances/views/views_ajax.py
+msgid "Only Parents and Admins can edit a closed credit card bill."
+msgstr "Apenas Pais e Administradores podem editar uma fatura fechada."
+
+#: finances/views/views_ajax.py
+msgid "This bill is closed. Click Edit Bill to make corrections."
+msgstr "Esta fatura está fechada. Clique em Editar Fatura para fazer correções."
+
 #~ msgid "From investment Flow Groups (realized transactions)"
 #~ msgstr "De grupos de fluxo de investimento (transações realizadas)"
 

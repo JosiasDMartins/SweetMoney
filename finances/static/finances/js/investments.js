@@ -3,7 +3,8 @@
 // ============================================
 // Grid rendering helpers, Add/Edit/Deposit/Withdraw modals (GenericModal),
 // realtime updates. CSP compliant: no inline handlers, no native alert().
-// Version: 20261130-002 - deposits consume the stored Available Investment
+// Version: 20261220-001 - localize modal money prefills, placeholders, and card numbers
+// Previous: 20261130-002 - deposits consume the stored Available Investment
 // Balance (no dashboard FlowGroup; modal checkbox removed); summary cards
 // one pair per currency with investments (keyed ids, ?currency= refresh);
 // edit-available modal updates the actor's cards from the AJAX response
@@ -89,7 +90,7 @@
     }
 
     function rawAmount(input) {
-        if (!input) return NaN;
+        if (!input || String(input.value).trim() === '') return NaN;
         if (window.parseLocaleNumber) return window.parseLocaleNumber(input.value);
         return parseFloat(String(input.value).replace(/\./g, '').replace(',', '.'));
     }
@@ -200,6 +201,9 @@
     }
 
     function formatNumber(value) {
+        if (typeof window.formatAmountForInput === 'function') {
+            return window.formatAmountForInput(value, window.thousandSeparator, window.decimalSeparator);
+        }
         var num = parseFloat(value);
         if (isNaN(num)) return value;
         return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -358,10 +362,17 @@
     }
 
     function moneyInput(id, initial, capped) {
+        var decimalSep = window.decimalSeparator || '.';
+        var displayVal = '';
+        if (initial !== null && initial !== undefined && String(initial).trim() !== '') {
+            displayVal = typeof window.formatAmountForInput === 'function'
+                ? window.formatAmountForInput(initial, window.thousandSeparator, decimalSep)
+                : String(initial);
+        }
         return '<input type="text" id="' + id + '" data-field="amount" inputmode="decimal"'
             + (capped ? ' data-rate-capped="true"' : '')
             + ' class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 p-2 text-right" '
-            + 'value="' + esc(initial || '') + '" placeholder="0.00">';
+            + 'value="' + esc(displayVal) + '" placeholder="0' + decimalSep + '00">';
     }
 
     function textInput(id, initial) {

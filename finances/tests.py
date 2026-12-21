@@ -1330,8 +1330,8 @@ class CreditCardBillPaymentTest(TestCase):
         self.assertEqual(self.card_p0.name, 'Test Card Renamed')
         self.assertEqual(self.card_p0.budgeted_amount.amount, Decimal('0.00'))
 
-        # Restore a high DB budget on card_p1 (unpaid bill in p0 = 120.00) to test calculations
-        self.card_p1.budgeted_amount = Money('500.00', 'USD')
+        # Restore a high DB budget on card_p1 (> 700.00 bill total) to verify budget is ignored
+        self.card_p1.budgeted_amount = Money('1000.00', 'USD')
         self.card_p1.save(update_fields=['budgeted_amount'])
         self._card_expense(self.card_p1, 10, '700.00')
 
@@ -1341,10 +1341,10 @@ class CreditCardBillPaymentTest(TestCase):
         self.assertNotContains(dash_cycle, 'overbudget-warning')
         self.assertNotContains(dash_cycle, 'data-card-over-budget')
 
-        # 4. get_card_expense_totals ignores card.budgeted_amount (500.00) -> uses paid (0) + unpaid_prev (120)
+        # 4. get_card_expense_totals ignores card.budgeted_amount (1000.00) -> uses unpaid_prev (120.00 on 'Test Card Renamed') + open current bill (700.00 on 'Test Card')
         paid_total, expected_total = get_card_expense_totals(self.family, self.p1, currency='USD')
         self.assertEqual(paid_total, Decimal('0.00'))
-        self.assertEqual(expected_total, Decimal('120.00'))
+        self.assertEqual(expected_total, Decimal('820.00'))
 
         # 5. Overbudget notifications skip cycle-mode cards and remove any stale ones
         stale = Notification.objects.create(
@@ -1694,3 +1694,844 @@ class CreditCardBillPaymentTest(TestCase):
 
         with lang_override('pt-br'):
             self.assertEqual(gettext('Legacy migration'), 'Migração legada')
+
+    def test_dashboard_estimated_expenses_open_and_paid_bills(self):
+        """Estimated expenses include open bill closing in period unless a bill was already paid."""
+        from finances.views.views_utils import get_default_income_flow_group
+
+        # 1. Open bill closing in current period (realized + unrealized + linked, excluding Next Bill)
+        open_card = FlowGroup.objects.create(
+            family=self.family, name='Josias Card', owner=self.user,
+            is_credit_card=True, due_day=14, is_recurring=True,
+            period_start_date=self.p0, currency='USD',
+        )
+        linked_grp = FlowGroup.objects.create(
+            family=self.family, name='Fuel CC', owner=self.user,
+            is_credit_card=True, linked_card=open_card,
+            period_start_date=self.p0, currency='USD',
+        )
+        self._card_expense(open_card, 5, '200.00', realized=True)
+        self._card_expense(open_card, 10, '153.16', realized=False)
+        self._card_expense(linked_grp, 12, '200.00', realized=False)
+        # Post-closing item belongs to Next Bill and must NOT enter P0 estimate
+        self._card_expense(open_card, 20, '90.00', realized=False)
+
+        income_grp = get_default_income_flow_group(self.family, self.user, self.p0, currency='USD')
+        Transaction.objects.create(
+            flow_group=income_grp, description='Paycheck',
+            amount=Money('1000.00', 'USD'), date=self.p0, realized=True, member=self.member,
+        )
+
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p0, currency='USD'),
+            (Decimal('0.00'), Decimal('553.16')),
+        )
+        summary_p0 = self._balance_for(self.p0, currency='USD')
+        self.assertEqual(summary_p0['total_budgeted_expense'], Decimal('553.16'))
+        self.assertEqual(summary_p0['total_realized_expense'], Decimal('0.00'))
+        self.assertEqual(summary_p0['estimated_result'], Decimal('446.84'))
+
+        # Multi-currency isolation: CAD open bill must not leak into USD estimate
+        cad_open = FlowGroup.objects.create(
+            family=self.family, name='CAD Open', owner=self.user,
+            is_credit_card=True, due_day=14, is_recurring=True,
+            period_start_date=self.p0, currency='CAD',
+        )
+        self._card_expense(cad_open, 6, '333.00', currency='CAD', realized=False)
+        self.assertEqual(
+            self._balance_for(self.p0, currency='USD')['total_budgeted_expense'],
+            Decimal('553.16'),
+        )
+        self.assertEqual(
+            self._balance_for(self.p0, currency='CAD')['total_budgeted_expense'],
+            Decimal('333.00'),
+        )
+
+        # 2. Paid bill in period overrides open bill estimate (single & multiple paid bills + reversal)
+        self._card_expense(self.card_p0, 10, '922.36', realized=False)
+        self._card_expense(self.card_p1, 10, '200.00', realized=False)
+        self._card_expense(self.card_p2, 10, '80.00', realized=False)
+
+        self.client.force_login(self.user)
+        # Before paying in P1: card_p0 (922.36) is unpaid previous bill for Test Card
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p1, currency='USD'),
+            (Decimal('0.00'), Decimal('922.36')),
+        )
+
+        # Pay P0 (922.36) in P1: both Estimated and Realized for Test Card equal 922.36 (not 922.36 + 200.00)
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p1, currency='USD'),
+            (Decimal('922.36'), Decimal('922.36')),
+        )
+        summary_p1 = self._balance_for(self.p1, currency='USD')
+        self.assertEqual(summary_p1['total_budgeted_expense'], Decimal('922.36'))
+        self.assertEqual(summary_p1['total_realized_expense'], Decimal('922.36'))
+
+        # Historical P0 whose bill was settled in P1 has 0.00 paid & 0.00 expected in P0 for Test Card
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p0, currency='USD'),
+            (Decimal('0.00'), Decimal('553.16')),
+        )
+
+        # Pay TWO bills (P0=922.36 + P1=200.00) in P2 while P2 has open bill 80.00 -> both equal 1122.36
+        self._set_payments(card=self.card_p1, bill_periods=[], paid_in=self.p1)
+        self._set_payments(card=self.card_p2, bill_periods=[self.p0, self.p1], paid_in=self.p2)
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p2, currency='USD'),
+            (Decimal('1122.36'), Decimal('1122.36')),
+        )
+        summary_p2 = self._balance_for(self.p2, currency='USD')
+        self.assertEqual(summary_p2['total_budgeted_expense'], Decimal('1122.36'))
+        self.assertEqual(summary_p2['total_realized_expense'], Decimal('1122.36'))
+
+        # Reverting payment in P2 restores Realized=0.00 and Estimated=unpaid_prev (200.00)
+        self._set_payments(card=self.card_p2, bill_periods=[], paid_in=self.p2)
+        self.assertEqual(
+            get_card_expense_totals(self.family, self.p2, currency='USD'),
+            (Decimal('0.00'), Decimal('200.00')),
+        )
+
+        # 3. Bi-weekly periods: open bill only counts in the period where closing_date falls
+        bw_user = User.objects.create_user(
+            username='bwuser', email='bw@example.com', password='testpass123')
+        bw_family = Family.objects.create(name='Biweekly Family')
+        bw_p0 = date(2026, 11, 17)
+        bw_p1 = date(2026, 12, 1)
+        bw_p2 = date(2026, 12, 15)
+        FamilyConfiguration.objects.create(
+            family=bw_family, period_type='B', base_date=bw_p1,
+            base_currency='USD', card_cycle_start=bw_p0, card_cycle_migrated=True,
+        )
+        bw_member = FamilyMember.objects.create(
+            family=bw_family, user=bw_user, role='PARENT')
+        for ps, pe in (
+            (bw_p0, date(2026, 11, 30)),
+            (bw_p1, date(2026, 12, 14)),
+            (bw_p2, date(2026, 12, 28)),
+        ):
+            Period.objects.create(
+                family=bw_family, start_date=ps, end_date=pe,
+                period_type='B', currency='USD',
+            )
+        bw_card_p0 = FlowGroup.objects.create(
+            family=bw_family, name='BW Card', owner=bw_user,
+            is_credit_card=True, due_day=25, is_recurring=True,
+            period_start_date=bw_p0, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=bw_card_p0, description='Old Bill',
+            amount=Money('400.00', 'USD'), date=date(2026, 11, 20),
+            realized=False, member=bw_member,
+        )
+        bw_card_p1 = FlowGroup.objects.create(
+            family=bw_family, name='BW Card', owner=bw_user,
+            is_credit_card=True, due_day=25, is_recurring=True,
+            period_start_date=bw_p1, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=bw_card_p1, description='Dec 5',
+            amount=Money('300.00', 'USD'), date=date(2026, 12, 5),
+            realized=False, member=bw_member,
+        )
+        bw_card_p2 = FlowGroup.objects.create(
+            family=bw_family, name='BW Card', owner=bw_user,
+            is_credit_card=True, due_day=25, is_recurring=True,
+            period_start_date=bw_p2, currency='USD',
+        )
+
+        # In bw_p1 (Dec 1..Dec 14): closing_date is Dec 25 (outside period), nothing paid -> 0.00
+        self.assertEqual(
+            get_card_expense_totals(bw_family, bw_p1, currency='USD', period_end_date=date(2026, 12, 14)),
+            (Decimal('0.00'), Decimal('0.00')),
+        )
+        # If bw_p0 (400.00) is paid in bw_p1, paid total counts even though closing date is outside bw_p1
+        CreditCardBillPayment.objects.create(
+            family=bw_family, card_name='BW Card', currency='USD',
+            bill_month=bw_p0, amount=Decimal('400.00'),
+            paid_in_period=bw_p1, paid_by=bw_user,
+        )
+        self.assertEqual(
+            get_card_expense_totals(bw_family, bw_p1, currency='USD', period_end_date=date(2026, 12, 14)),
+            (Decimal('400.00'), Decimal('400.00')),
+        )
+        # In bw_p2 (Dec 15..Dec 28): closing_date is Dec 25 (inside period), bw_p1 (Dec) is unpaid -> 300.00
+        self.assertEqual(
+            get_card_expense_totals(bw_family, bw_p2, currency='USD', period_end_date=date(2026, 12, 28)),
+            (Decimal('0.00'), Decimal('300.00')),
+        )
+
+    def test_edit_closed_bill_allows_all_modifications_and_enforces_lock(self):
+        """Closed/paid bills expose edit defaults, support full edits when unlocked, and enforce lock."""
+        from unittest.mock import patch
+        from django.utils.translation import gettext, override as lang_override
+
+        self.client.force_login(self.user)
+
+        # 1. Detail view of a closed cycle bill exposes card_edit_default_date inside the closed cycle
+        #    and uses lg:hidden for tablet/mobile Edit Bill button container.
+        closing_p0 = self.p0.replace(day=self.DUE_DAY)
+        with patch('django.utils.timezone.localdate', return_value=self.p0.replace(day=self.DUE_DAY + 3)):
+            fg_p0 = self.client.get(
+                reverse('edit_flow_group', args=[self.card_p0.id]),
+                {'period': self.p0.isoformat()},
+            )
+        self.assertEqual(fg_p0.status_code, 200)
+        self.assertTrue(fg_p0.context['is_bill_locked'])
+        self.assertEqual(fg_p0.context['card_edit_default_date'], closing_p0.isoformat())
+        self.assertContains(fg_p0, f'data-card-edit-default-date="{closing_p0.isoformat()}"')
+        self.assertContains(fg_p0, f'data-default-date="{fg_p0.context["today_date"]}"')
+        self.assertContains(fg_p0, 'class="lg:hidden flex flex-wrap items-center gap-3"')
+        self.assertContains(fg_p0, 'data-action="toggle-new-item-realized"')
+        self.assertContains(fg_p0, 'data-i18n-moved-to-bill=')
+
+        # 2. Closed cycle bill with paid payment: add, edit, move previous/next, toggle fixed, delete
+        base_tx = self._card_expense(self.card_p0, 10, '100.00')
+        self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
+        payment = CreditCardBillPayment.objects.get(
+            family=self.family, card_name='Test Card', bill_month=self.p0)
+
+        with patch('django.utils.timezone.localdate', return_value=self.p0.replace(day=self.DUE_DAY + 3)):
+            # Explicit allow_closed_edit=False on locked closed bill is rejected (400)
+            blocked_add = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p0.id,
+                    'description': 'Blocked Closed Item',
+                    'amount': '10.00',
+                    'date': self.p0.replace(day=12).isoformat(),
+                    'member_id': self.member.id,
+                    'realized': False,
+                    'allow_closed_edit': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(blocked_add.status_code, 400)
+
+            blocked_edit = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p0.id,
+                    'transaction_id': base_tx.id,
+                    'description': 'Blocked Edit',
+                    'amount': '150.00',
+                    'date': base_tx.date.isoformat(),
+                    'member_id': self.member.id,
+                    'realized': True,
+                    'allow_closed_edit': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(blocked_edit.status_code, 400)
+
+            blocked_fixed = self.client.post(
+                reverse('toggle_transaction_fixed_ajax'),
+                data=json.dumps({
+                    'transaction_id': base_tx.id,
+                    'allow_closed_edit': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(blocked_fixed.status_code, 400)
+
+            blocked_del = self.client.post(
+                reverse('delete_flow_item_ajax'),
+                data=json.dumps({
+                    'transaction_id': base_tx.id,
+                    'allow_closed_edit': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(blocked_del.status_code, 400)
+
+            # With allow_closed_edit=True: add inside closed bill succeeds and syncs payment
+            add_resp = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p0.id,
+                    'description': 'Forgotten Dinner',
+                    'amount': '50.00',
+                    'date': closing_p0.isoformat(),
+                    'member_id': self.member.id,
+                    'realized': True,
+                    'is_fixed': True,
+                    'allow_closed_edit': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(add_resp.status_code, 200)
+            added_id = add_resp.json()['transaction_id']
+            self.assertEqual(add_resp.json()['bill_bucket'], 'current')
+            payment.refresh_from_db()
+            self.assertEqual(payment.amount, Decimal('150.00'))
+
+            # Toggle fixed with allow_closed_edit=True succeeds
+            fixed_resp = self.client.post(
+                reverse('toggle_transaction_fixed_ajax'),
+                data=json.dumps({
+                    'transaction_id': added_id,
+                    'allow_closed_edit': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(fixed_resp.status_code, 200)
+            self.assertFalse(fixed_resp.json()['is_fixed'])
+
+            # Move item to next bill (p1) reports moved_direction == 'next'
+            move_next_resp = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p0.id,
+                    'transaction_id': added_id,
+                    'description': 'Moved To Next',
+                    'amount': '50.00',
+                    'date': self.p0.replace(day=self.DUE_DAY + 2).isoformat(),
+                    'member_id': self.member.id,
+                    'realized': True,
+                    'allow_closed_edit': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(move_next_resp.status_code, 200)
+            move_next_data = move_next_resp.json()
+            self.assertTrue(move_next_data['moved_to_next_bill'])
+            self.assertEqual(move_next_data['moved_direction'], 'next')
+            self.assertEqual(move_next_data['target_flow_group_id'], self.card_p1.id)
+            payment.refresh_from_db()
+            self.assertEqual(payment.amount, Decimal('100.00'))
+
+            # Move item back to previous bill (p0) from p1 reports moved_direction == 'previous'
+            move_prev_resp = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p1.id,
+                    'transaction_id': added_id,
+                    'description': 'Moved Back To Prev',
+                    'amount': '40.00',
+                    'date': self.p0.replace(day=15).isoformat(),
+                    'member_id': self.member.id,
+                    'realized': True,
+                    'allow_closed_edit': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(move_prev_resp.status_code, 200)
+            move_prev_data = move_prev_resp.json()
+            self.assertTrue(move_prev_data['moved_to_next_bill'])
+            self.assertEqual(move_prev_data['moved_direction'], 'previous')
+            self.assertEqual(move_prev_data['target_flow_group_id'], self.card_p0.id)
+            payment.refresh_from_db()
+            self.assertEqual(payment.amount, Decimal('140.00'))
+
+            # Delete added item with allow_closed_edit=True syncs payment back to 100.00
+            del_resp = self.client.post(
+                reverse('delete_flow_item_ajax'),
+                data=json.dumps({
+                    'transaction_id': added_id,
+                    'allow_closed_edit': True,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(del_resp.status_code, 200)
+            payment.refresh_from_db()
+            self.assertEqual(payment.amount, Decimal('100.00'))
+
+            # Adding a post-closing item on card_p2 (no next period copy) with allow_closed_edit=False succeeds
+            next_bill_add = self.client.post(
+                reverse('save_flow_item_ajax'),
+                data=json.dumps({
+                    'flow_group_id': self.card_p2.id,
+                    'description': 'Post Closing Item',
+                    'amount': '25.00',
+                    'date': self.p2.replace(day=self.DUE_DAY + 2).isoformat(),
+                    'member_id': self.member.id,
+                    'realized': False,
+                    'allow_closed_edit': False,
+                }),
+                content_type='application/json',
+                HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+            )
+            self.assertEqual(next_bill_add.status_code, 200)
+            self.assertEqual(next_bill_add.json()['bill_bucket'], 'next')
+
+        # 3. Legacy closed card: add + delete with allow_closed_edit=True keeps budgeted_amount synced
+        legacy_card = FlowGroup.objects.create(
+            family=self.family, name='Legacy Edit Card', owner=self.user,
+            is_credit_card=True, closed=True,
+            budgeted_amount=Money('100.00', 'USD'),
+            period_start_date=self.p_minus_1, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=legacy_card, description='Initial Legacy',
+            amount=Money('100.00', 'USD'), date=self.p_minus_1.replace(day=10),
+            realized=True, member=self.member,
+        )
+        legacy_add = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': legacy_card.id,
+                'description': 'Added Legacy Item',
+                'amount': '35.00',
+                'date': self.p_minus_1.replace(day=12).isoformat(),
+                'member_id': self.member.id,
+                'realized': True,
+                'allow_closed_edit': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(legacy_add.status_code, 200)
+        legacy_card.refresh_from_db()
+        self.assertEqual(legacy_card.budgeted_amount.amount, Decimal('135.00'))
+
+        legacy_del = self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({
+                'transaction_id': legacy_add.json()['transaction_id'],
+                'allow_closed_edit': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(legacy_del.status_code, 200)
+        legacy_card.refresh_from_db()
+        self.assertEqual(legacy_card.budgeted_amount.amount, Decimal('100.00'))
+
+        # 4. CHILD member cannot add, edit, or delete on a locked closed bill (403)
+        child_user = User.objects.create_user(
+            username='billchild', email='billchild@example.com', password='testpass123')
+        child_member = FamilyMember.objects.create(
+            family=self.family, user=child_user, role='CHILD')
+        self.card_p0.is_shared = True
+        self.card_p0.save(update_fields=['is_shared'])
+        self.card_p0.assigned_children.add(child_member)
+        self.client.force_login(child_user)
+
+        child_add = self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps({
+                'flow_group_id': self.card_p0.id,
+                'description': 'Child Attempt',
+                'amount': '10.00',
+                'date': self.p0.replace(day=10).isoformat(),
+                'member_id': child_member.id,
+                'realized': False,
+                'allow_closed_edit': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(child_add.status_code, 403)
+
+        child_del = self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({
+                'transaction_id': base_tx.id,
+                'allow_closed_edit': True,
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(child_del.status_code, 403)
+
+        # 5. PT-BR compiled translations for new closed-bill strings
+        with lang_override('pt-br'):
+            self.assertEqual(
+                gettext('Item moved to Bill (%(period)s).'),
+                'Item movido para a Fatura (%(period)s).',
+            )
+            self.assertEqual(
+                gettext('Only Parents and Admins can edit a closed credit card bill.'),
+                'Apenas Pais e Administradores podem editar uma fatura fechada.',
+            )
+            self.assertEqual(
+                gettext('This bill is closed. Click Edit Bill to make corrections.'),
+                'Esta fatura está fechada. Clique em Editar Fatura para fazer correções.',
+            )
+
+
+class PerformanceFixesTest(TestCase):
+    """Tests covering Redis timeout config, GitHub cache, healthcheck, and query optimizations."""
+
+    def tearDown(self):
+        from finances.github_utils import clear_github_release_cache
+        clear_github_release_cache()
+
+    def test_redis_channel_layer_disables_socket_timeout(self):
+        """settings.py must configure socket_timeout=None for Redis channel layers."""
+        from pathlib import Path
+        settings_text = (Path(__file__).resolve().parent.parent / 'wimm_project' / 'settings.py').read_text(encoding='utf-8')
+        self.assertIn("if 'CHANNEL_LAYERS' not in globals():", settings_text)
+        self.assertIn("'socket_timeout': None", settings_text.replace('"', "'"))
+        self.assertIn("'socket_connect_timeout': 5", settings_text.replace('"', "'"))
+
+    def test_github_release_cache_hit_force_refresh_and_error(self):
+        """get_latest_github_release caches successes and errors and honors force_refresh."""
+        from unittest import mock
+        from finances.github_utils import get_latest_github_release, clear_github_release_cache
+
+        clear_github_release_cache()
+
+        ok_resp = mock.MagicMock(status_code=200)
+        ok_resp.json.return_value = [{'tag_name': 'v9.9.9'}]
+
+        with mock.patch('finances.github_utils.requests.get', return_value=ok_resp) as mock_get:
+            first = get_latest_github_release()
+            second = get_latest_github_release()
+            self.assertEqual(first, {'tag_name': 'v9.9.9'})
+            self.assertEqual(second, {'tag_name': 'v9.9.9'})
+            self.assertEqual(mock_get.call_count, 1)
+
+            third = get_latest_github_release(force_refresh=True)
+            self.assertEqual(third, {'tag_name': 'v9.9.9'})
+            self.assertEqual(mock_get.call_count, 2)
+
+        clear_github_release_cache()
+        err_resp = mock.MagicMock(status_code=503)
+        with mock.patch('finances.github_utils.requests.get', return_value=err_resp) as mock_get:
+            self.assertIsNone(get_latest_github_release())
+            self.assertIsNone(get_latest_github_release())
+            self.assertEqual(mock_get.call_count, 1)
+
+    def test_available_periods_and_history_query_efficiency_and_values(self):
+        """get_available_periods and get_periods_history compute accurate results with bulk queries."""
+        import calendar
+        from finances.models import FLOW_TYPE_INCOME
+        from finances.utils.period_utils import get_available_periods
+        from finances.views.views_utils import get_periods_history
+
+        user = User.objects.create_user(username='perfuser', email='perf@example.com', password='pw')
+        family = Family.objects.create(name='Perf Family')
+        FamilyConfiguration.objects.create(
+            family=family,
+            period_type='M',
+            starting_day=1,
+            base_currency='USD',
+            card_cycle_start=None,
+        )
+        member = FamilyMember.objects.create(family=family, user=user, role='PARENT')
+
+        starts = [date(2026, m, 1) for m in (1, 2, 3, 4, 5)]
+        for ps in starts:
+            last_day = calendar.monthrange(ps.year, ps.month)[1]
+            Period.objects.create(
+                family=family,
+                start_date=ps,
+                end_date=date(ps.year, ps.month, last_day),
+                period_type='M',
+                currency='USD',
+            )
+            inc = FlowGroup.objects.create(
+                family=family, name='Income', owner=user,
+                group_type=FLOW_TYPE_INCOME, period_start_date=ps, currency='USD',
+            )
+            exp = FlowGroup.objects.create(
+                family=family, name='Bills', owner=user,
+                group_type='EXPENSE_MAIN', period_start_date=ps, currency='USD',
+            )
+            Transaction.objects.create(
+                flow_group=inc, description='Salary', amount=Money('1000.00', 'USD'),
+                date=ps, realized=True, member=member,
+            )
+            Transaction.objects.create(
+                flow_group=exp, description='Rent', amount=Money('400.00', 'USD'),
+                date=ps, realized=True, member=member,
+            )
+
+        with self.assertNumQueries(3):
+            periods = get_available_periods(family)
+        self.assertEqual(len(periods), 5)
+        self.assertTrue(all(p['has_data'] for p in periods))
+
+        # Bulk history query count stays flat regardless of period count
+        with self.assertNumQueries(7):
+            history = get_periods_history(family, starts[-1], currency='USD')
+        self.assertEqual(len(history['labels']), 5)
+        self.assertEqual(history['values'], [400.0, 400.0, 400.0, 400.0, 400.0])
+        self.assertEqual(history['expenses_only'], [400.0, 400.0, 400.0, 400.0, 400.0])
+        self.assertEqual(history['avg_savings'], 600.0)
+
+    def test_lightweight_healthcheck_tcp(self):
+        """healthcheck.py succeeds when a local TCP listener accepts connections."""
+        import importlib.util
+        import socket
+        from pathlib import Path
+        from unittest import mock
+
+        hc_path = Path(__file__).resolve().parent.parent / 'extras' / 'docker_build' / 'build_scripts' / 'healthcheck.py'
+        spec = importlib.util.spec_from_file_location('healthcheck_under_test', hc_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(('127.0.0.1', 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        try:
+            with mock.patch.dict('os.environ', {'DAPHNE_PORT': str(port)}):
+                self.assertEqual(mod.check_health(), 0)
+        finally:
+            srv.close()
+
+        with mock.patch.dict('os.environ', {'DAPHNE_PORT': str(port)}):
+            self.assertEqual(mod.check_health(), 1)
+
+    def test_gzip_whitenoise_and_favicon_size(self):
+        """GZipMiddleware, CompressedStaticFilesStorage, WHITENOISE_MAX_AGE, and compact favicon.svg."""
+        from pathlib import Path
+        from django.conf import settings
+
+        self.assertIn('django.middleware.gzip.GZipMiddleware', settings.MIDDLEWARE)
+        wn_idx = settings.MIDDLEWARE.index('whitenoise.middleware.WhiteNoiseMiddleware')
+        gz_idx = settings.MIDDLEWARE.index('django.middleware.gzip.GZipMiddleware')
+        self.assertEqual(gz_idx, wn_idx + 1)
+        self.assertEqual(
+            settings.STORAGES['staticfiles']['BACKEND'],
+            'whitenoise.storage.CompressedStaticFilesStorage',
+        )
+        self.assertEqual(settings.WHITENOISE_MAX_AGE, 604800)
+
+        favicon_path = (
+            Path(__file__).resolve().parent
+            / 'static' / 'finances' / 'images' / 'favicons' / 'favicon.svg'
+        )
+        self.assertTrue(favicon_path.exists())
+        self.assertLess(favicon_path.stat().st_size, 20 * 1024)
+        content = favicon_path.read_text(encoding='utf-8')
+        self.assertTrue(content.startswith('<svg'))
+        self.assertIn('data:image/png;base64,', content)
+
+    def test_performance_indexes_registered(self):
+        """Composite performance indexes are declared on FlowGroup, Transaction, and CreditCardBillPayment."""
+        fg_indexes = {idx.name for idx in FlowGroup._meta.indexes}
+        tx_indexes = {idx.name for idx in Transaction._meta.indexes}
+        ccbp_indexes = {idx.name for idx in CreditCardBillPayment._meta.indexes}
+        self.assertIn('fg_family_period_idx', fg_indexes)
+        self.assertIn('fg_family_cc_period_idx', fg_indexes)
+        self.assertIn('tx_group_realized_idx', tx_indexes)
+        self.assertIn('tx_date_idx', tx_indexes)
+        self.assertIn('ccbp_family_paid_period_idx', ccbp_indexes)
+
+    @override_settings(DISABLE_MIDDLEWARE_CACHE=False)
+    def test_middleware_cache_and_invalidation(self):
+        """Middleware caches users_exist=True and db_version==VERSION, invalidated by SystemVersion writes."""
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+        from finances.context_processors import VERSION
+        from finances.middleware import (
+            PostUpdateRequiredMiddleware,
+            SetupRequiredMiddleware,
+            invalidate_middleware_caches,
+        )
+
+        invalidate_middleware_caches()
+        User.objects.create_user(username='mwuser', email='mw@example.com', password='pw')
+        SystemVersion.set_version(VERSION)
+
+        rf = RequestFactory()
+        setup_mw = SetupRequiredMiddleware(lambda r: HttpResponse('ok'))
+        post_mw = PostUpdateRequiredMiddleware(lambda r: HttpResponse('ok'))
+
+        # Warm caches
+        self.assertEqual(setup_mw(rf.get('/')).status_code, 200)
+        self.assertEqual(post_mw(rf.get('/')).status_code, 200)
+
+        # Cached hits execute zero DB queries
+        with self.assertNumQueries(0):
+            self.assertEqual(setup_mw(rf.get('/')).status_code, 200)
+            req = rf.get('/')
+            self.assertEqual(post_mw(req).status_code, 200)
+            self.assertEqual(req._cached_db_version, VERSION)
+
+        # Changing SystemVersion invalidates cache immediately
+        SystemVersion.set_version('0.0.1')
+        resp = post_mw(rf.get('/'))
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn('/post-update/', resp['Location'])
+        invalidate_middleware_caches()
+
+    def test_ytd_and_dashboard_queries_and_accuracy(self):
+        """get_year_to_date_metrics collapses aggregates and dashboard_view renders accurately."""
+        import calendar
+        from finances.models import FLOW_TYPE_INCOME
+        from finances.context_processors import VERSION
+        from finances.views.views_utils import get_year_to_date_metrics
+
+        SystemVersion.set_version(VERSION)
+        user = User.objects.create_user(username='dashperf', email='dp@example.com', password='pw')
+        family = Family.objects.create(name='DashPerf Family')
+        FamilyConfiguration.objects.create(
+            family=family,
+            period_type='M',
+            starting_day=1,
+            base_currency='USD',
+            card_cycle_start=None,
+        )
+        member = FamilyMember.objects.create(family=family, user=user, role='PARENT')
+
+        today = date.today()
+        ps = date(today.year, today.month, 1)
+        last_day = calendar.monthrange(ps.year, ps.month)[1]
+        pe = date(ps.year, ps.month, last_day)
+        Period.objects.create(family=family, start_date=ps, end_date=pe, period_type='M', currency='USD')
+        inc = FlowGroup.objects.create(
+            family=family, name='Income (Default)', owner=user,
+            group_type=FLOW_TYPE_INCOME, period_start_date=ps, currency='USD',
+        )
+        exp = FlowGroup.objects.create(
+            family=family, name='Rent', owner=user,
+            group_type='EXPENSE_MAIN', period_start_date=ps, currency='USD',
+        )
+        inv = FlowGroup.objects.create(
+            family=family, name='Savings', owner=user,
+            group_type='EXPENSE_MAIN', is_investment=True, period_start_date=ps, currency='USD',
+        )
+        Transaction.objects.create(
+            flow_group=inc, description='Salary', amount=Money('3000.00', 'USD'),
+            date=ps, realized=True, member=member,
+        )
+        Transaction.objects.create(
+            flow_group=exp, description='Apt', amount=Money('1200.00', 'USD'),
+            date=ps, realized=True, member=member,
+        )
+        Transaction.objects.create(
+            flow_group=inv, description='Deposit', amount=Money('500.00', 'USD'),
+            date=ps, realized=True, member=member,
+        )
+
+        # 1 card_cycle_start + 1 Transaction agg + 1 CC payment scan + 1 FlowGroup agg = 4 queries
+        with self.assertNumQueries(4):
+            ytd = get_year_to_date_metrics(family, pe, member, currency='USD')
+        self.assertEqual(ytd['ytd_income'], '3000.00')
+        self.assertEqual(ytd['ytd_investments'], '500.00')
+        self.assertEqual(ytd['ytd_savings'], '1800.00')
+
+        self.client.force_login(user)
+        resp = self.client.get('/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '3,000.00')
+        self.assertContains(resp, '1,200.00')
+
+
+class PtBrNumericLocalizationTest(TestCase):
+    """Ensure PT-BR and EN numeric inputs never misparse decimal/thousand separators."""
+
+    def setUp(self):
+        import calendar
+        from finances.context_processors import VERSION
+        from finances.models import ShopList, ShopListItem
+
+        SystemVersion.set_version(VERSION)
+        self.user = User.objects.create_user(
+            username='ptbruser', email='ptbr@example.com', password='pw', language='pt-br'
+        )
+        self.family = Family.objects.create(name='PTBR Family')
+        FamilyConfiguration.objects.create(
+            family=self.family,
+            period_type='M',
+            starting_day=1,
+            base_currency='BRL',
+        )
+        self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='ADMIN')
+
+        today = date.today()
+        self.ps = date(today.year, today.month, 1)
+        last_day = calendar.monthrange(self.ps.year, self.ps.month)[1]
+        self.pe = date(self.ps.year, self.ps.month, last_day)
+        Period.objects.create(family=self.family, start_date=self.ps, end_date=self.pe, period_type='M', currency='BRL')
+
+        self.group = FlowGroup.objects.create(
+            family=self.family,
+            name='Fixo',
+            owner=self.user,
+            group_type='EXPENSE_MAIN',
+            period_start_date=self.ps,
+            currency='BRL',
+            budgeted_amount=Money('2224.00', 'BRL'),
+        )
+        Transaction.objects.create(
+            flow_group=self.group,
+            description='Mercado',
+            amount=Money('2224.50', 'BRL'),
+            date=self.ps,
+            realized=False,
+            member=self.member,
+        )
+
+        self.shop_list = ShopList.objects.create(
+            name='Compras',
+            family=self.family,
+            owner=self.user,
+            currency='BRL',
+        )
+        ShopListItem.objects.create(
+            description='Cafe',
+            amount=Money('2224.50', 'BRL'),
+            shop_list=self.shop_list,
+        )
+        self.client.force_login(self.user)
+
+    def test_edit_flow_group_ptbr_renders_raw_budget_and_localized_items(self):
+        from django.utils import translation
+
+        with translation.override('pt-br'):
+            resp = self.client.get(reverse('edit_flow_group', args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('data-raw-decimal="true"', html)
+        self.assertIn('value="2224.00"', html)
+        self.assertIn('placeholder="0,00"', html)
+        self.assertIn('value="2.224,50"', html)
+        self.assertNotIn('222.400,00', html)
+
+    def test_edit_flow_group_en_renders_raw_budget_and_en_items(self):
+        from django.utils import translation
+
+        self.user.language = 'en'
+        self.user.save(update_fields=['language'])
+        with translation.override('en'):
+            resp = self.client.get(reverse('edit_flow_group', args=[self.group.id]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('data-raw-decimal="true"', html)
+        self.assertIn('value="2224.00"', html)
+        self.assertIn('placeholder="0.00"', html)
+        self.assertIn('value="2,224.50"', html)
+
+    def test_edit_flow_group_post_roundtrip_ptbr(self):
+        from django.utils import translation
+
+        with translation.override('pt-br'):
+            resp = self.client.post(
+                reverse('edit_flow_group', args=[self.group.id]),
+                {
+                    'name': 'Fixo',
+                    'budgeted_amount': '2224.00',
+                    'is_shared': 'on',
+                },
+            )
+        self.assertEqual(resp.status_code, 302)
+        self.group.refresh_from_db()
+        self.assertEqual(self.group.budgeted_amount.amount, Decimal('2224.00'))
+
+    def test_edit_shop_list_ptbr_preserves_cents(self):
+        from django.utils import translation
+
+        with translation.override('pt-br'):
+            resp = self.client.get(reverse('edit_shop_list', args=[self.shop_list.id]))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('value="2.224,50"', html)
+
+
+

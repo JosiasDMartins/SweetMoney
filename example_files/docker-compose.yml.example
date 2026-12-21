@@ -76,11 +76,11 @@ services:
           cpus: '0.5'      # Reserve 0.5 CPU core
           memory: 512M     # Reserve 512MB RAM
 
-    # Health check (monitors container health)
+    # Health check (lightweight TCP probe; avoids spawning a full Django process every 30s)
     healthcheck:
-      test: ["CMD", "python", "/app/healthcheck.py"]
-      interval: 30s      # Check every 30 seconds
-      timeout: 10s       # Timeout after 10 seconds
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8000"]
+      interval: 60s      # Check every 60 seconds
+      timeout: 5s        # Timeout after 5 seconds
       start_period: 60s  # Wait 60s before first check (startup time)
       retries: 3         # Mark unhealthy after 3 failed checks
 
@@ -125,34 +125,37 @@ services:
   #   image: redis:7-alpine
   #   restart: unless-stopped
   #
-  #   # Persist Redis data
-  #   volumes:
-  #     - ./redis-data:/data
+  #   env_file:
+  #     - .env
   #
-  #   # Redis configuration
-  #   # Set requirepass in production for security
-  #   command: redis-server --appendonly yes
+  #   # In-memory Redis for Channels/Celery (avoids unnecessary AOF disk writes)
+  #   command: >
+  #     sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then
+  #       exec redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru --requirepass "$$REDIS_PASSWORD";
+  #     else
+  #       exec redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru;
+  #     fi'
   #
   #   # Resource limits
   #   deploy:
   #     resources:
   #       limits:
   #         cpus: '0.5'
-  #         memory: 512M
+  #         memory: 128M
   #
-  #   # Health check
+  #   # Health check (authenticates automatically when REDIS_PASSWORD is set)
   #   healthcheck:
-  #     test: ["CMD", "redis-cli", "ping"]
-  #     interval: 30s
+  #     test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi']
+  #     interval: 15s
   #     timeout: 3s
-  #     retries: 3
+  #     retries: 5
   #
   #   # Logging
   #   logging:
   #     driver: "json-file"
   #     options:
-  #       max-size: "5m"
-  #       max-file: "2"
+  #       max-size: "10m"
+  #       max-file: "3"
 
   # --------------------------------------------------------------------------
   # PostgreSQL Database (Alternative to SQLite)
@@ -165,25 +168,37 @@ services:
   #   image: postgres:16-alpine
   #   restart: unless-stopped
   #
-  #   environment:
-  #     POSTGRES_DB: sweetmoney
-  #     POSTGRES_USER: sweetmoney
-  #     POSTGRES_PASSWORD: change-this-secure-password
+  #   env_file:
+  #     - .env
+  #
+  #   # Memory tuning suitable for low-RAM hosts (~2GB total RAM)
+  #   command:
+  #     - "postgres"
+  #     - "-c"
+  #     - "shared_buffers=128MB"
+  #     - "-c"
+  #     - "effective_cache_size=384MB"
+  #     - "-c"
+  #     - "work_mem=4MB"
+  #     - "-c"
+  #     - "maintenance_work_mem=32MB"
+  #     - "-c"
+  #     - "max_connections=50"
   #
   #   volumes:
   #     - ./postgres-data:/var/lib/postgresql/data
   #
   #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U sweetmoney"]
-  #     interval: 10s
+  #     test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-sweetmoney} -d $${POSTGRES_DB:-sweetmoney}"]
+  #     interval: 15s
   #     timeout: 5s
   #     retries: 5
   #
   #   logging:
   #     driver: "json-file"
   #     options:
-  #       max-size: "5m"
-  #       max-file: "2"
+  #       max-size: "10m"
+  #       max-file: "3"
   #
   # NOTE: When using PostgreSQL, also update local_settings.py with DATABASES config
   # and add these environment variables to the sweetmoney service:

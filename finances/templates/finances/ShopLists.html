@@ -229,7 +229,7 @@
                             </div>
                         </td>
                         <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                            <input type="text" inputmode="decimal" value="{{ item.amount.amount|default:item.amount|default:'0.00'|floatformat:2 }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                            <input type="text" inputmode="decimal" value="{{ item.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
                         </td>
 
                         <!-- Actions -->
@@ -582,8 +582,8 @@
     }
 </style>
 
-<script src="{% static 'finances/js/utils.js' %}?v=20260219-6" defer></script>
+<script src="{% static 'finances/js/utils.js' %}?v=20261220-001" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/ShopLists.js' %}?v=20261202-001" defer></script>
+<script src="{% static 'finances/js/ShopLists.js' %}?v=20261220-001" defer></script>
 
 {% endblock content %}

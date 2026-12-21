@@ -58,7 +58,8 @@ def check_for_updates(request):
 
     target_version = VERSION
 
-    print(f"[CHECK_UPDATES] DB: {get_db_version()}, Code: {target_version}, User: {request.user.username}, Is Admin: {is_admin}")
+    if settings.DEBUG:
+        print(f"[CHECK_UPDATES] DB: {get_db_version()}, Code: {target_version}, User: {request.user.username}, Is Admin: {is_admin}")
 
     # Verifica atualizações locais primeiro
     local_update_needed = False
@@ -70,7 +71,8 @@ def check_for_updates(request):
 
     if local_update_needed:
         local_scripts = get_available_update_scripts(get_db_version(), target_version)
-        print(f"[CHECK_UPDATES] Local update needed. Scripts: {len(local_scripts)}")
+        if settings.DEBUG:
+            print(f"[CHECK_UPDATES] Local update needed. Scripts: {len(local_scripts)}")
 
         return JsonResponse({
             'needs_update': True,
@@ -91,7 +93,8 @@ def check_for_updates(request):
 
         # Check if this version was already skipped
         if SkippedUpdate.is_version_skipped(github_version):
-            print(f"[CHECK_UPDATES] Version {github_version} was skipped, not showing")
+            if settings.DEBUG:
+                print(f"[CHECK_UPDATES] Version {github_version} was skipped, not showing")
             return JsonResponse({
                 'needs_update': False,
                 'current_version': target_version,
@@ -112,7 +115,8 @@ def check_for_updates(request):
             'is_admin': is_admin
         })
 
-    print(f"[CHECK_UPDATES] No updates needed")
+    if settings.DEBUG:
+        print(f"[CHECK_UPDATES] No updates needed")
     return JsonResponse({
         'needs_update': False,
         'current_version': target_version,
@@ -157,9 +161,9 @@ def manual_check_updates(request):
             'is_admin': is_admin
         })
 
-    # Check GitHub (manual check clears skipped versions)
+    # Check GitHub (manual check clears skipped versions and bypasses TTL cache)
     SkippedUpdate.clear_skipped_versions()
-    has_github_update, github_release = check_github_update(target_version)
+    has_github_update, github_release = check_github_update(target_version, force_refresh=True)
 
     # If there's a GitHub update, return full data to open modal
     if has_github_update:

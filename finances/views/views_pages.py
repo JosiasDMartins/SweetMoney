@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_DOWN
 from django.shortcuts import render, get_object_or_404, redirect
 from django.http import JsonResponse
 from django.contrib.auth.decorators import login_required
-from django.db.models import Sum, Q
+from django.db.models import Count, Sum, Q
 from django.db import transaction as db_transaction
 from django.contrib.auth import get_user_model
 from django.contrib import messages
@@ -59,11 +59,13 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
     """Builds the Credit Cards box data for the dashboard (cards + bill totals)."""
     from ..models import FlowGroup
     from ..utils.credit_card_utils import (
-        build_card_cycle_context, get_card_bill_total, get_card_mode,
+        _get_cycle_pool_transactions, build_card_cycle_context,
+        get_card_bill_total, get_card_cycle_start,
         get_card_next_bill_total, is_card_bill_overdue,
     )
 
-    card_mode = get_card_mode(family, start_date)
+    cycle_start = get_card_cycle_start(family)
+    card_mode = 'cycle' if (cycle_start is None or start_date >= cycle_start) else 'legacy'
     if card_mode != 'cycle':
         return {
             'cards': [],
@@ -76,7 +78,9 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
         period_start_date=start_date,
         is_credit_card=True,
         linked_card__isnull=True
-    ).select_related('linked_card').order_by('order', 'name')
+    ).select_related('linked_card').annotate(
+        linked_count=Count('linked_groups')
+    ).order_by('order', 'name')
 
     if currency:
         from ..utils.currency_utils import flowgroup_currency_q
@@ -85,8 +89,10 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
     can_manage = member_role in ['ADMIN', 'PARENT']
     cards_data = []
     for card in cards_qs:
-        bill_total = get_card_bill_total(card, start_date)
-        linked_count = card.linked_groups.count()
+        pool_txs = _get_cycle_pool_transactions(card, cycle_start=cycle_start)
+        bill_total = get_card_bill_total(
+            card, start_date, pool_txs=pool_txs, cycle_start=cycle_start
+        )
         card_entry = {
             'id': card.id,
             'name': card.name,
@@ -95,14 +101,20 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
             'closed': card.closed,
             'order': card.order,
             'bill_total': bill_total,
-            'next_bill_total': get_card_next_bill_total(card, start_date),
+            'next_bill_total': get_card_next_bill_total(
+                card, start_date, pool_txs=pool_txs, cycle_start=cycle_start
+            ),
             'bill_overdue': is_card_bill_overdue(card, start_date),
             'over_budget': False,
             'budgeted_amount': Decimal('0.00'),
-            'linked_count': linked_count,
+            'linked_count': card.linked_count,
             'can_access': can_manage or card.is_shared,
         }
-        card_entry.update(build_card_cycle_context(card, family, start_date))
+        card_entry.update(
+            build_card_cycle_context(
+                card, family, start_date, pool_txs=pool_txs, cycle_start=cycle_start
+            )
+        )
         cards_data.append(card_entry)
 
     return {
@@ -127,6 +139,7 @@ def dashboard_view(request):
 
     from ..utils.currency_utils import resolve_view_currency
     active_currency = resolve_view_currency(request, family, query_period)
+    request._resolved_view_currency = ((query_period, family.id), active_currency)
     config = getattr(family, 'configuration', None)
     if config:
         ensure_period_exists(family, start_date, end_date, config.period_type)
@@ -151,7 +164,7 @@ def dashboard_view(request):
     # Annotate accessible groups
     # For credit card groups: only count realized if closed=True
     # IMPORTANT: Sum ALL transactions regardless of date - they belong to FlowGroup's period via flow_group relationship
-    accessible_expense_groups = accessible_expense_groups.annotate(
+    accessible_expense_groups = accessible_expense_groups.select_related('linked_card', 'owner').annotate(
         total_estimated=Sum(
             'transactions__amount'
         ),
@@ -176,7 +189,7 @@ def dashboard_view(request):
 
     # Annotate display-only groups
     # IMPORTANT: Sum ALL transactions regardless of date - they belong to FlowGroup's period via flow_group relationship
-    display_only_expense_groups = display_only_expense_groups.annotate(
+    display_only_expense_groups = display_only_expense_groups.select_related('linked_card', 'owner').annotate(
         total_estimated=Sum(
             'transactions__amount'
         ),
@@ -199,8 +212,13 @@ def dashboard_view(request):
         )
     ).order_by('order', 'name')
     
+    members_by_user_id = {m.user_id: m for m in family_members}
+    accessible_expense_list = list(accessible_expense_groups)
+    display_only_expense_list = list(display_only_expense_groups)
+
     # Process accessible groups
-    for group in accessible_expense_groups:
+    for group in accessible_expense_list:
+        group._raw_total_estimated = group.total_estimated
         group.total_estimated = money_to_decimal(group.total_estimated)
         group.total_spent = money_to_decimal(group.total_spent)
         group.credit_card_pending = money_to_decimal(group.credit_card_pending)
@@ -225,8 +243,8 @@ def dashboard_view(request):
             group.child_expenses = money_to_decimal(child_exp)
 
             group.is_child_group = False
-            if group.owner:
-                owner_member = FamilyMember.objects.filter(user=group.owner, family=family).first()
+            if group.owner_id:
+                owner_member = members_by_user_id.get(group.owner_id)
                 if owner_member and owner_member.role == 'CHILD':
                     group.is_child_group = True
 
@@ -236,7 +254,8 @@ def dashboard_view(request):
         group.total_estimated = group.total_estimated if group.total_estimated > budgeted_amt else budgeted_amt
 
     # Process display-only groups (only for ADMIN/PARENT, not for CHILD)
-    for group in display_only_expense_groups:
+    for group in display_only_expense_list:
+        group._raw_total_estimated = group.total_estimated
         group.total_estimated = money_to_decimal(group.total_estimated)
         group.total_spent = money_to_decimal(group.total_spent)
         group.credit_card_pending = money_to_decimal(group.credit_card_pending)
@@ -257,10 +276,19 @@ def dashboard_view(request):
         group.budget_warning = group.total_estimated > budgeted_amt
         group.total_estimated = group.total_estimated if group.total_estimated > budgeted_amt else budgeted_amt
 
-    expense_groups = list(accessible_expense_groups) + list(display_only_expense_groups)
+    expense_groups = accessible_expense_list + display_only_expense_list
 
-    # Get all balance calculations from the centralized function
-    balance_data = get_balance_summary(family, current_member, family_members, start_date, end_date, currency=active_currency)
+    # Reuse already-fetched expense groups when card containers weren't excluded
+    # (in legacy mode or CHILD view, dashboard_view already includes every group).
+    precomputed = (
+        (accessible_expense_list, display_only_expense_list)
+        if (member_role_for_period == 'CHILD' or card_mode != 'cycle')
+        else None
+    )
+    balance_data = get_balance_summary(
+        family, current_member, family_members, start_date, end_date,
+        currency=active_currency, precomputed_expense_groups=precomputed,
+    )
 
     summary_totals = balance_data['summary_totals']
     recent_income_transactions = balance_data['recent_income_transactions']
@@ -287,7 +315,10 @@ def dashboard_view(request):
 
     # Trend chart should always be based on actual current period (today), not selected period
     actual_current_start, _, _ = get_current_period_dates(family, None)
-    periods_history = get_periods_history(family, actual_current_start, currency=active_currency)
+    available_periods = get_available_periods(family)
+    periods_history = get_periods_history(
+        family, actual_current_start, currency=active_currency, available_periods=available_periods
+    )
     ytd_metrics = get_year_to_date_metrics(family, end_date, current_member, currency=active_currency)
 
     # Credit Cards box (v1.7.2): cards + current bill totals
@@ -317,7 +348,7 @@ def dashboard_view(request):
         
     context['currency_symbol'] = get_currency_symbol(active_currency)
     context['active_currency'] = active_currency
-    context.update(get_base_template_context(family, query_period, start_date))
+    context.update(get_base_template_context(family, query_period, start_date, available_periods=available_periods))
     
     return render(request, 'finances/dashboard.html', context)
 
@@ -942,6 +973,8 @@ def create_flow_group_view(request):
                 flow_group.is_shared = True
             
             flow_group.save()
+            from ..recurring_utils import invalidate_recurring_cache
+            invalidate_recurring_cache(family.id)
 
             config = getattr(family, 'configuration', None)
             if config:
@@ -999,10 +1032,11 @@ def edit_flow_group_view(request, group_id):
         return redirect('dashboard')
 
     from ..utils.credit_card_utils import (
-        _bill_label, get_bill_closing_date, get_card_bill_total,
-        get_card_bill_transactions, get_card_legacy_migration_sections,
-        get_card_mode, get_card_next_bill_total,
-        get_card_next_bill_transactions, has_next_period_card_copy,
+        _bill_label, get_bill_closing_date, get_billing_period,
+        get_card_bill_total, get_card_bill_transactions,
+        get_card_legacy_migration_sections, get_card_mode,
+        get_card_next_bill_total, get_card_next_bill_transactions,
+        get_cycle_bill_month, has_next_period_card_copy,
         is_card_bill_locked,
     )
     card_mode = get_card_mode(family, group.period_start_date)
@@ -1124,6 +1158,8 @@ def edit_flow_group_view(request, group_id):
 
             flow_group.save()
             form.save_m2m()
+            from ..recurring_utils import invalidate_recurring_cache
+            invalidate_recurring_cache(family.id)
 
             if is_card_view and name_changed:
                 CreditCardBillPayment.objects.filter(
@@ -1178,11 +1214,22 @@ def edit_flow_group_view(request, group_id):
     next_bill_tx_ids = set()
     closing_date = None
     can_add_next_bill = False
+    card_edit_default_date = ''
 
+    bill_all = None
+    next_all = None
+    next_copy_exists = False
     if is_card_view and group.due_day is not None:
         closing_date = get_bill_closing_date(group.due_day, start_date)
         next_copy_exists = has_next_period_card_copy(group, start_date)
         can_add_next_bill = bool(not next_copy_exists)
+        if closing_date is not None:
+            today_local = timezone.localdate()
+            current_bill_month = get_cycle_bill_month(group.due_day, start_date)
+            if get_billing_period(today_local, group.due_day) == current_bill_month:
+                card_edit_default_date = today_local.isoformat()
+            else:
+                card_edit_default_date = closing_date.isoformat()
 
         bill_all = get_card_bill_transactions(group, start_date)
         next_all = get_card_next_bill_transactions(group, start_date)
@@ -1217,8 +1264,16 @@ def edit_flow_group_view(request, group_id):
         total_realized = money_to_decimal(total_real)
 
     if is_card_view:
-        card_bill_current = get_card_bill_total(group, start_date)
-        card_bill_next = get_card_next_bill_total(group, start_date)
+        if bill_all is not None:
+            card_bill_current = sum(
+                (t.amount.amount for t in bill_all), Decimal('0.00')
+            ).quantize(Decimal('0.01'))
+            card_bill_next = None if next_copy_exists else sum(
+                (t.amount.amount for t in (next_all or [])), Decimal('0.00')
+            ).quantize(Decimal('0.01'))
+        else:
+            card_bill_current = get_card_bill_total(group, start_date)
+            card_bill_next = get_card_next_bill_total(group, start_date)
         card_has_next_bill = card_bill_next is not None
         direct_ids = {t.id for t in transactions}
         seen_linked_ids = set()
@@ -1251,15 +1306,17 @@ def edit_flow_group_view(request, group_id):
                     if t.realized:
                         total_realized += money_to_decimal(t.amount)
 
+        bill_source = bill_all if bill_all is not None else get_card_bill_transactions(group, start_date)
         bill_transactions = sorted(
-            get_card_bill_transactions(group, start_date),
+            bill_source,
             key=lambda t: (t.date, t.id),
         )
         _append_linked(bill_transactions, 'current')
 
         if card_has_next_bill:
+            next_source = next_all if next_all is not None else get_card_next_bill_transactions(group, start_date)
             next_transactions = sorted(
-                get_card_next_bill_transactions(group, start_date),
+                next_source,
                 key=lambda t: (t.date, t.id),
             )
             _append_linked(next_transactions, 'next')
@@ -1314,6 +1371,7 @@ def edit_flow_group_view(request, group_id):
         'card_has_next_bill': card_has_next_bill,
         'next_bill_tx_ids': next_bill_tx_ids,
         'card_closing_date': closing_date.isoformat() if closing_date else '',
+        'card_edit_default_date': card_edit_default_date,
         'card_next_bill_default_date': max(timezone.localdate(), closing_date + timedelta(days=1)).isoformat() if closing_date else '',
         'can_add_next_bill': can_add_next_bill,
         'card_cycle': card_cycle,
