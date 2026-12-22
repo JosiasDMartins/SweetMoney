@@ -89,6 +89,7 @@ TEMPLATES = [
                 'finances.context_processors.user_timezone_processor',
                 'finances.context_processors.locale_settings',
                 'finances.context_processors.currency_menu',
+                'finances.context_processors.whats_new_processor',
             ],
         },
     },
@@ -597,6 +598,11 @@ CELERY_BEAT_SCHEDULE = {
     'send-daily-notification-emails': {
         'task': 'finances.tasks.send_daily_notification_emails',
         'schedule': crontab(hour=0, minute=0),  # Runs at midnight every day
+    },
+    # Sync experimental Amazon connections daily at 03:30 (v1.9.0)
+    'sync-all-amazon-connections': {
+        'task': 'finances.tasks.sync_all_amazon_connections_task',
+        'schedule': crontab(hour=3, minute=30),
     },
 }
 

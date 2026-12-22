@@ -106,6 +106,9 @@ def copy_previous_period_data(family, old_period_start, new_period_start, new_pe
                 is_credit_card=old_group.is_credit_card,  # Copy credit card flag
                 due_day=old_group.due_day,  # Carry credit card bill day
                 linked_card=new_linked_card,  # Re-point to the card of this period
+                card_last4=old_group.card_last4,
+                card_brand=old_group.card_brand,
+                is_amazon=old_group.is_amazon,
                 closed=False,  # Reset closed status for new period
                 currency=old_group.currency,  # Keep the currency silo (v1.8.0)
                 order=old_group.order

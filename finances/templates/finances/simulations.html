@@ -1,0 +1,285 @@
+{% extends "finances/base.html" %}
+{% load static %}
+{% load i18n %}
+{% load math_filters %}
+
+{% block title %}{% trans "Simulation Mode" %} | SweetMoney{% endblock title %}
+
+{% block content %}
+<div class="p-6 md:p-10 lg:p-12">
+    <div class="max-w-7xl mx-auto">
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <div class="flex items-center gap-3">
+                <div class="h-10 w-10 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 flex items-center justify-center">
+                    <span class="material-symbols-outlined">science</span>
+                </div>
+                <h1 class="text-[#0d171b] dark:text-white text-2xl font-bold tracking-[-0.015em]">{% trans "Simulation Mode" %}</h1>
+            </div>
+            <button type="button" data-sim-action="open-create-modal"
+                class="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors shadow-sm">
+                <span class="material-symbols-outlined text-lg">add_circle</span>
+                <span>{% trans "New Simulation" %}</span>
+            </button>
+        </div>
+
+        <!-- Explanation banner -->
+        <div class="mb-8 rounded-xl border border-blue-200 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/20 p-5">
+            <div class="flex items-start gap-3">
+                <span class="material-symbols-outlined text-blue-600 dark:text-blue-400 shrink-0 mt-0.5">info</span>
+                <div class="space-y-1 text-sm text-blue-900 dark:text-blue-100">
+                    <p class="font-semibold">{% trans "Test hypotheses and budgets without touching your real finances." %}</p>
+                    <p class="text-blue-800 dark:text-blue-200 leading-relaxed">
+                        {% trans "Each simulation is a completely independent sandbox. Changes made here — including expense groups, credit card payments, investment groups, and simulated investment withdrawals — never affect your real dashboard, periods, or investment balances." %}
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Simulations grid (similar to Investments) -->
+        <div id="sim-cards-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {% for item in simulation_cards %}
+            {% with sim=item.simulation s=item.summary_totals sym=item.currency_symbol %}
+            <div id="sim-card-{{ sim.id }}" data-sim-id="{{ sim.id }}"
+                 class="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700 p-5 flex flex-col hover:shadow-md transition-shadow">
+                <div class="flex items-start justify-between gap-2 mb-1">
+                    <h2 class="sim-card-name font-bold text-[#0d171b] dark:text-white text-base leading-snug break-words">{{ sim.name }}</h2>
+                    <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">{{ sim.currency }}</span>
+                </div>
+                <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 flex items-center gap-1">
+                    <span class="material-symbols-outlined text-sm">{% if sim.source_period_start %}content_copy{% else %}note_add{% endif %}</span>
+                    <span>
+                        {% if sim.source_period_start %}
+                            {% blocktrans with label=sim.source_period_label %}Cloned from {{ label }}{% endblocktrans %}
+                        {% else %}
+                            {% trans "Started from scratch" %}
+                        {% endif %}
+                    </span>
+                </p>
+
+                <!-- Summary / Balance -->
+                <div class="rounded-lg bg-slate-50 dark:bg-gray-900/50 border border-gray-100 dark:border-gray-700/70 p-3 mb-4">
+                    <table class="w-full text-xs border-collapse">
+                        <thead>
+                            <tr class="font-semibold text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+                                <th class="pb-1.5 pr-2 text-left font-semibold"></th>
+                                <th class="pb-1.5 pr-2 text-right font-semibold border-r border-gray-200 dark:border-gray-700">{% trans "Est." %}</th>
+                                <th class="pb-1.5 pl-2 text-right font-semibold">{% trans "Real." %}</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td class="py-1 pr-2 text-gray-600 dark:text-gray-300">{% trans "Income" %}</td>
+                                <td class="py-1 pr-2 text-right whitespace-nowrap text-green-600 dark:text-green-400 font-medium border-r border-gray-200 dark:border-gray-700">{{ sym }} {{ s.total_budgeted_income|format_amount }}</td>
+                                <td class="py-1 pl-2 text-right whitespace-nowrap text-green-600 dark:text-green-400 font-medium">{{ sym }} {{ s.total_realized_income|format_amount }}</td>
+                            </tr>
+                            <tr>
+                                <td class="py-1 pr-2 text-gray-600 dark:text-gray-300">{% trans "Expenses" %}</td>
+                                <td class="py-1 pr-2 text-right whitespace-nowrap text-red-600 dark:text-red-400 font-medium border-r border-gray-200 dark:border-gray-700">{{ sym }} {{ s.total_budgeted_expense|format_amount }}</td>
+                                <td class="py-1 pl-2 text-right whitespace-nowrap text-red-600 dark:text-red-400 font-medium">{{ sym }} {{ s.total_realized_expense|format_amount }}</td>
+                            </tr>
+                            <tr class="border-t border-gray-200 dark:border-gray-700 font-bold">
+                                <td class="pt-1.5 pr-2 text-[#0d171b] dark:text-white">{% trans "Result" %}</td>
+                                <td class="pt-1.5 pr-2 text-right whitespace-nowrap border-r border-gray-200 dark:border-gray-700 {% if s.estimated_result >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">{{ sym }} {{ s.estimated_result|format_amount }}</td>
+                                <td class="pt-1.5 pl-2 text-right whitespace-nowrap {% if s.realized_result >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">{{ sym }} {{ s.realized_result|format_amount }}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Actions -->
+                <div class="mt-auto flex items-center gap-2 text-xs">
+                    <a href="{% url 'simulation_dashboard' sim.id %}"
+                        class="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-lg font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors">
+                        <span class="material-symbols-outlined text-sm">open_in_new</span>
+                        <span>{% trans "Open" %}</span>
+                    </a>
+                    <button type="button" data-sim-action="open-rename-modal" data-sim-id="{{ sim.id }}" data-sim-name="{{ sim.name }}"
+                        class="inline-flex items-center justify-center px-2.5 py-2 rounded-lg font-semibold bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
+                        title="{% trans 'Rename' %}" aria-label="{% trans 'Rename' %}">
+                        <span class="material-symbols-outlined text-base">edit</span>
+                    </button>
+                    <button type="button" data-sim-action="open-delete-modal" data-sim-id="{{ sim.id }}" data-sim-name="{{ sim.name }}"
+                        class="inline-flex items-center justify-center px-2.5 py-2 rounded-lg font-semibold bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300 hover:bg-red-200 dark:hover:bg-red-900/60 transition-colors"
+                        title="{% trans 'Delete' %}" aria-label="{% trans 'Delete' %}">
+                        <span class="material-symbols-outlined text-base">delete</span>
+                    </button>
+                </div>
+            </div>
+            {% endwith %}
+            {% empty %}
+            <p id="sim-empty-state" class="col-span-full text-center text-gray-500 dark:text-gray-400 py-8">
+                {% trans "No simulations yet. Use the New Simulation block below to create your first scenario." %}
+            </p>
+            {% endfor %}
+
+            <!-- Fixed Add Simulation Block -->
+            <button type="button" data-sim-action="open-create-modal"
+                class="min-h-[200px] rounded-xl border-2 border-dashed border-gray-300 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500 transition-colors flex flex-col items-center justify-center gap-2 text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 p-6">
+                <span class="material-symbols-outlined text-4xl">add_circle</span>
+                <span class="text-sm font-semibold">{% trans "New Simulation" %}</span>
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- Create Simulation Modal -->
+<div id="sim-create-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="sim-create-modal-title">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80 transition-opacity" data-sim-action="close-modal" data-modal-id="sim-create-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 id="sim-create-modal-title" class="text-lg font-bold text-[#0d171b] dark:text-white flex items-center gap-2">
+                        <span class="material-symbols-outlined text-blue-600 dark:text-blue-400">science</span>
+                        {% trans "New Simulation" %}
+                    </h3>
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-create-modal"
+                        class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                        <span class="material-symbols-outlined">close</span>
+                    </button>
+                </div>
+
+                <div id="sim-create-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+
+                <div class="space-y-4">
+                    <div>
+                        <label for="sim-create-name" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
+                            {% trans "Simulation Name" %}
+                        </label>
+                        <input type="text" id="sim-create-name" maxlength="150"
+                            placeholder="{% trans 'e.g., Travel Budget 2027' %}"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm focus:ring-primary focus:border-primary">
+                    </div>
+
+                    <div>
+                        <label for="sim-create-period" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
+                            {% trans "Source Period to Clone" %}
+                        </label>
+                        <select id="sim-create-period"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm focus:ring-primary focus:border-primary">
+                        </select>
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            {% trans "Copies all groups, cards, and transactions as an independent snapshot, or start from scratch." %}
+                        </p>
+                    </div>
+
+                    <div id="sim-currency-wrapper" class="hidden">
+                        <label for="sim-create-currency" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
+                            {% trans "Currency to Clone" %}
+                        </label>
+                        <select id="sim-create-currency"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm focus:ring-primary focus:border-primary">
+                        </select>
+                        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                            {% trans "Multiple currencies exist for this selection. Choose which dashboard currency to use." %}
+                        </p>
+                    </div>
+                </div>
+
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-create-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">
+                        {% trans "Cancel" %}
+                    </button>
+                    <button type="button" id="sim-create-submit" data-sim-action="submit-create"
+                        class="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors">
+                        {% trans "Create Simulation" %}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Rename Simulation Modal -->
+<div id="sim-rename-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="sim-rename-modal-title">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80 transition-opacity" data-sim-action="close-modal" data-modal-id="sim-rename-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 id="sim-rename-modal-title" class="text-lg font-bold text-[#0d171b] dark:text-white">{% trans "Rename Simulation" %}</h3>
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-rename-modal"
+                        class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                        <span class="material-symbols-outlined">close</span>
+                    </button>
+                </div>
+                <div id="sim-rename-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+                <input type="hidden" id="sim-rename-id">
+                <div>
+                    <label for="sim-rename-name" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">
+                        {% trans "Simulation Name" %}
+                    </label>
+                    <input type="text" id="sim-rename-name" maxlength="150"
+                        class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm focus:ring-primary focus:border-primary">
+                </div>
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-rename-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">
+                        {% trans "Cancel" %}
+                    </button>
+                    <button type="button" data-sim-action="submit-rename"
+                        class="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors">
+                        {% trans "Save" %}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Delete Simulation Confirmation Modal -->
+<div id="sim-delete-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="sim-delete-modal-title">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80 transition-opacity" data-sim-action="close-modal" data-modal-id="sim-delete-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <div class="flex items-start gap-3 mb-4">
+                    <div class="h-10 w-10 rounded-full bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                        <span class="material-symbols-outlined">delete_forever</span>
+                    </div>
+                    <div>
+                        <h3 id="sim-delete-modal-title" class="text-lg font-bold text-[#0d171b] dark:text-white">{% trans "Delete Simulation" %}</h3>
+                        <p class="mt-1 text-sm text-gray-600 dark:text-gray-300">
+                            {% trans "Are you sure you want to permanently delete this simulation?" %}
+                        </p>
+                        <p id="sim-delete-name" class="mt-2 font-semibold text-[#0d171b] dark:text-white"></p>
+                        <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            {% trans "Your real dashboards, periods, and investments will NOT be affected." %}
+                        </p>
+                    </div>
+                </div>
+                <div id="sim-delete-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+                <input type="hidden" id="sim-delete-id">
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-delete-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">
+                        {% trans "Cancel" %}
+                    </button>
+                    <button type="button" data-sim-action="submit-delete"
+                        class="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700 transition-colors">
+                        {% trans "Delete" %}
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}
+
+{% block extra_js %}
+<div id="sim-list-config" class="hidden"
+     data-url-create="{% url 'api_simulations_create' %}"
+     data-active-currency="{{ active_currency }}"></div>
+<script type="application/json" id="sim-clone-options">{{ clone_options_json|safe }}</script>
+<script type="application/json" id="sim-list-i18n">{
+    "startBlank": "{% trans 'Start from scratch (blank)' %}",
+    "nameRequired": "{% trans 'Simulation name is required.' %}",
+    "creating": "{% trans 'Creating...' %}",
+    "createSimulation": "{% trans 'Create Simulation' %}",
+    "networkError": "{% trans 'A server error occurred.' %}",
+    "emptyState": "{% trans 'No simulations yet. Use the New Simulation block below to create your first scenario.' %}"
+}</script>
+<script src="{% static 'finances/js/simulations.js' %}?v=20261222-002" defer></script>
+{% endblock extra_js %}

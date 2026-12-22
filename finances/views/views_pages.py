@@ -88,6 +88,17 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
 
     can_manage = member_role in ['ADMIN', 'PARENT']
     cards_data = []
+    # Count pending Amazon queue items per card identity in one query (v1.9.0)
+    from ..models import AmazonSyncItem
+    amazon_pending_map = {}
+    queue_statuses = ('PENDING_LAST_CLOSED', 'CONFLICT_DUPLICATE', 'CONFLICT_CURRENCY', 'CONFLICT_REFUND')
+    for row in (
+        AmazonSyncItem.objects.filter(family=family, status__in=queue_statuses)
+        .values('target_card_name', 'target_card_currency')
+        .annotate(cnt=Count('id'))
+    ):
+        amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
+
     for card in cards_qs:
         pool_txs = _get_cycle_pool_transactions(card, cycle_start=cycle_start)
         bill_total = get_card_bill_total(
@@ -97,6 +108,10 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
             'id': card.id,
             'name': card.name,
             'due_day': card.due_day,
+            'card_last4': getattr(card, 'card_last4', '') or '',
+            'card_brand': getattr(card, 'card_brand', '') or '',
+            'card_brand_label': card.get_card_brand_display() if getattr(card, 'card_brand', '') else '',
+            'amazon_pending_count': amazon_pending_map.get((card.name, card.currency), 0),
             'is_shared': card.is_shared,
             'closed': card.closed,
             'order': card.order,
@@ -663,6 +678,17 @@ def configuration_view(request):
             'can_delete': can_delete_user(current_member, member),
         })
 
+    credit_cards_for_mapping = []
+    if current_member.role in ('ADMIN', 'PARENT'):
+        credit_cards_for_mapping = list(
+            FlowGroup.objects.filter(
+                family=family,
+                period_start_date=start_date,
+                is_credit_card=True,
+                linked_card__isnull=True,
+            ).order_by('currency', 'name')
+        )
+
     context = {
         'form': form,
         'family': family,
@@ -671,6 +697,8 @@ def configuration_view(request):
         'add_member_form': NewUserAndMemberForm(),
         'is_admin': current_member.role == 'ADMIN',
         'is_parent': current_member.role == 'PARENT',
+        'experimental_amazon_enabled': bool(config.experimental_amazon_enabled),
+        'credit_cards_for_mapping': credit_cards_for_mapping,
         'selected_period': selected_period,
         'start_date': start_date,
         'end_date': end_date,
@@ -895,10 +923,12 @@ def create_flow_group_view(request):
             child_max_budget = money_to_decimal(child_sum)
 
         from ..utils.credit_card_utils import get_card_mode
+        family_cfg = getattr(family, 'configuration', None)
         context = {
             'form': form,
             'is_new': True,
             'card_mode': get_card_mode(family, start_date),
+            'experimental_amazon_enabled': bool(family_cfg and family_cfg.experimental_amazon_enabled),
             'family_members': family_members,
             'current_member': current_member,
             'current_user_id': request.user.id,
@@ -912,7 +942,7 @@ def create_flow_group_view(request):
         return context
 
     if request.method == 'POST':
-        form = FlowGroupForm(request.POST, family=family, period=start_date)
+        form = FlowGroupForm(request.POST, family=family, period=start_date, currency=active_currency)
         if form.is_valid():
             flow_group = form.save(commit=False)
             flow_group.family = family
@@ -1085,6 +1115,9 @@ def edit_flow_group_view(request, group_id):
             post_data = request.POST.copy()
             post_data['budgeted_amount'] = '0.00'
             if is_card_bill_locked(group, family, start_date) and not allow_closed_edit:
+                # Disabled inputs (name, due_day) are omitted by browsers on POST; restore them
+                # so users can still update card_brand / card_last4 on a locked bill.
+                post_data['name'] = group.name
                 post_data['due_day'] = '' if group.due_day is None else str(group.due_day)
             form = FlowGroupForm(post_data, instance=group, family=family, period=start_date)
         else:
@@ -1168,6 +1201,18 @@ def edit_flow_group_view(request, group_id):
                     currency=group_currency,
                     bill_month=current_period,
                 ).update(card_name=new_name)
+
+            if is_card_view:
+                FlowGroup.objects.filter(
+                    family=family,
+                    name=flow_group.name,
+                    currency=group_currency,
+                    is_credit_card=True,
+                    linked_card__isnull=True,
+                ).exclude(id=flow_group.id).update(
+                    card_last4=flow_group.card_last4,
+                    card_brand=flow_group.card_brand,
+                )
 
             # RESTORE: If current user was in assigned_members but was removed, add them back
             # This can happen when the current user (non-owner) edits the group and their
@@ -1348,12 +1393,44 @@ def edit_flow_group_view(request, group_id):
     group_currency = group.currency or get_period_currency(family, start_date)
     currency_symbol = get_currency_symbol(group_currency)
 
+    # Experimental Amazon integration context (v1.9.0)
+    family_cfg = getattr(family, 'configuration', None)
+    experimental_amazon_enabled = bool(family_cfg and family_cfg.experimental_amazon_enabled)
+    amazon_credit_summary = None
+    amazon_grand_conference_total = Decimal('0.00')
+    amazon_queue_items = []
+    if group.is_amazon:
+        from ..utils.amazon_conference_utils import build_amazon_flowgroup_credit_summary
+        amazon_credit_summary = build_amazon_flowgroup_credit_summary(
+            family, start_date, group_currency
+        )
+        amazon_grand_conference_total = (
+            Decimal(str(total_estimated))
+            + amazon_credit_summary['this_period_credit_total']
+            + amazon_credit_summary['next_period_total']
+        ).quantize(Decimal('0.01'))
+    if is_card_view:
+        from ..models import AmazonSyncItem
+        queue_statuses = ('PENDING_LAST_CLOSED', 'CONFLICT_DUPLICATE', 'CONFLICT_CURRENCY', 'CONFLICT_REFUND')
+        amazon_queue_items = list(
+            AmazonSyncItem.objects.filter(
+                family=family,
+                target_card_name=group.name,
+                target_card_currency=group.currency,
+                status__in=queue_statuses,
+            ).select_related('possible_duplicate_transaction').order_by('-transaction_date', '-id')
+        )
+
     context = {
         'form': form,
         'is_new': False,
         'is_card_view': is_card_view,
         'is_bill_locked': is_bill_locked,
         'card_mode': card_mode,
+        'experimental_amazon_enabled': experimental_amazon_enabled,
+        'amazon_credit_summary': amazon_credit_summary,
+        'amazon_grand_conference_total': amazon_grand_conference_total,
+        'amazon_queue_items': amazon_queue_items,
         'flow_group': group,
         'flow_group_owner': group.owner,  # Owner of the FlowGroup
         'transactions': transactions,
@@ -1977,3 +2054,28 @@ def edit_shop_list_view(request, list_id):
     start_date = timezone.localdate()
     context.update(get_base_template_context(family, None, start_date))
     return render(request, 'finances/ShopLists.html', context)
+
+
+@login_required
+def whats_new_view(request):
+    """Dedicated mobile-first What's New page showing release tutorials (v1.9.0)."""
+    from ..whats_new_content import get_all_releases_for_user, get_latest_whats_new_version
+
+    family, current_member, _unused = get_family_context(request.user)
+    role = current_member.role if current_member else 'PARENT'
+    all_releases = get_all_releases_for_user(role)
+
+    requested_version = (request.GET.get('version') or get_latest_whats_new_version()).strip()
+    selected_release = next((r for r in all_releases if r['version'] == requested_version), None)
+    if selected_release is None and all_releases:
+        selected_release = all_releases[0]
+
+    context = {
+        'all_releases': all_releases,
+        'selected_release': selected_release,
+        'current_member': current_member,
+    }
+    if family:
+        from django.utils import timezone
+        context.update(get_base_template_context(family, None, timezone.localdate()))
+    return render(request, 'finances/whats_new.html', context)

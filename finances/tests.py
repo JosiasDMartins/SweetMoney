@@ -2534,4 +2534,983 @@ class PtBrNumericLocalizationTest(TestCase):
         self.assertIn('value="2.224,50"', html)
 
 
+class FiniteRecurrenceAndCardIdTest(TestCase):
+    """Tests for v1.9.0 finite recurrences and credit card identifiers."""
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        from finances.models import SystemVersion
+        SystemVersion.set_version(VERSION)
+        self.user = User.objects.create_user(username='recuser', email='rec@example.com', password='pw')
+        self.family = Family.objects.create(name='Rec Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='CAD', card_cycle_start=None
+        )
+        self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='PARENT')
+        self.client.force_login(self.user)
+
+    def test_finite_recurrence_stops_at_total(self):
+        """recurrence_total=3 replicates 1/3 -> 2/3 -> 3/3 and stops before period 4; 0 stays indefinite."""
+        from finances.recurring_utils import ensure_recurring_data_for_period, invalidate_recurring_cache
+
+        p1, p2, p3, p4 = date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1), date(2026, 4, 1)
+        card = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Main Visa',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=p1, currency='CAD', is_credit_card=True, is_recurring=True,
+            due_day=20, card_last4='4321', card_brand='VISA',
+        )
+        Transaction.objects.create(
+            flow_group=card, member=self.member, description='Laptop 1/3',
+            amount=Money('200.00', 'CAD'), date=date(2026, 1, 10),
+            is_fixed=True, recurrence_total=3, recurrence_current=1,
+        )
+        Transaction.objects.create(
+            flow_group=card, member=self.member, description='Netflix',
+            amount=Money('20.00', 'CAD'), date=date(2026, 1, 10),
+            is_fixed=True, recurrence_total=0, recurrence_current=0,
+        )
+
+        invalidate_recurring_cache(self.family.id)
+        ensure_recurring_data_for_period(self.family, p2)
+        c2 = FlowGroup.objects.get(family=self.family, name='Main Visa', period_start_date=p2)
+        self.assertEqual(c2.card_last4, '4321')
+        self.assertEqual(c2.card_brand, 'VISA')
+        t2 = c2.transactions.get(description='Laptop 1/3')
+        self.assertEqual((t2.recurrence_current, t2.recurrence_total), (2, 3))
+
+        invalidate_recurring_cache(self.family.id)
+        ensure_recurring_data_for_period(self.family, p3)
+        c3 = FlowGroup.objects.get(family=self.family, name='Main Visa', period_start_date=p3)
+        t3 = c3.transactions.get(description='Laptop 1/3')
+        self.assertEqual((t3.recurrence_current, t3.recurrence_total), (3, 3))
+
+        invalidate_recurring_cache(self.family.id)
+        ensure_recurring_data_for_period(self.family, p4)
+        c4 = FlowGroup.objects.get(family=self.family, name='Main Visa', period_start_date=p4)
+        self.assertFalse(c4.transactions.filter(description='Laptop 1/3').exists())
+        self.assertTrue(c4.transactions.filter(description='Netflix').exists())
+
+    def test_next_bill_rollover_preserves_installment_one(self):
+        """Post-closing 1/10 moves in-place as 1/10 to the next period instead of becoming 2/10."""
+        from finances.recurring_utils import ensure_recurring_data_for_period, invalidate_recurring_cache
+
+        p1, p2 = date(2026, 1, 1), date(2026, 2, 1)
+        card = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Scotia',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=p1, currency='CAD', is_credit_card=True, is_recurring=True,
+            due_day=15,
+        )
+        tx = Transaction.objects.create(
+            flow_group=card, member=self.member, description='Phone',
+            amount=Money('100.00', 'CAD'), date=date(2026, 1, 20),
+            is_fixed=True, recurrence_total=10, recurrence_current=1,
+        )
+        invalidate_recurring_cache(self.family.id)
+        ensure_recurring_data_for_period(self.family, p2)
+        tx.refresh_from_db()
+        c2 = FlowGroup.objects.get(family=self.family, name='Scotia', period_start_date=p2)
+        self.assertEqual(tx.flow_group_id, c2.id)
+        self.assertEqual((tx.recurrence_current, tx.recurrence_total), (1, 10))
+        self.assertEqual(c2.transactions.filter(description='Phone').count(), 1)
+
+    def test_card_identifier_ajax_validation_and_propagation(self):
+        """create/update credit card validates 4 digits and propagates identifiers across periods."""
+        import json
+        from finances.utils.period_utils import get_current_period_dates
+
+        cur_start, _, _ = get_current_period_dates(self.family)
+        bad_resp = self.client.post(
+            reverse('create_credit_card_ajax'),
+            data=json.dumps({'name': 'Bad Card', 'due_day': 15, 'card_last4': '12a'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+        ok_resp = self.client.post(
+            reverse('create_credit_card_ajax'),
+            data=json.dumps({'name': 'Good Card', 'due_day': 15, 'card_last4': '9876', 'card_brand': 'MASTERCARD'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        card_data = ok_resp.json()['credit_card']
+        self.assertEqual(card_data['card_last4'], '9876')
+        self.assertEqual(card_data['card_brand'], 'MASTERCARD')
+
+        next_start = date(cur_start.year + (1 if cur_start.month == 12 else 0), 1 if cur_start.month == 12 else cur_start.month + 1, 1)
+        future_card = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Good Card',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=next_start, currency='CAD', is_credit_card=True, is_recurring=True, due_day=15,
+        )
+        upd_resp = self.client.post(
+            reverse('update_credit_card_ajax'),
+            data=json.dumps({
+                'credit_card_id': card_data['id'],
+                'name': 'Good Card',
+                'due_day': 15,
+                'card_last4': '1111',
+                'card_brand': 'VISA',
+                'source': 'bill_edit',
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(upd_resp.status_code, 200)
+        future_card.refresh_from_db()
+        self.assertEqual(future_card.card_last4, '1111')
+        self.assertEqual(future_card.card_brand, 'VISA')
+
+
+class AmazonFlowGroupConferenceTest(TestCase):
+    """Tests for v1.9.0 Amazon FlowGroup validation and credit-card conference aggregation."""
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        from finances.models import SystemVersion
+        SystemVersion.set_version(VERSION)
+        self.user = User.objects.create_user(username='amzfg', email='amzfg@example.com', password='pw')
+        self.family = Family.objects.create(name='Amazon FG Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='CAD',
+            card_cycle_start=None, experimental_amazon_enabled=True,
+        )
+        self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='PARENT')
+        self.client.force_login(self.user)
+
+    def test_amazon_flowgroup_uniqueness_and_mutual_exclusion(self):
+        from finances.forms import FlowGroupForm
+
+        p1 = date(2026, 3, 1)
+        f_bad = FlowGroupForm(
+            data={'name': 'Bad', 'budgeted_amount': '0.00', 'is_amazon': True, 'is_credit_card': True},
+            family=self.family, period=p1, currency='CAD',
+        )
+        self.assertFalse(f_bad.is_valid())
+        self.assertIn('is_amazon', f_bad.errors)
+
+        FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Amazon Debit',
+            group_type='EXPENSE_MAIN', budgeted_amount=Money('100.00', 'CAD'),
+            period_start_date=p1, currency='CAD', is_amazon=True,
+        )
+        f_dup = FlowGroupForm(
+            data={'name': 'Amazon 2', 'budgeted_amount': '0.00', 'is_amazon': True},
+            family=self.family, period=p1, currency='CAD',
+        )
+        self.assertFalse(f_dup.is_valid())
+        self.assertIn('is_amazon', f_dup.errors)
+
+        # Different currency silo is allowed
+        f_usd = FlowGroupForm(
+            data={'name': 'Amazon USD', 'budgeted_amount': '0.00', 'is_amazon': True},
+            family=self.family, period=p1, currency='USD',
+        )
+        self.assertTrue(f_usd.is_valid(), f_usd.errors)
+
+    def test_conference_splits_paid_current_and_next_bill_without_double_counting(self):
+        from finances.models import AmazonConnection, AmazonSyncItem, CreditCardBillPayment
+        from finances.utils.amazon_conference_utils import build_amazon_flowgroup_credit_summary
+
+        p_prev = date(2026, 2, 1)
+        p_curr = date(2026, 3, 1)
+        conn = AmazonConnection.objects.create(
+            family=self.family, member=self.member, label='Amazon CA',
+            amazon_domain='amazon.ca', currency='CAD',
+        )
+        amz_group = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Amazon',
+            group_type='EXPENSE_MAIN', budgeted_amount=Money('300.00', 'CAD'),
+            period_start_date=p_curr, currency='CAD', is_amazon=True,
+        )
+        Transaction.objects.create(
+            flow_group=amz_group, member=self.member, description='Amazon Debit Item',
+            amount=Money('50.00', 'CAD'), date=date(2026, 3, 5), realized=True,
+        )
+
+        card_prev = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Visa CAD',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=p_prev, currency='CAD', is_credit_card=True, is_recurring=True, due_day=15,
+        )
+        card_curr = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Visa CAD',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=p_curr, currency='CAD', is_credit_card=True, is_recurring=True, due_day=15,
+        )
+
+        tx_paid = Transaction.objects.create(
+            flow_group=card_prev, member=self.member, description='Amazon: Book',
+            amount=Money('30.00', 'CAD'), date=date(2026, 2, 10), realized=True,
+        )
+        tx_open = Transaction.objects.create(
+            flow_group=card_curr, member=self.member, description='Amazon: Mouse',
+            amount=Money('70.00', 'CAD'), date=date(2026, 3, 10), realized=True,
+        )
+        tx_next = Transaction.objects.create(
+            flow_group=card_curr, member=self.member, description='Amazon: Keyboard',
+            amount=Money('120.00', 'CAD'), date=date(2026, 3, 20), realized=True,
+        )
+        CreditCardBillPayment.objects.create(
+            family=self.family, card_name='Visa CAD', currency='CAD',
+            bill_month=p_prev, amount=Decimal('30.00'), paid_in_period=p_curr, paid_by=self.user,
+        )
+
+        for idx, (tx, ord_no) in enumerate([(tx_paid, '111'), (tx_open, '222'), (tx_next, '333')]):
+            AmazonSyncItem.objects.create(
+                connection=conn, family=self.family, external_key=f'k-{idx}',
+                order_number=ord_no, transaction_date=tx.date, amount=tx.amount.amount,
+                currency='CAD', target_card_name='Visa CAD', target_card_currency='CAD',
+                matched_flow_group=tx.flow_group, linked_transaction=tx, status='IMPORTED',
+            )
+
+        summary = build_amazon_flowgroup_credit_summary(self.family, p_curr, 'CAD')
+        self.assertEqual(summary['paid_in_period_total'], Decimal('30.00'))
+        self.assertEqual(summary['current_bill_total'], Decimal('70.00'))
+        self.assertEqual(summary['this_period_credit_total'], Decimal('100.00'))
+        self.assertEqual(summary['next_period_total'], Decimal('120.00'))
+        self.assertEqual(summary['credit_payable_total'], Decimal('190.00'))
+
+        # FlowGroup page renders disclaimer banner and totals without adding credit items to debit total
+        resp = self.client.get(reverse('edit_flow_group', args=[amz_group.id]))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context['amazon_grand_conference_total'], Decimal('270.00'))
+        html = resp.content.decode('utf-8')
+        self.assertIn('amazon-credit-conference-panel', html)
+        self.assertIn('Does NOT affect balance twice', html)
+        self.assertIn('Informational only', html)
+        self.assertIn('Amazon Credit Payable', html)
+        self.assertIn('Total Amazon', html)
+        self.assertEqual(amz_group.transactions.count(), 1)
+
+
+class AmazonIntegrationEngineTest(TestCase):
+    """Tests for Phase 4 Amazon parsers, crypto, matcher, refund handling, and backup secret stripping."""
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        from finances.models import SystemVersion, AmazonConnection
+        SystemVersion.set_version(VERSION)
+        self.user = User.objects.create_user(username='amzeng', email='amzeng@example.com', password='pw')
+        self.family = Family.objects.create(name='Amazon Engine Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='CAD',
+            card_cycle_start=None, experimental_amazon_enabled=True,
+        )
+        self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='PARENT')
+        self.conn_ca = AmazonConnection.objects.create(
+            family=self.family, member=self.member, label='Amazon CA',
+            amazon_domain='amazon.ca', currency='CAD',
+        )
+        self.conn_br = AmazonConnection.objects.create(
+            family=self.family, member=self.member, label='Amazon BR',
+            amazon_domain='amazon.com.br', currency='BRL',
+        )
+
+    def test_pt_br_parsers_and_installments(self):
+        from finances.integrations.amazon.locales.pt_br import (
+            extract_installments, parse_brl_amount, parse_pt_br_date,
+        )
+        self.assertEqual(parse_brl_amount('R$ 1.234,56'), Decimal('1234.56'))
+        self.assertEqual(parse_pt_br_date('20 de dezembro de 2026'), date(2026, 12, 20))
+        self.assertEqual(extract_installments('em 10x de R$ 50,00 sem juros'), (10, Decimal('50.00')))
+        self.assertEqual(extract_installments('Parcelado em 3x', total_amount=Decimal('300.00')), (3, Decimal('100.00')))
+        self.assertEqual(extract_installments('À vista no Pix'), (0, None))
+
+    def test_payment_parser_multi_region(self):
+        from finances.integrations.amazon.payment_parser import parse_payment_method
+
+        ca = parse_payment_method('Visa ending in 4321', 'amazon.ca')
+        self.assertEqual((ca['brand'], ca['last4']), ('VISA', '4321'))
+        br = parse_payment_method('Mastercard terminando em 9876', 'amazon.com.br')
+        self.assertEqual((br['brand'], br['last4']), ('MASTERCARD', '9876'))
+        pix = parse_payment_method('Pix', 'amazon.com.br')
+        self.assertEqual(pix['hint_type'], 'DEBIT')
+        gc = parse_payment_method('Gift Card Balance', 'amazon.com')
+        self.assertEqual(gc['hint_type'], 'GIFT_CARD')
+
+    def test_crypto_roundtrip_or_graceful_error(self):
+        from finances.integrations.amazon.crypto import CRYPTO_AVAILABLE, decrypt_secret, encrypt_secret
+
+        if CRYPTO_AVAILABLE:
+            token = encrypt_secret('super-secret-cookie')
+            self.assertNotEqual(token, 'super-secret-cookie')
+            self.assertEqual(decrypt_secret(token), 'super-secret-cookie')
+        else:
+            with self.assertRaises(RuntimeError):
+                encrypt_secret('super-secret-cookie')
+
+    def test_sync_routing_installments_conflicts_and_refund_removal(self):
+        from finances.integrations.amazon.sync import process_normalized_transactions
+        from finances.models import AmazonSyncItem, CreditCardBillPayment
+        from finances.utils.period_utils import get_current_period_dates
+        from datetime import timedelta
+
+        cur_start, _, _ = get_current_period_dates(self.family)
+        prev_start, _, _ = get_current_period_dates(self.family, (cur_start - timedelta(days=1)).isoformat())
+
+        card_prev = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Main Visa',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=prev_start, currency='CAD', is_credit_card=True,
+            is_recurring=True, due_day=15, card_last4='4321', card_brand='VISA',
+        )
+        card_curr = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Main Visa',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=cur_start, currency='CAD', is_credit_card=True,
+            is_recurring=True, due_day=15, card_last4='4321', card_brand='VISA',
+        )
+        CreditCardBillPayment.objects.create(
+            family=self.family, card_name='Main Visa', currency='CAD',
+            bill_month=prev_start, amount=Decimal('0.00'), paid_in_period=cur_start, paid_by=self.user,
+        )
+        amz_debit = FlowGroup.objects.create(
+            family=self.family, owner=self.user, name='Amazon',
+            group_type='EXPENSE_MAIN', budgeted_amount=Money('200.00', 'CAD'),
+            period_start_date=cur_start, currency='CAD', is_amazon=True,
+        )
+        # Existing manual transaction for duplicate detection
+        Transaction.objects.create(
+            flow_group=card_curr, member=self.member, description='Manual Amz',
+            amount=Money('45.00', 'CAD'), date=cur_start + timedelta(days=3), realized=True,
+        )
+
+        # Open bill date (past closing day if today > 15, otherwise within current cycle)
+        open_tx_date = cur_start + timedelta(days=16)
+
+        raw_txs = [
+            # 1. Open bill purchase -> IMPORTED as 3x installment
+            {
+                'order_number': 'ORD-OPEN-1',
+                'transaction_date': open_tx_date,
+                'amount': Decimal('300.00'),
+                'currency': 'CAD',
+                'is_refund': False,
+                'raw_payment_method': 'Visa ending in 4321',
+                'parsed_brand': 'VISA',
+                'parsed_last4': '4321',
+                'hint_type': 'CREDIT',
+                'items_summary': 'Monitor Stand',
+                'installments_total': 3,
+                'installment_amount': Decimal('100.00'),
+            },
+            # 2. Last closed bill purchase -> PENDING_LAST_CLOSED
+            {
+                'order_number': 'ORD-CLOSED-1',
+                'transaction_date': prev_start + timedelta(days=5),
+                'amount': Decimal('25.00'),
+                'currency': 'CAD',
+                'is_refund': False,
+                'raw_payment_method': 'Visa ending in 4321',
+                'parsed_brand': 'VISA',
+                'parsed_last4': '4321',
+                'hint_type': 'CREDIT',
+                'items_summary': 'USB Cable',
+                'installments_total': 0,
+                'installment_amount': None,
+            },
+            # 3. Manual duplicate -> CONFLICT_DUPLICATE
+            {
+                'order_number': 'ORD-DUP-1',
+                'transaction_date': cur_start + timedelta(days=4),
+                'amount': Decimal('45.00'),
+                'currency': 'CAD',
+                'is_refund': False,
+                'raw_payment_method': 'Visa ending in 4321',
+                'parsed_brand': 'VISA',
+                'parsed_last4': '4321',
+                'hint_type': 'CREDIT',
+                'items_summary': 'Duplicate Item',
+                'installments_total': 0,
+                'installment_amount': None,
+            },
+            # 4. Debit purchase -> IMPORTED into Amazon debit FlowGroup
+            {
+                'order_number': 'ORD-DEBIT-1',
+                'transaction_date': cur_start + timedelta(days=2),
+                'amount': Decimal('19.99'),
+                'currency': 'CAD',
+                'is_refund': False,
+                'raw_payment_method': 'Interac Debit',
+                'parsed_brand': '',
+                'parsed_last4': '',
+                'hint_type': 'DEBIT',
+                'items_summary': 'Book',
+                'installments_total': 0,
+                'installment_amount': None,
+            },
+            # 5. Currency mismatch -> CONFLICT_CURRENCY
+            {
+                'order_number': 'ORD-USD-1',
+                'transaction_date': cur_start + timedelta(days=2),
+                'amount': Decimal('10.00'),
+                'currency': 'USD',
+                'is_refund': False,
+                'raw_payment_method': 'Visa ending in 4321',
+                'parsed_brand': 'VISA',
+                'parsed_last4': '4321',
+                'hint_type': 'CREDIT',
+                'items_summary': 'Foreign',
+                'installments_total': 0,
+                'installment_amount': None,
+            },
+        ]
+        summary = process_normalized_transactions(self.conn_ca, raw_txs, actor_user=self.user)
+        self.assertEqual(summary['imported'], 2)
+        self.assertEqual(summary['queued_last_closed'], 1)
+        self.assertEqual(summary['conflicts'], 2)
+
+        open_item = AmazonSyncItem.objects.get(order_number='ORD-OPEN-1')
+        self.assertEqual(open_item.status, 'IMPORTED')
+        self.assertEqual(open_item.linked_transaction.amount.amount, Decimal('100.00'))
+        self.assertEqual((open_item.linked_transaction.recurrence_current, open_item.linked_transaction.recurrence_total), (1, 3))
+        self.assertTrue(open_item.linked_transaction.is_fixed)
+        self.assertEqual(amz_debit.transactions.count(), 1)
+
+        # Full refund on open bill removes transaction automatically
+        refund_summary = process_normalized_transactions(self.conn_ca, [{
+            'order_number': 'ORD-OPEN-1',
+            'transaction_date': open_tx_date + timedelta(days=1),
+            'amount': Decimal('300.00'),
+            'currency': 'CAD',
+            'is_refund': True,
+            'raw_payment_method': 'Visa ending in 4321',
+            'parsed_brand': 'VISA',
+            'parsed_last4': '4321',
+            'hint_type': 'CREDIT',
+            'items_summary': 'Monitor Stand',
+        }], actor_user=self.user)
+        self.assertEqual(refund_summary['refunded'], 1)
+        open_item.refresh_from_db()
+        self.assertEqual(open_item.status, 'REFUNDED')
+        self.assertIsNone(open_item.linked_transaction)
+
+    def test_json_backup_strips_amazon_secrets(self):
+        import json
+        from pathlib import Path
+        from finances.utils.db_utils_json import create_family_json_backup
+
+        self.conn_ca.encrypted_cookies = 'SECRET-COOKIE-TOKEN'
+        self.conn_ca.encrypted_password = 'SECRET-PASSWORD-TOKEN'
+        self.conn_ca.save()
+
+        result = create_family_json_backup(self.family.id)
+        self.assertTrue(result['success'], result)
+        backup_path = Path(result['backup_path'])
+        try:
+            content = backup_path.read_text(encoding='utf-8')
+            self.assertNotIn('SECRET-COOKIE-TOKEN', content)
+            self.assertNotIn('SECRET-PASSWORD-TOKEN', content)
+            parsed = json.loads(content)
+            conn_objs = [o for o in parsed['objects'] if o['model'] == 'finances.amazonconnection']
+            self.assertEqual(len(conn_objs), 2)
+            self.assertEqual(conn_objs[0]['fields']['encrypted_cookies'], '')
+        finally:
+            if backup_path.exists():
+                backup_path.unlink()
+
+    def test_amazon_io_adapter_and_challenge_handling(self):
+        """_SweetMoneyAmazonIO supplies OTP once and auth/client handle challenges cleanly."""
+        from unittest.mock import MagicMock, patch
+        from django.core.cache import cache
+        from finances.integrations.amazon import auth as amz_auth
+
+        io_adapter = amz_auth._SweetMoneyAmazonIO(otp_code='123456')
+        self.assertEqual(
+            io_adapter.prompt('Choose where you would like your one-time passcode sent', type=int, choices=['1: Email', '2: SMS']),
+            1,
+        )
+        self.assertEqual(io_adapter.prompt('Enter OTP'), '123456')
+        with self.assertRaises(amz_auth._InteractiveChallengeError) as otp_exc:
+            io_adapter.prompt('Enter OTP again')
+        self.assertEqual(otp_exc.exception.challenge_type, 'OTP_REQUIRED')
+
+        with self.assertRaises(amz_auth._InteractiveChallengeError) as cap_exc:
+            io_adapter.prompt('Please solve the CAPTCHA puzzle')
+        self.assertEqual(cap_exc.exception.challenge_type, 'CAPTCHA_REQUIRED')
+
+        # test_connection handles _InteractiveChallengeError cleanly without NameError
+        self.conn_ca.encrypted_cookies = amz_auth.encrypt_secret(
+            '[{"name": "session-id", "value": "abc", "domain": ".amazon.ca"}]'
+        )
+        self.conn_ca.save(update_fields=['encrypted_cookies'])
+        fake_session = MagicMock()
+        fake_session.check_session.side_effect = amz_auth._InteractiveChallengeError('OTP_REQUIRED', 'OTP')
+        with patch.object(amz_auth, '_try_import_amazonorders', return_value=(object, object, object)), \
+             patch.object(amz_auth, 'build_amazon_session', return_value=(fake_session, object())):
+            res_otp = amz_auth.test_connection(self.conn_ca)
+        self.assertEqual(res_otp['status'], 'AUTH_EXPIRED')
+
+        fake_session.check_session.side_effect = amz_auth._InteractiveChallengeError('CAPTCHA_REQUIRED', 'CAPTCHA')
+        with patch.object(amz_auth, '_try_import_amazonorders', return_value=(object, object, object)), \
+             patch.object(amz_auth, 'build_amazon_session', return_value=(fake_session, object())):
+            res_cap = amz_auth.test_connection(self.conn_ca)
+        self.assertEqual(res_cap['status'], 'CAPTCHA_REQUIRED')
+
+        # submit_otp_challenge handles _InteractiveChallengeError cleanly without NameError
+        token = 'test-otp-token'
+        cache.set(
+            f'{amz_auth.OTP_CACHE_PREFIX}{token}',
+            {
+                'connection_id': self.conn_ca.id,
+                'email_enc': amz_auth.encrypt_secret('a@b.com'),
+                'password_enc': amz_auth.encrypt_secret('pw'),
+                'save_credentials': False,
+            },
+            timeout=60,
+        )
+        fake_otp_session = MagicMock()
+        fake_otp_session.login.side_effect = amz_auth._InteractiveChallengeError('OTP_REQUIRED', 'Bad OTP')
+        with patch.object(amz_auth, 'build_amazon_session', return_value=(fake_otp_session, object())):
+            otp_res = amz_auth.submit_otp_challenge(self.conn_ca, token, '000000')
+        self.assertEqual(otp_res['status'], 'OTP_REQUIRED')
+        self.assertEqual(otp_res['challenge_token'], token)
+
+        fake_otp_session.login.side_effect = amz_auth._InteractiveChallengeError('CAPTCHA_REQUIRED', 'CAPTCHA')
+        with patch.object(amz_auth, 'build_amazon_session', return_value=(fake_otp_session, object())):
+            otp_cap_res = amz_auth.submit_otp_challenge(self.conn_ca, token, '000000')
+        self.assertEqual(otp_cap_res['status'], 'CAPTCHA_REQUIRED')
+
+    def test_server_side_auto_relogin_and_cookie_refresh(self):
+        """Expired sessions auto-relogin via stored credentials/TOTP and persist refreshed cookies."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from finances.integrations.amazon import auth as amz_auth
+        from finances.integrations.amazon import sync as amz_sync
+        from finances.integrations.amazon.client import AmazonAuthExpiredError
+
+        amz_auth.save_encrypted_credentials(
+            self.conn_ca,
+            email='user@example.com',
+            password='secret-password',
+            otp_secret='JBSWY3DPEHPK3PXP',
+        )
+
+        # Cookie refresh writes extracted cookies back to encrypted_cookies
+        fake_cookie = SimpleNamespace(name='session-id', value='fresh-123', domain='.amazon.ca', path='/', secure=True)
+        fake_session = SimpleNamespace(session=SimpleNamespace(cookies=[fake_cookie]))
+        count = amz_auth.refresh_connection_cookies(self.conn_ca, fake_session)
+        self.assertEqual(count, 1)
+        self.conn_ca.refresh_from_db()
+        self.assertEqual(amz_auth.get_decrypted_cookies(self.conn_ca)[0]['value'], 'fresh-123')
+
+        # Auto-relogin succeeds and retries fetch once
+        with patch.object(
+            amz_sync,
+            'fetch_amazon_transactions',
+            side_effect=[AmazonAuthExpiredError('expired'), []],
+        ) as mock_fetch, patch.object(
+            amz_sync,
+            'reauthenticate_from_stored_credentials',
+            return_value={'status': 'OK', 'cookies_count': 3},
+        ):
+            res = amz_sync.sync_amazon_connection(self.conn_ca)
+        self.assertEqual(res['status'], 'OK')
+        self.assertTrue(res.get('reauthenticated'))
+        self.assertEqual(mock_fetch.call_count, 2)
+
+        # OTP challenge during auto-relogin sets OTP_REQUIRED clearly
+        with patch.object(
+            amz_sync,
+            'fetch_amazon_transactions',
+            side_effect=AmazonAuthExpiredError('expired'),
+        ), patch.object(
+            amz_sync,
+            'reauthenticate_from_stored_credentials',
+            return_value={'status': 'OTP_REQUIRED', 'error': 'OTP needed'},
+        ):
+            res_otp = amz_sync.sync_amazon_connection(self.conn_ca)
+        self.assertEqual(res_otp['status'], 'OTP_REQUIRED')
+        self.conn_ca.refresh_from_db()
+        self.assertEqual(self.conn_ca.last_sync_status, 'OTP_REQUIRED')
+
+    def test_build_amazon_session_registers_playwright_forms(self):
+        """build_amazon_session registers headless Playwright JS challenge forms when installed."""
+        from finances.integrations.amazon import auth as amz_auth
+
+        self.conn_ca.encrypted_cookies = amz_auth.encrypt_secret(
+            '[{"name": "stale", "value": "1", "domain": ".amazon.ca"}]'
+        )
+        self.conn_ca.save(update_fields=['encrypted_cookies'])
+        session, config = amz_auth.build_amazon_session(self.conn_ca, load_existing_cookies=False)
+        self.assertEqual(config.browser, 'chromium')
+        self.assertEqual(config.request_timeout, 30)
+        self.assertEqual(len(list(session.session.cookies)), 0)
+        self.assertIn(
+            'amazonauth.contrib.browser.playwright.PlaywrightAcicForm',
+            config.auth_forms_classes,
+        )
+        self.assertIn(
+            'amazonauth.contrib.browser.playwright.PlaywrightJSAuthForm',
+            config.auth_forms_classes,
+        )
+        form_names = [type(f).__name__ for f in session.auth_forms]
+        self.assertIn('PlaywrightAcicForm', form_names)
+        self.assertIn('PlaywrightJSAuthForm', form_names)
+        self.assertLess(form_names.index('PlaywrightAcicForm'), form_names.index('AcicAuthBlocker'))
+        self.assertLess(form_names.index('PlaywrightJSAuthForm'), form_names.index('JSAuthBlocker'))
+        self.assertEqual(
+            amz_auth._detect_challenge_type('Timed out waiting for the JavaScript challenge'),
+            'CAPTCHA_REQUIRED',
+        )
+
+        # Stored auth cookies (amazon.ca requires x-acbca) must set is_authenticated=True so get_transactions() doesn't re-login
+        self.conn_ca.encrypted_cookies = amz_auth.encrypt_secret(
+            '[{"name": "x-acbca", "value": "tok", "domain": ".amazon.ca"}, '
+            '{"name": "at-acbca", "value": "at", "domain": ".amazon.ca"}, '
+            '{"name": "session-id", "value": "sid", "domain": ".amazon.ca"}]'
+        )
+        self.conn_ca.save(update_fields=['encrypted_cookies'])
+        session_with_cookies, _ = amz_auth.build_amazon_session(self.conn_ca, load_existing_cookies=True)
+        self.assertTrue(session_with_cookies.auth_cookies_stored())
+        self.assertTrue(session_with_cookies.is_authenticated)
+
+    def test_normalize_cookies_universal_formats(self):
+        """normalize_cookies_payload accepts JSON, bash/cmd cURL, cookies.txt, and raw Cookie header."""
+        from finances.integrations.amazon.auth import normalize_cookies_payload
+
+        # 1. Cookie-Editor JSON array
+        j = normalize_cookies_payload('[{"name": "session-id", "value": "000", "domain": ".amazon.ca"}]', 'amazon.ca')
+        self.assertEqual((j[0]['name'], j[0]['value']), ('session-id', '000'))
+
+        # 2. Bash Copy as cURL
+        bash_curl = "curl 'https://www.amazon.ca/' -H 'cookie: session-id=111; at-acbca=222'"
+        b = normalize_cookies_payload(bash_curl, 'amazon.ca')
+        self.assertEqual({c['name']: c['value'] for c in b}, {'session-id': '111', 'at-acbca': '222'})
+
+        # 3. Windows cmd Copy as cURL
+        cmd_curl = 'curl "https://www.amazon.ca/" -b ^"session-id=333; ubid-acbca=444^"'
+        w = normalize_cookies_payload(cmd_curl, 'amazon.ca')
+        self.assertEqual({c['name']: c['value'] for c in w}, {'session-id': '333', 'ubid-acbca': '444'})
+
+        # 4. Netscape cookies.txt (filters out unrelated domains)
+        txt = (
+            "# Netscape HTTP Cookie File\n"
+            ".google.com\tTRUE\t/\tTRUE\t0\tNID\tignoreme\n"
+            ".amazon.ca\tTRUE\t/\tTRUE\t0\tsession-id\t555\n"
+        )
+        n = normalize_cookies_payload(txt, 'amazon.ca')
+        self.assertEqual(len(n), 1)
+        self.assertEqual((n[0]['name'], n[0]['value'], n[0]['domain']), ('session-id', '555', '.amazon.ca'))
+
+        # 5. Raw Cookie header
+        h = normalize_cookies_payload('Cookie: session-id=666; x-acbca=777', 'amazon.ca')
+        self.assertEqual({c['name']: c['value'] for c in h}, {'session-id': '666', 'x-acbca': '777'})
+
+        # 6. Invalid input still rejected
+        with self.assertRaises(ValueError):
+            normalize_cookies_payload('not-json', 'amazon.ca')
+
+    def test_validate_totp_secret_and_live_interactive_otp(self):
+        """Base32 TOTP validation rejects 6-digit codes and live OTP resumes the exact same session."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from finances.integrations.amazon import auth as amz_auth
+
+        # Reject 6-digit temporary codes clearly
+        with self.assertRaises(ValueError) as ctx_digits:
+            amz_auth.validate_totp_secret('482910')
+        self.assertIn('6-digit', str(ctx_digits.exception))
+
+        # Reject non-Base32 strings
+        with self.assertRaises(ValueError):
+            amz_auth.validate_totp_secret('not-valid-b32!')
+
+        # Normalize valid Base32 secret
+        self.assertEqual(amz_auth.validate_totp_secret('jbsw y3dp ehpk 3pxp'), 'JBSWY3DPEHPK3PXP')
+
+        # Live-session interactive OTP roundtrip on the exact same session object
+        login_calls = []
+        received_otps = []
+
+        class FakeSession:
+            def __init__(self, otp_callback):
+                self._otp_callback = otp_callback
+                fake_cookie = SimpleNamespace(
+                    name='session-id', value='live-cookie-999', domain='.amazon.ca', path='/', secure=True
+                )
+                self.session = SimpleNamespace(cookies=[fake_cookie])
+
+            def login(self):
+                login_calls.append(1)
+                otp = self._otp_callback('Enter the one-time passcode from your preferred 2FA method')
+                received_otps.append(otp)
+
+        def fake_build_worker(amazon_domain, temp_dir, email, password, otp_secret=None, otp_callback=None):
+            return FakeSession(otp_callback), object()
+
+        with patch.object(amz_auth, '_build_session_for_worker', side_effect=fake_build_worker):
+            step1 = amz_auth.authenticate_with_credentials(
+                self.conn_ca, email='a@b.com', password='pw', otp_secret='', save_credentials=True
+            )
+            self.assertEqual(step1['status'], 'OTP_REQUIRED')
+            token = step1['challenge_token']
+
+            step2 = amz_auth.submit_otp_challenge(self.conn_ca, token, '654321')
+
+        self.assertEqual(step2['status'], 'OK')
+        self.assertEqual(len(login_calls), 1)
+        self.assertEqual(received_otps, ['654321'])
+        self.conn_ca.refresh_from_db()
+        self.assertEqual(amz_auth.get_decrypted_cookies(self.conn_ca)[0]['value'], 'live-cookie-999')
+        self.assertTrue(bool(self.conn_ca.encrypted_email and self.conn_ca.encrypted_password))
+
+
+class AmazonViewsAndQueueTest(TestCase):
+    """Tests for Phase 5 Amazon AJAX endpoints, permissions, mapping, and per-card queue resolution."""
+
+    def setUp(self):
+        import json
+        from finances.context_processors import VERSION
+        from finances.models import SystemVersion
+        SystemVersion.set_version(VERSION)
+        self.json = json
+        self.parent = User.objects.create_user(username='amzparent', email='amzp@example.com', password='pw')
+        self.child = User.objects.create_user(username='amzchild', email='amzc@example.com', password='pw')
+        self.family = Family.objects.create(name='Amazon UI Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='CAD',
+            card_cycle_start=None, experimental_amazon_enabled=False,
+        )
+        self.parent_member = FamilyMember.objects.create(family=self.family, user=self.parent, role='PARENT')
+        self.child_member = FamilyMember.objects.create(family=self.family, user=self.child, role='CHILD')
+
+    def test_child_forbidden_and_parent_can_manage_connections(self):
+        self.client.force_login(self.child)
+        r = self.client.get(reverse('list_amazon_connections_ajax'), HTTP_X_REQUESTED_WITH='XMLHttpRequest')
+        self.assertEqual(r.status_code, 403)
+
+        self.client.force_login(self.parent)
+        t = self.client.post(
+            reverse('toggle_experimental_amazon_ajax'),
+            data=self.json.dumps({'enabled': True}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(t.status_code, 200)
+        self.assertTrue(t.json()['enabled'])
+
+        c = self.client.post(
+            reverse('save_amazon_connection_ajax'),
+            data=self.json.dumps({'label': 'My CA', 'amazon_domain': 'amazon.ca', 'lookback_days': 45}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(c.status_code, 200)
+        conn_id = c.json()['connection']['id']
+        self.assertEqual(c.json()['connection']['currency'], 'CAD')
+
+        # Cookie import rejects empty/bad JSON
+        bad_ck = self.client.post(
+            reverse('amazon_import_cookies_ajax', args=[conn_id]),
+            data=self.json.dumps({'cookies_json': 'not-json'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(bad_ck.status_code, 400)
+
+    def test_queue_approve_syncs_paid_bill_and_ignore_works(self):
+        from finances.models import AmazonConnection, AmazonSyncItem, CreditCardBillPayment
+
+        self.client.force_login(self.parent)
+        conn = AmazonConnection.objects.create(
+            family=self.family, member=self.parent_member, label='CA',
+            amazon_domain='amazon.ca', currency='CAD',
+        )
+        p_prev = date(2026, 11, 1)
+        card = FlowGroup.objects.create(
+            family=self.family, owner=self.parent, name='Scotia Visa',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=p_prev, currency='CAD', is_credit_card=True, is_recurring=True, due_day=15,
+        )
+        payment = CreditCardBillPayment.objects.create(
+            family=self.family, card_name='Scotia Visa', currency='CAD',
+            bill_month=p_prev, amount=Decimal('0.00'), paid_in_period=date(2026, 12, 1), paid_by=self.parent,
+        )
+        item = AmazonSyncItem.objects.create(
+            connection=conn, family=self.family, external_key='q-approve-1',
+            order_number='ORD-Q1', transaction_date=date(2026, 11, 10),
+            amount=Decimal('80.00'), currency='CAD', target_card_name='Scotia Visa',
+            target_card_currency='CAD', matched_flow_group=card,
+            items_summary='Coffee Maker', status='PENDING_LAST_CLOSED',
+        )
+        resp = self.client.post(
+            reverse('amazon_resolve_queue_item_ajax', args=[item.id]),
+            data=self.json.dumps({'action': 'approve_import', 'installments_total': 2}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        item.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(item.status, 'IMPORTED')
+        self.assertEqual(item.linked_transaction.amount.amount, Decimal('40.00'))
+        self.assertEqual((item.linked_transaction.recurrence_current, item.linked_transaction.recurrence_total), (1, 2))
+        self.assertEqual(payment.amount, Decimal('40.00'))
+
+        # Ignore item
+        item2 = AmazonSyncItem.objects.create(
+            connection=conn, family=self.family, external_key='q-ignore-1',
+            order_number='ORD-Q2', transaction_date=date(2026, 11, 12),
+            amount=Decimal('12.00'), currency='CAD', target_card_name='Scotia Visa',
+            target_card_currency='CAD', matched_flow_group=card, status='PENDING_LAST_CLOSED',
+        )
+        r_ign = self.client.post(
+            reverse('amazon_resolve_queue_item_ajax', args=[item2.id]),
+            data=self.json.dumps({'action': 'ignore'}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(r_ign.status_code, 200)
+        item2.refresh_from_db()
+        self.assertEqual(item2.status, 'IGNORED')
+
+    def test_locked_card_can_save_last4_and_rematch_unmatched_items(self):
+        """Saving brand/last4 on a locked bill preserves name/due_day and rematch auto-imports unmatched items."""
+        from finances.models import AmazonConnection, AmazonSyncItem, CreditCardBillPayment, Period
+        from finances.utils.period_utils import get_current_period_dates
+
+        self.client.force_login(self.parent)
+        cur_start, cur_end, _ = get_current_period_dates(self.family)
+        prev_start = (cur_start - timedelta(days=1)).replace(day=1)
+        prev_end = cur_start - timedelta(days=1)
+        Period.objects.get_or_create(
+            family=self.family, start_date=prev_start, end_date=prev_end, period_type='M', currency='CAD'
+        )
+        Period.objects.get_or_create(
+            family=self.family, start_date=cur_start, end_date=cur_end, period_type='M', currency='CAD'
+        )
+
+        locked_card = FlowGroup.objects.create(
+            family=self.family, owner=self.parent, name='TD Aeroplan',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=prev_start, currency='CAD', is_credit_card=True, is_recurring=True,
+            due_day=10, closed=True,
+        )
+        CreditCardBillPayment.objects.create(
+            family=self.family, card_name='TD Aeroplan', currency='CAD',
+            bill_month=prev_start, amount=Decimal('0.00'), paid_in_period=cur_start, paid_by=self.parent,
+        )
+        open_card = FlowGroup.objects.create(
+            family=self.family, owner=self.parent, name='TD Aeroplan',
+            group_type='EXPENSE_SECONDARY', budgeted_amount=Money('0.00', 'CAD'),
+            period_start_date=cur_start, currency='CAD', is_credit_card=True, is_recurring=True,
+            due_day=10,
+        )
+
+        # Simulate browser POST with disabled name and due_day omitted (is_credit_card checkbox is checked & enabled)
+        resp = self.client.post(
+            reverse('edit_flow_group', args=[locked_card.id]),
+            data={
+                'group_type': 'EXPENSE_SECONDARY',
+                'is_credit_card': 'on',
+                'card_brand': 'VISA',
+                'card_last4': '4321',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        locked_card.refresh_from_db()
+        open_card.refresh_from_db()
+        self.assertEqual(locked_card.name, 'TD Aeroplan')
+        self.assertEqual(locked_card.due_day, 10)
+        self.assertEqual((locked_card.card_brand, locked_card.card_last4), ('VISA', '4321'))
+        self.assertEqual((open_card.card_brand, open_card.card_last4), ('VISA', '4321'))
+
+        # Now rematch an UNMATCHED_PAYMENT Amazon item created before last4 was configured
+        conn = AmazonConnection.objects.create(
+            family=self.family, member=self.parent_member, label='CA',
+            amazon_domain='amazon.ca', currency='CAD',
+        )
+        unmatched = AmazonSyncItem.objects.create(
+            connection=conn, family=self.family, external_key='rematch-test-1',
+            order_number='ORD-RM1', transaction_date=cur_start + timedelta(days=12),
+            amount=Decimal('55.00'), currency='CAD',
+            raw_payment_method='Visa ending in 4321', parsed_brand='VISA', parsed_last4='4321',
+            items_summary='USB Hub', status='UNMATCHED_PAYMENT',
+        )
+        rematch_resp = self.client.post(
+            reverse('amazon_rematch_unmatched_ajax'),
+            data='{}',
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(rematch_resp.status_code, 200)
+        summary = rematch_resp.json()['summary']
+        self.assertEqual(summary['rematched'], 1)
+        self.assertEqual(summary['imported'], 1)
+        self.assertEqual(summary['still_unmatched'], 0)
+        self.assertFalse(AmazonSyncItem.objects.filter(id=unmatched.id).exists())
+        new_item = AmazonSyncItem.objects.get(external_key='rematch-test-1')
+        self.assertEqual(new_item.status, 'IMPORTED')
+        self.assertEqual(new_item.matched_flow_group_id, open_card.id)
+        self.assertIsNotNone(new_item.linked_transaction_id)
+
+
+class WhatsNewTest(TestCase):
+    """Tests for Phase 6 mobile-first What's New feature and per-user tracking."""
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        from finances.models import SystemVersion
+        SystemVersion.set_version(VERSION)
+        self.family = Family.objects.create(name='WN Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='CAD', card_cycle_start=None
+        )
+        self.parent = User.objects.create_user(username='wnparent', email='wnp@example.com', password='pw')
+        self.child = User.objects.create_user(username='wnchild', email='wnc@example.com', password='pw')
+        FamilyMember.objects.create(family=self.family, user=self.parent, role='PARENT')
+        FamilyMember.objects.create(family=self.family, user=self.child, role='CHILD')
+
+    def test_role_filtering_and_per_user_dismiss(self):
+        from finances.whats_new_content import get_release_for_user, user_has_unseen_whats_new
+
+        parent_rel = get_release_for_user('1.9.0', 'PARENT')
+        child_rel = get_release_for_user('1.9.0', 'CHILD')
+        self.assertEqual(len(parent_rel['slides']), 5)
+        self.assertEqual(len(child_rel['slides']), 1)
+        self.assertEqual(child_rel['slides'][0]['id'], 'finite-recurrences')
+        for slide in parent_rel['slides']:
+            self.assertTrue(slide.get('visual_path'), f"Missing visual_path on {slide['id']}")
+        amz_slide = next(s for s in parent_rel['slides'] if s['id'] == 'amazon-experimental')
+        self.assertTrue(amz_slide['cta_url'].endswith('/settings/?tab=amazon'), amz_slide['cta_url'])
+        self.assertTrue(amz_slide.get('visual_cards'))
+
+        self.assertTrue(user_has_unseen_whats_new(self.parent))
+        self.assertTrue(user_has_unseen_whats_new(self.child))
+
+        self.client.force_login(self.parent)
+        page = self.client.get(reverse('whats_new'))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'SweetMoney 1.9.0')
+        self.assertContains(page, 'Installments &amp; Limited Recurring Expenses')
+        self.assertContains(page, 'Where to find it')
+        self.assertContains(page, 'Amazon (Exp) Tab')
+        self.assertContains(page, 'Enable Experimental Amazon')
+        self.assertContains(page, 'Runs Inside SweetMoney')
+
+        # Dismissing marks ONLY the parent user, leaving child unseen
+        resp = self.client.post(
+            reverse('dismiss_whats_new_ajax'),
+            data='{}',
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.parent.refresh_from_db()
+        self.child.refresh_from_db()
+        self.assertEqual(self.parent.last_seen_whats_new_version, '1.9.0')
+        self.assertFalse(user_has_unseen_whats_new(self.parent))
+        self.assertTrue(user_has_unseen_whats_new(self.child))
+        self.assertEqual(self.child.last_seen_whats_new_version, '')
+
+
+
+
+
+
 

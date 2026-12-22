@@ -125,6 +125,11 @@ function initFlowGroup() {
             closedBillDateError: config.dataset.i18nClosedBillDateError || 'This bill is closed. Choose a date after %(date)s for the next bill, or click Edit Bill to modify the closed bill.',
             movedToNextBill: config.dataset.i18nMovedToNextBill || 'Item added to Next Bill (%(period)s).',
             movedToBill: config.dataset.i18nMovedToBill || 'Item moved to Bill (%(period)s).',
+            recurrenceModalTitle: config.dataset.i18nRecurrenceModalTitle || 'Recurring Occurrences',
+            recurrenceModalLabel: config.dataset.i18nRecurrenceModalLabel || 'How many times? (0 = indefinite, e.g. 10 = 10x counting this one)',
+            recurrenceEditTitle: config.dataset.i18nRecurrenceEditTitle || 'Click to change installment count (0 = indefinite)',
+            save: config.dataset.i18nSave || 'Save',
+            cancel: config.dataset.i18nCancel || 'Cancel',
             itemsMarkedRealized: config.dataset.i18nItemsMarkedRealized,
             pleaseSaveFlowGroupBeforeClosed: config.dataset.i18nPleaseSaveFlowGroupBeforeClosed,
             pleaseSaveFlowGroupBeforeRealized: config.dataset.i18nPleaseSaveFlowGroupBeforeRealized,
@@ -386,16 +391,41 @@ function handleSharedChange() {
 
 // Handle Credit Card checkbox change
 function handleCreditCardChange() {
-    // Currently no special handling needed on checkbox change
+    const cc = document.getElementById('id_is_credit_card');
+    const amz = document.getElementById('id_is_amazon');
+    if (cc && cc.checked && amz) {
+        amz.checked = false;
+    }
 }
+
+// Handle Amazon FlowGroup checkbox change (mutually exclusive with CC, Kids, Investment)
+window.handleAmazonChange = function() {
+    const amz = document.getElementById('id_is_amazon');
+    if (!amz || !amz.checked) return;
+    const kids = document.getElementById('id_is_kids_group');
+    const inv = document.getElementById('id_is_investment');
+    const cc = document.getElementById('id_is_credit_card');
+    const linkedContainer = document.getElementById('linked-card-container');
+    if (kids && kids.checked) {
+        kids.checked = false;
+        handleKidsChange();
+    }
+    if (inv) inv.checked = false;
+    if (cc) cc.checked = false;
+    if (linkedContainer) linkedContainer.style.display = 'none';
+};
 
 function initCheckboxHandlers() {
     const kidsCheckbox = document.getElementById('id_is_kids_group');
     const sharedCheckbox = document.getElementById('id_is_shared');
     const creditCardCheckbox = document.getElementById('id_is_credit_card');
+    const amazonCheckbox = document.getElementById('id_is_amazon');
 
     if (kidsCheckbox) {
-        kidsCheckbox.addEventListener('change', handleKidsChange);
+        kidsCheckbox.addEventListener('change', function() {
+            if (kidsCheckbox.checked && amazonCheckbox) amazonCheckbox.checked = false;
+            handleKidsChange();
+        });
         handleKidsChange(); // Initialize on page load
     }
 
@@ -405,6 +435,17 @@ function initCheckboxHandlers() {
 
     if (creditCardCheckbox) {
         creditCardCheckbox.addEventListener('change', handleCreditCardChange);
+    }
+
+    if (amazonCheckbox) {
+        amazonCheckbox.addEventListener('change', window.handleAmazonChange);
+    }
+
+    const invCheckbox = document.getElementById('id_is_investment');
+    if (invCheckbox) {
+        invCheckbox.addEventListener('change', function() {
+            if (invCheckbox.checked && amazonCheckbox) amazonCheckbox.checked = false;
+        });
     }
 }
 
@@ -1305,12 +1346,134 @@ window.toggleRealized = function(rowId, currentStatus) {
     });
 };
 
+function renderRecurrenceBadge(row, isFixed, recCurrent, recTotal) {
+    if (!row) return;
+    const total = Number(recTotal || 0);
+    const current = Number(recCurrent || 0) || (total > 0 ? 1 : 0);
+    row.setAttribute('data-recurrence-total', String(total));
+    row.setAttribute('data-recurrence-current', String(current));
+    const fixedBtn = row.querySelector('.fixed-toggle-btn');
+    if (!fixedBtn || !fixedBtn.parentElement) return;
+    let badge = row.querySelector('.recurrence-count-badge');
+    if (isFixed && total > 0) {
+        if (!badge) {
+            badge = document.createElement('button');
+            badge.type = 'button';
+            badge.setAttribute('data-action', 'edit-recurrence');
+            badge.setAttribute('data-item-id', row.id);
+            badge.className = 'recurrence-count-badge ml-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 hover:bg-blue-200 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap';
+            fixedBtn.parentElement.appendChild(badge);
+        }
+        badge.textContent = current + '/' + total;
+        badge.setAttribute('title', (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n.recurrenceEditTitle) || 'Click to change installment count (0 = indefinite)');
+    } else if (badge) {
+        badge.remove();
+    }
+}
+
+window.renderRecurrenceBadge = renderRecurrenceBadge;
+
+window.editTransactionRecurrence = function(rowId) {
+    const row = document.getElementById(rowId);
+    if (!row || row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
+    const itemId = rowId.replace('item-', '');
+    if (itemId === 'NEW' || itemId === 'new-item-template') return;
+    const i18n = (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n) || {};
+    const curTotal = Number(row.getAttribute('data-recurrence-total') || 0);
+    window.GenericModal.show({
+        type: 'info',
+        title: i18n.recurrenceModalTitle || 'Recurring Occurrences',
+        message:
+            '<div class="text-left space-y-2">' +
+            '<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">' +
+            (i18n.recurrenceModalLabel || 'How many times? (0 = indefinite, e.g. 10 = 10x counting this one)') +
+            '</label>' +
+            '<input type="number" id="modal-recurrence-total" min="0" max="120" value="' + curTotal + '" ' +
+            'class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 p-2 text-right">' +
+            '</div>',
+        buttons: [
+            {
+                text: i18n.save || 'Save',
+                primary: true,
+                onClick: function() {
+                    const input = document.getElementById('modal-recurrence-total');
+                    const total = Math.max(0, Math.min(120, parseInt((input && input.value) || '0', 10) || 0));
+                    sendToggleFixedRequest(row, itemId, true, total);
+                }
+            },
+            { text: i18n.cancel || 'Cancel', primary: false }
+        ]
+    });
+};
+
+function sendToggleFixedRequest(row, itemId, newFixed, recurrenceTotal) {
+    const rowId = row.id;
+    const requestData = {
+        'transaction_id': itemId,
+        'set_fixed': newFixed,
+        'allow_closed_edit': !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isEditingClosedBill)
+    };
+    if (typeof recurrenceTotal === 'number') {
+        requestData.recurrence_total = recurrenceTotal;
+    }
+
+    fetch(window.FLOWGROUP_CONFIG.urls.toggleTransactionFixed, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.FLOWGROUP_CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify(requestData)
+    })
+    .then(response => {
+        if (!response.ok) {
+            return response.json().then(err => Promise.reject(err));
+        }
+        return response.json();
+    })
+    .then(data => {
+        if (data.status === 'success') {
+            const effectiveFixed = !!data.is_fixed;
+            row.setAttribute('data-fixed', effectiveFixed.toString());
+            row.classList.toggle('row-fixed', effectiveFixed);
+
+            const fixedBtn = row.querySelector('.fixed-toggle-btn');
+            if (fixedBtn) {
+                fixedBtn.classList.toggle('bg-blue-600', effectiveFixed);
+                fixedBtn.classList.toggle('text-white', effectiveFixed);
+                fixedBtn.classList.toggle('hover:bg-blue-700', effectiveFixed);
+                fixedBtn.classList.toggle('bg-gray-200', !effectiveFixed);
+                fixedBtn.classList.toggle('dark:bg-gray-700', !effectiveFixed);
+                fixedBtn.classList.toggle('text-gray-400', !effectiveFixed);
+                fixedBtn.classList.toggle('dark:text-gray-500', !effectiveFixed);
+                fixedBtn.setAttribute('data-action', 'toggle-fixed');
+                fixedBtn.setAttribute('data-item-id', rowId);
+            }
+
+            renderRecurrenceBadge(row, effectiveFixed, data.recurrence_current, data.recurrence_total);
+
+            const mobileFixedBtn = row.querySelector('.mobile-fixed-btn');
+            if (mobileFixedBtn) {
+                mobileFixedBtn.classList.toggle('active', effectiveFixed);
+                mobileFixedBtn.setAttribute('data-action', 'toggle-transaction-fixed');
+                mobileFixedBtn.setAttribute('data-row-id', rowId);
+            }
+
+            row.style.transform = 'translateX(0)';
+            row.classList.remove('actions-revealed', 'fixed-revealed');
+            row.setAttribute('draggable', 'true');
+
+            showSuccessMessage(effectiveFixed ? window.FLOWGROUP_CONFIG.i18n.transactionMarkedFixed : window.FLOWGROUP_CONFIG.i18n.transactionNotFixed);
+        } else {
+            alert(data.error || data.message || window.FLOWGROUP_CONFIG.i18n.networkError);
+        }
+    })
+    .catch(error => {
+        const errorMessage = error.error || error.message || error.toString();
+        alert(window.FLOWGROUP_CONFIG.i18n.networkError + ': ' + errorMessage);
+    });
+}
+
 window.toggleTransactionFixed = function(rowId) {
     const row = document.getElementById(rowId);
-    if (!row) {
-        console.error('[toggleTransactionFixed] Row not found:', rowId);
-        return;
-    }
+    if (!row) return;
     if (row.classList.contains('row-bill-locked') || row.getAttribute('data-readonly') === 'true') return;
     const itemId = rowId.replace('item-', '');
     if (itemId === 'NEW' || itemId === 'new-item-template') {
@@ -1320,80 +1483,35 @@ window.toggleTransactionFixed = function(rowId) {
 
     const currentFixed = row.getAttribute('data-fixed') === 'true';
     const newFixed = !currentFixed;
-
-    const requestData = {
-        'transaction_id': itemId,
-        'fixed': newFixed,
-        'allow_closed_edit': !!(window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.isEditingClosedBill)
-    };
-    console.log('[toggleTransactionFixed] Sending request:', requestData);
-
-    fetch(window.FLOWGROUP_CONFIG.urls.toggleTransactionFixed, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': window.FLOWGROUP_CSRF, 'X-Requested-With': 'XMLHttpRequest' },
-        body: JSON.stringify(requestData)
-    })
-    .then(response => {
-        if (!response.ok) {
-            console.error('[toggleTransactionFixed] HTTP error:', response.status, response.statusText);
-            return response.json().then(err => Promise.reject(err));
-        }
-        return response.json();
-    })
-    .then(data => {
-        console.log('[toggleTransactionFixed] Response:', data);
-        if (data.status === 'success') {
-            row.setAttribute('data-fixed', newFixed.toString());
-
-            // Update row class for fixed border (mobile)
-            if (newFixed) {
-                row.classList.add('row-fixed');
-            } else {
-                row.classList.remove('row-fixed');
-            }
-
-            // Update desktop fixed button
-            const fixedBtn = row.querySelector('.fixed-toggle-btn');
-            if (fixedBtn) {
-                if (newFixed) {
-                    fixedBtn.classList.remove('text-gray-400', 'dark:text-gray-500');
-                    fixedBtn.classList.add('text-blue-600', 'dark:text-blue-400');
-                } else {
-                    fixedBtn.classList.remove('text-blue-600', 'dark:text-blue-400');
-                    fixedBtn.classList.add('text-gray-400', 'dark:text-gray-500');
-                }
-                fixedBtn.setAttribute('data-action', 'toggle-fixed');
-                fixedBtn.setAttribute('data-item-id', rowId);
-            }
-
-            // Update mobile fixed button
-            const mobileFixedBtn = row.querySelector('.mobile-fixed-btn');
-            if (mobileFixedBtn) {
-                if (newFixed) {
-                    mobileFixedBtn.classList.add('active');
-                } else {
-                    mobileFixedBtn.classList.remove('active');
-                }
-                mobileFixedBtn.setAttribute('data-action', 'toggle-transaction-fixed');
-                mobileFixedBtn.setAttribute('data-row-id', rowId);
-            }
-
-            // CRITICAL FIX: Return row to original position after toggling fixed (mobile)
-            row.style.transform = 'translateX(0)';
-            row.classList.remove('actions-revealed', 'fixed-revealed');
-            row.setAttribute('draggable', 'true');
-
-            showSuccessMessage(newFixed ? window.FLOWGROUP_CONFIG.i18n.transactionMarkedFixed : window.FLOWGROUP_CONFIG.i18n.transactionNotFixed);
-        } else {
-            console.error('[toggleTransactionFixed] Error:', data.error || data.message);
-            alert(data.error || data.message || window.FLOWGROUP_CONFIG.i18n.networkError);
-        }
-    })
-    .catch(error => {
-        console.error('[toggleTransactionFixed] Catch error:', error);
-        const errorMessage = error.error || error.message || error.toString();
-        alert(window.FLOWGROUP_CONFIG.i18n.networkError + ': ' + errorMessage);
-    });
+    if (newFixed && window.GenericModal && typeof window.GenericModal.show === 'function') {
+        const i18n = (window.FLOWGROUP_CONFIG && window.FLOWGROUP_CONFIG.i18n) || {};
+        window.GenericModal.show({
+            type: 'info',
+            title: i18n.recurrenceModalTitle || 'Recurring Occurrences',
+            message:
+                '<div class="text-left space-y-2">' +
+                '<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">' +
+                (i18n.recurrenceModalLabel || 'How many times? (0 = indefinite, e.g. 10 = 10x counting this one)') +
+                '</label>' +
+                '<input type="number" id="modal-recurrence-total" min="0" max="120" value="0" ' +
+                'class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 p-2 text-right">' +
+                '</div>',
+            buttons: [
+                {
+                    text: i18n.save || 'Save',
+                    primary: true,
+                    onClick: function() {
+                        const input = document.getElementById('modal-recurrence-total');
+                        const total = Math.max(0, Math.min(120, parseInt((input && input.value) || '0', 10) || 0));
+                        sendToggleFixedRequest(row, itemId, true, total);
+                    }
+                },
+                { text: i18n.cancel || 'Cancel', primary: false }
+            ]
+        });
+        return;
+    }
+    sendToggleFixedRequest(row, itemId, newFixed, 0);
 };
 
 window.toggleNewItemFixed = function(rowId) {
@@ -1410,6 +1528,11 @@ window.toggleNewItemFixed = function(rowId) {
     } else {
         fixedBtn.classList.remove('bg-blue-600', 'text-white', 'hover:bg-blue-700');
         fixedBtn.classList.add('bg-gray-200', 'dark:bg-gray-700', 'text-gray-400', 'dark:text-gray-500', 'hover:bg-blue-200', 'dark:hover:bg-blue-900/30');
+    }
+    const recInput = row.querySelector('[data-field="recurrence_total"]');
+    if (recInput) {
+        recInput.classList.toggle('hidden', !newFixed);
+        if (!newFixed) recInput.value = '0';
     }
 };
 
@@ -1578,6 +1701,9 @@ window.saveItem = function(rowId) {
 
     // FIXED: Use Dashboard pattern - send 'transaction_id' (backend expects this field name!)
     // For new items, send null, not 'NEW'
+    const recInput = row.querySelector('[data-field="recurrence_total"]');
+    const recurrenceTotal = fixed && recInput ? (parseInt(recInput.value || '0', 10) || 0) : (fixed ? Number(row.getAttribute('data-recurrence-total') || 0) : 0);
+
     const data = {
         flow_group_id: flowGroupId,
         transaction_id: isNew ? null : transactionId,  // Send null for new items
@@ -1586,6 +1712,7 @@ window.saveItem = function(rowId) {
         date: date,
         member_id: memberId,
         is_fixed: fixed,  // Backend expects 'is_fixed'
+        recurrence_total: recurrenceTotal,
         realized: realized,
         allow_closed_edit: !!cfg.isEditingClosedBill
     };
@@ -1734,6 +1861,7 @@ window.saveItem = function(rowId) {
                         '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">' +
                         '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />' +
                         '</svg></button></div>';
+                    renderRecurrenceBadge(newRow, !!data.is_fixed, data.recurrence_current, data.recurrence_total);
                 }
 
                 // Create date display
@@ -1825,6 +1953,7 @@ window.saveItem = function(rowId) {
                 }
                 const itemData = { id: data.transaction_id, description: data.description, amount: data.amount, date: data.date, member_id: data.member_id, realized: data.realized, fixed: data.is_fixed };
                 updateRowDisplay(rowId, itemData);
+                renderRecurrenceBadge(row, !!data.is_fixed, data.recurrence_current, data.recurrence_total);
                 updateSummary();
                 // Budget warning handled by backend broadcast
 

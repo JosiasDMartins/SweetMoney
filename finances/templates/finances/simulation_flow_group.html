@@ -1,0 +1,367 @@
+{% extends "finances/base.html" %}
+{% load static %}
+{% load i18n %}
+{% load l10n %}
+{% load math_filters %}
+
+{% block title %}{{ flow_group.name|default:_("New Group") }} — {{ simulation.name }} | SweetMoney{% endblock title %}
+
+{% block content %}
+<div class="p-6 md:p-10 lg:p-12">
+    <!-- Simulation Mode Banner -->
+    <div class="mb-6 rounded-xl border border-blue-200 dark:border-blue-700 bg-gradient-to-r from-blue-50 to-amber-50/70 dark:from-blue-900/30 dark:to-amber-950/30 p-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 text-sm">
+                <span class="material-symbols-outlined text-blue-600 dark:text-blue-400">science</span>
+                <span class="font-bold text-[#0d171b] dark:text-white">{{ simulation.name }}</span>
+                <span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-600 text-white">{{ simulation.currency }}</span>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                    {% trans "Simulation Mode — isolated data" %}
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Top Action Bar -->
+    <div class="flex flex-wrap justify-between items-center gap-3 mb-6">
+        <a href="{% url 'simulation_dashboard' simulation.id %}"
+           class="flex items-center text-blue-600 dark:text-blue-400 hover:underline font-medium">
+            <span class="material-symbols-outlined mr-1">arrow_back</span>
+            {% trans "Back to simulation" %}
+        </a>
+        <div class="flex items-center gap-3">
+            {% if not is_new and flow_group.group_type != 'INCOME' %}
+            <button type="button" data-sim-action="open-delete-group-modal"
+                class="rounded-lg border border-red-500 text-red-500 text-sm font-medium px-3 py-2 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors flex items-center gap-1">
+                <span class="material-symbols-outlined text-lg">delete</span>
+                <span>{% trans "Delete Group" %}</span>
+            </button>
+            {% endif %}
+            <button type="submit" form="sim-flow-group-form"
+                class="rounded-lg bg-green-600 text-white text-sm font-semibold px-4 py-2 hover:bg-green-700 transition-colors shadow-sm flex items-center gap-1">
+                <span class="material-symbols-outlined text-lg">save</span>
+                <span>{% trans "Save" %}</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Group Settings Form -->
+    <form id="sim-flow-group-form" method="POST"
+          action="{% if is_new %}{% url 'simulation_add_flow_group' simulation.id %}{% else %}{% url 'simulation_edit_flow_group' simulation.id flow_group.id %}{% endif %}"
+          class="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm mb-6" novalidate>
+        {% csrf_token %}
+        <div class="flex flex-wrap justify-between items-center gap-3 mb-5">
+            <h1 class="text-2xl font-bold text-[#0d171b] dark:text-white">
+                {% if is_new %}{% trans "New Simulation Group" %}{% else %}{{ flow_group.name }}{% endif %}
+            </h1>
+            <div class="flex items-center gap-3">
+                {% if not is_new and flow_group.is_kids_group %}
+                <div class="flex items-center gap-2 px-3 py-2 border border-green-500/40 rounded-lg bg-green-50 dark:bg-green-900/20">
+                    <span class="text-xs font-medium text-slate-700 dark:text-slate-300">{% trans "Budget Given:" %}</span>
+                    <button type="button" data-sim-action="toggle-kids-realized" id="sim-kids-realized-btn"
+                        data-realized="{{ flow_group.realized|yesno:'true,false' }}"
+                        class="relative inline-block w-11 h-6 transition duration-200 rounded-full cursor-pointer {% if flow_group.realized %}bg-green-500{% else %}bg-gray-300 dark:bg-gray-600{% endif %}">
+                        <span class="absolute left-1 top-1 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full {% if flow_group.realized %}translate-x-5{% endif %}"></span>
+                    </button>
+                </div>
+                {% endif %}
+                {% if is_card_view and not is_new %}
+                <button type="button" data-sim-action="toggle-card-paid" id="sim-card-pay-btn"
+                    data-paid="{{ flow_group.bill_paid|yesno:'true,false' }}"
+                    class="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold transition-colors {% if flow_group.bill_paid %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}">
+                    <span class="material-symbols-outlined text-lg">payments</span>
+                    <span id="sim-card-pay-label">{% if flow_group.bill_paid %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
+                </button>
+                {% endif %}
+            </div>
+        </div>
+
+        {% if form_errors %}
+        <div class="mb-4 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-700 text-sm text-red-700 dark:text-red-300">
+            <ul class="list-disc list-inside space-y-1">
+                {% for err in form_errors %}
+                <li>{{ err }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        <div class="flex flex-wrap gap-4 items-end mb-5">
+            <div class="flex-1 min-w-[200px] max-w-sm">
+                <label for="sim-fg-name" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">{% trans "Group Name" %}</label>
+                <input type="text" id="sim-fg-name" name="name" maxlength="100" required
+                    value="{{ form_values.name|default:'' }}"
+                    class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm">
+            </div>
+
+            {% if not is_card_view %}
+            <div class="w-44">
+                <label for="sim-fg-budget" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {% trans "Budgeted Amount" %} ({{ currency_symbol }})
+                </label>
+                <input type="text" inputmode="decimal" id="sim-fg-budget" name="budgeted_amount" data-sim-field="amount"
+                    value="{{ form_values.budgeted_amount|default:'0.00'|format_amount }}"
+                    class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm text-right">
+            </div>
+            {% else %}
+            <div class="w-32">
+                <label for="sim-fg-due-day" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">{% trans "Closing day" %}</label>
+                <input type="number" id="sim-fg-due-day" name="due_day" min="1" max="31"
+                    value="{{ form_values.due_day|default:'' }}"
+                    class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm">
+            </div>
+            {% endif %}
+        </div>
+
+        {% if not is_card_view and flow_group.group_type != 'INCOME' %}
+        <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer">
+                <input type="checkbox" id="sim-fg-kids" name="is_kids_group" data-sim-type-checkbox="true"
+                    class="h-4 w-4 text-blue-600 focus:ring-primary border-gray-300 rounded"
+                    {% if form_values.is_kids_group %}checked{% endif %}>
+                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Kids" %}</span>
+            </label>
+
+            <label class="flex items-center px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer">
+                <input type="checkbox" id="sim-fg-investment" name="is_investment" data-sim-type-checkbox="true"
+                    class="h-4 w-4 text-blue-600 focus:ring-primary border-gray-300 rounded"
+                    {% if form_values.is_investment %}checked{% endif %}>
+                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Investment" %}</span>
+            </label>
+
+            <label class="flex items-center px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer">
+                <input type="checkbox" id="sim-fg-credit-card" name="is_credit_card" data-sim-type-checkbox="true"
+                    class="h-4 w-4 text-blue-600 focus:ring-primary border-gray-300 rounded"
+                    {% if form_values.is_credit_card %}checked{% endif %}>
+                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Credit Card" %}</span>
+            </label>
+
+            <div id="sim-linked-card-wrapper" class="flex items-center gap-2 {% if not form_values.is_credit_card %}hidden{% endif %}">
+                <label for="sim-fg-linked-card" class="text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Credit card" %}</label>
+                <select id="sim-fg-linked-card" name="linked_card"
+                    class="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2 text-sm">
+                    <option value="">{% trans "None (standalone)" %}</option>
+                    {% for card in available_cards %}
+                    <option value="{{ card.id }}" {% if form_values.linked_card == card.id|stringformat:'s' %}selected{% endif %}>{{ card.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+        <p id="sim-investment-hint" class="mt-3 text-xs text-blue-700 dark:text-blue-300 {% if not form_values.is_investment %}hidden{% endif %}">
+            {% trans "Investment groups created in Simulation Mode stay strictly inside this simulation and never affect your real investments." %}
+        </p>
+        {% endif %}
+    </form>
+
+    {% if not is_new %}
+    <!-- Budget Warning -->
+    {% if not is_card_view %}
+    <div id="sim-budget-warning" class="{% if not budget_warning %}hidden{% endif %} bg-yellow-50 dark:bg-yellow-900/20 border-l-4 border-yellow-400 p-4 mb-6 rounded">
+        <p class="text-sm text-yellow-800 dark:text-yellow-300 flex items-center gap-2">
+            <span class="material-symbols-outlined text-yellow-500">warning</span>
+            <span>{% trans "Estimated transactions exceed the budgeted amount for this group." %}</span>
+        </p>
+    </div>
+    {% endif %}
+
+    <!-- Transactions Table -->
+    <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+        <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+            <thead>
+                <tr>
+                    <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400" style="width: 40px;"></th>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Description" %}</th>
+                    <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Date" %}</th>
+                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Realized" %}</th>
+                    <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Amount" %}</th>
+                    <th class="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Actions" %}</th>
+                </tr>
+            </thead>
+            <tbody id="sim-tx-body" class="divide-y divide-gray-200 dark:divide-gray-700">
+                {% for tx in transactions %}
+                <tr id="sim-tx-row-{{ tx.id }}"
+                    data-tx-id="{{ tx.id }}"
+                    data-mode="display"
+                    data-realized="{{ tx.realized|yesno:'true,false' }}"
+                    data-date="{{ tx.date|date:'Y-m-d' }}"
+                    data-amount="{{ tx.amount|stringformat:'.2f' }}"
+                    data-description="{{ tx.description }}"
+                    draggable="true"
+                    class="sim-draggable-tx-row hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                    <td class="px-2 py-3 text-center sim-drag-handle-tx">
+                        <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 cursor-grab active:cursor-grabbing">drag_indicator</span>
+                    </td>
+                    <td class="px-4 py-3 text-sm text-[#0d171b] dark:text-white">
+                        <span class="sim-tx-desc-display">{{ tx.description }}</span>
+                        <input type="text" data-sim-field="description" value="{{ tx.description }}"
+                            class="sim-tx-desc-edit hidden w-full border-b border-primary bg-transparent text-sm p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">
+                        <span class="sim-tx-date-display">{{ tx.date|date:"Y-m-d" }}</span>
+                        <input type="date" data-sim-field="date" value="{{ tx.date|date:'Y-m-d' }}"
+                            class="sim-tx-date-edit hidden border-b border-primary bg-transparent dark:text-white text-sm p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3 text-center">
+                        <button type="button" data-sim-action="toggle-tx-realized" data-tx-id="{{ tx.id }}"
+                            class="sim-tx-realized-toggle relative inline-block w-10 h-6 transition duration-200 rounded-full cursor-pointer {% if tx.realized %}bg-green-500{% else %}bg-gray-300 dark:bg-gray-600{% endif %}">
+                            <span class="absolute left-1 top-1 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full {% if tx.realized %}translate-x-4{% endif %}"></span>
+                        </button>
+                    </td>
+                    <td class="px-4 py-3 text-sm text-right font-medium {% if tx.realized %}text-green-600 dark:text-green-400{% else %}text-blue-600 dark:text-blue-400{% endif %}">
+                        <span class="sim-tx-amount-display">{{ currency_symbol }} {{ tx.amount|format_amount }}</span>
+                        <input type="text" inputmode="decimal" data-sim-field="amount" value="{{ tx.amount|format_amount }}"
+                            class="sim-tx-amount-edit hidden w-28 border-b border-primary bg-transparent text-sm text-right p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3 text-center whitespace-nowrap">
+                        <div class="sim-tx-actions-display flex justify-center gap-1">
+                            <button type="button" data-sim-action="edit-tx" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-blue-600"><span class="material-symbols-outlined text-lg">edit</span></button>
+                            <button type="button" data-sim-action="delete-tx" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">delete</span></button>
+                        </div>
+                        <div class="sim-tx-actions-edit hidden flex justify-center gap-1">
+                            <button type="button" data-sim-action="save-tx" data-tx-id="{{ tx.id }}" class="p-1 text-green-600 hover:text-green-700"><span class="material-symbols-outlined text-lg">check</span></button>
+                            <button type="button" data-sim-action="cancel-tx" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
+                        </div>
+                    </td>
+                </tr>
+                {% empty %}
+                {% if not linked_transactions %}
+                <tr id="sim-tx-empty-row">
+                    <td colspan="6" class="px-6 py-8 text-center text-gray-500 dark:text-gray-400">{% trans "No transactions found for this group." %}</td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+
+                {% for item in linked_transactions %}
+                {% with lt=item.transaction %}
+                <tr class="bg-purple-50/30 dark:bg-purple-950/20">
+                    <td class="px-2 py-3 text-center"></td>
+                    <td class="px-4 py-3 text-sm text-[#0d171b] dark:text-white">
+                        <div>{{ lt.description }}</div>
+                        <a href="{{ item.origin_url }}" class="inline-flex items-center gap-1 text-xs text-purple-600 dark:text-purple-400 font-medium hover:underline">
+                            <span class="material-symbols-outlined text-xs">folder</span>
+                            <span>&larr; {{ item.origin_group.name }}</span>
+                        </a>
+                    </td>
+                    <td class="px-4 py-3 text-sm text-gray-500 dark:text-gray-400">{{ lt.date|date:"Y-m-d" }}</td>
+                    <td class="px-4 py-3 text-center">
+                        {% if lt.realized %}
+                        <span class="material-symbols-outlined text-green-500">check_circle</span>
+                        {% else %}
+                        <span class="material-symbols-outlined text-gray-400">cancel</span>
+                        {% endif %}
+                    </td>
+                    <td class="px-4 py-3 text-sm text-right text-blue-600 dark:text-blue-400">{{ currency_symbol }} {{ lt.amount|format_amount }}</td>
+                    <td class="px-4 py-3 text-center">
+                        <a href="{{ item.origin_url }}" class="p-1 text-slate-500 hover:text-blue-600" title="{% trans 'Open origin group' %}">
+                            <span class="material-symbols-outlined text-lg">north_east</span>
+                        </a>
+                    </td>
+                </tr>
+                {% endwith %}
+                {% endfor %}
+
+                <!-- New Transaction Template Row -->
+                <tr id="sim-new-tx-row" class="hidden bg-blue-50 dark:bg-blue-900/20">
+                    <td class="px-2 py-3 text-center"></td>
+                    <td class="px-4 py-3">
+                        <input type="text" data-sim-field="description" placeholder="{% trans 'New Item Description' %}"
+                            class="w-full border-b border-primary bg-transparent text-sm p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3">
+                        <input type="date" data-sim-field="date" value="{{ today_date }}"
+                            class="border-b border-primary bg-transparent dark:text-white text-sm p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3 text-center">
+                        <button type="button" data-sim-action="toggle-new-tx-realized" data-realized="false"
+                            class="sim-new-tx-realized-toggle relative inline-block w-10 h-6 transition duration-200 rounded-full cursor-pointer bg-gray-300 dark:bg-gray-600">
+                            <span class="absolute left-1 top-1 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full"></span>
+                        </button>
+                    </td>
+                    <td class="px-4 py-3 text-right">
+                        <input type="text" inputmode="decimal" data-sim-field="amount" value="0{{ decimal_separator }}00"
+                            class="w-28 border-b border-primary bg-transparent text-sm text-right p-1 focus:outline-none">
+                    </td>
+                    <td class="px-4 py-3 text-center whitespace-nowrap">
+                        <div class="flex justify-center gap-1">
+                            <button type="button" data-sim-action="save-new-tx" class="p-1 text-green-600 hover:text-green-700"><span class="material-symbols-outlined text-lg">check</span></button>
+                            <button type="button" data-sim-action="cancel-new-tx" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
+                        </div>
+                    </td>
+                </tr>
+
+                <!-- Totals row -->
+                <tr id="sim-tx-totals-row" class="bg-gray-50 dark:bg-gray-900/50 border-t-2 border-gray-200 dark:border-gray-700 font-semibold">
+                    <td colspan="3" class="px-4 py-3">
+                        <button type="button" data-sim-action="add-tx-row"
+                            class="inline-flex items-center gap-1 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+                            <span class="material-symbols-outlined text-lg">add_circle</span>
+                            <span>{% trans "Add Item" %}</span>
+                        </button>
+                    </td>
+                    <td class="px-4 py-3 text-right text-xs text-gray-500 dark:text-gray-400">{% trans "Realized:" %} <span id="sim-group-total-realized" class="font-bold text-[#0d171b] dark:text-white">{{ currency_symbol }} {{ total_realized|format_amount }}</span></td>
+                    <td class="px-4 py-3 text-right text-sm text-[#0d171b] dark:text-white">{% trans "Total:" %} <span id="sim-group-total-estimated">{{ currency_symbol }} {{ total_estimated|format_amount }}</span></td>
+                    <td></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</div>
+
+{% if not is_new %}
+<!-- Delete Group Confirmation Modal -->
+<div id="sim-delete-group-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-delete-group-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <h3 class="text-lg font-bold text-[#0d171b] dark:text-white mb-2">{% trans "Delete Group" %}</h3>
+                <p class="text-sm text-gray-600 dark:text-gray-300">{% trans "Delete this group and all its transactions from this simulation?" %}</p>
+                <p class="mt-2 font-semibold text-[#0d171b] dark:text-white">{{ flow_group.name }}</p>
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-delete-group-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" data-sim-action="submit-delete-group"
+                        class="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700">{% trans "Delete" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock content %}
+
+{% block extra_js %}
+<div id="sim-group-config" class="hidden"
+     data-sim-id="{{ simulation.id }}"
+     data-group-id="{{ flow_group.id|default:'' }}"
+     data-is-credit-card="{{ flow_group.is_credit_card|yesno:'true,false' }}"
+     data-currency-symbol="{{ currency_symbol }}"
+     data-decimal-separator="{{ decimal_separator }}"
+     data-thousand-separator="{{ thousand_separator }}"
+     data-today-date="{{ today_date }}"
+     data-budgeted-amount="{{ flow_group.budgeted_amount|default:'0.00'|stringformat:'.2f' }}"
+     data-url-dashboard="{% url 'simulation_dashboard' simulation.id %}"
+     data-url-save-item="{% url 'api_simulations_item_save' simulation.id %}"
+     data-url-delete-item="{% url 'api_simulations_item_delete' simulation.id %}"
+     data-url-reorder-items="{% url 'api_simulations_item_reorder' simulation.id %}"
+     {% if flow_group %}
+     data-url-delete-group="{% url 'api_simulations_group_delete' simulation.id flow_group.id %}"
+     {% if flow_group.is_kids_group %}
+     data-url-kids-toggle="{% url 'api_simulations_kids_toggle_realized' simulation.id flow_group.id %}"
+     {% endif %}
+     {% if is_card_view %}
+     data-url-card-toggle-paid="{% url 'api_simulations_card_toggle_paid' simulation.id flow_group.id %}"
+     {% endif %}
+     {% endif %}></div>
+<script type="application/json" id="sim-group-i18n">{
+    "paid": "{% trans 'Paid' %}",
+    "pay": "{% trans 'Pay' %}",
+    "requiredFields": "{% trans 'Description, Amount, and Date are required.' %}",
+    "deleteTxConfirm": "{% trans 'Delete this transaction from the simulation?' %}",
+    "noTransactions": "{% trans 'No transactions found for this group.' %}",
+    "networkError": "{% trans 'A server error occurred.' %}"
+}</script>
+<script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
+<script src="{% static 'finances/js/simulation_flow_group.js' %}?v=20261222-002" defer></script>
+{% endblock extra_js %}

@@ -62,6 +62,12 @@ class CustomUser(AbstractUser):
         default=False,
         help_text=_("Receive email for new transactions")
     )
+    last_seen_whats_new_version = models.CharField(
+        max_length=50,
+        blank=True,
+        default='',
+        help_text=_("Last SweetMoney version whose What's New tutorial this user saw")
+    )
 
 # --- Core Finance Models ---
 
@@ -285,6 +291,11 @@ class FamilyConfiguration(models.Model):
         help_text=_("Whether the credit card billing model boundary has been finalized for this family")
     )
 
+    experimental_amazon_enabled = models.BooleanField(
+        default=False,
+        help_text=_("Enable experimental Amazon integration features for this family")
+    )
+
     def __str__(self):
         return f"Config for {self.family.name}"
 
@@ -344,6 +355,16 @@ class FlowGroup(models.Model):
         (FLOW_TYPE_INCOME, _('Income')),
         (EXPENSE_MAIN, _('Main Expense (Essential)')),
         (EXPENSE_SECONDARY, _('Secondary Expense (Non-Essential)')),
+    ]
+
+    CARD_BRAND_CHOICES = [
+        ('', _('Not specified')),
+        ('VISA', 'Visa'),
+        ('MASTERCARD', 'Mastercard'),
+        ('AMEX', 'American Express'),
+        ('DISCOVER', 'Discover'),
+        ('ELO', 'Elo'),
+        ('OTHER', _('Other')),
     ]
     
     name = models.CharField(max_length=100)
@@ -441,6 +462,27 @@ class FlowGroup(models.Model):
         help_text=_("Card this credit-card FlowGroup is attached to")
     )
 
+    # Credit card identifiers for matching imported transactions (v1.9.0)
+    card_last4 = models.CharField(
+        max_length=4,
+        blank=True,
+        default='',
+        help_text=_("Last 4 digits of the credit card (cards only)")
+    )
+    card_brand = models.CharField(
+        max_length=20,
+        blank=True,
+        default='',
+        choices=CARD_BRAND_CHOICES,
+        help_text=_("Credit card brand/network (cards only)")
+    )
+
+    # Experimental Amazon FlowGroup flag (v1.9.0)
+    is_amazon = models.BooleanField(
+        default=False,
+        help_text=_("If True, tracks Amazon debit expenses and displays a conference view of Amazon credit-card expenses")
+    )
+
     # NEW: Recurring flag - when checked, FlowGroup is copied to new periods
     is_recurring = models.BooleanField(
         default=False,
@@ -510,6 +552,16 @@ class Transaction(models.Model):
     is_fixed = models.BooleanField(
         default=False,
         help_text=_("If True, this transaction will be auto-copied to new periods")
+    )
+
+    # Finite recurrence / installment tracking (v1.9.0): 0 = indefinite
+    recurrence_total = models.PositiveSmallIntegerField(
+        default=0,
+        help_text=_("Total number of recurring occurrences including current (0 = indefinite)")
+    )
+    recurrence_current = models.PositiveSmallIntegerField(
+        default=0,
+        help_text=_("Current installment/occurrence index when recurrence_total > 0")
     )
 
     member = models.ForeignKey(FamilyMember, on_delete=models.SET_NULL, null=True, related_name='transactions')
@@ -971,3 +1023,282 @@ class PasswordResetCode(models.Model):
         """Remove expired codes older than 24 hours."""
         cutoff = timezone.now() - timezone.timedelta(hours=24)
         cls.objects.filter(expires_at__lt=cutoff).delete()
+
+
+# --- Experimental Amazon Integration Models (v1.9.0) ---
+
+class AmazonConnection(models.Model):
+    """Stores an Amazon account connection for a family (experimental v1.9.0)."""
+
+    DOMAIN_CHOICES = [
+        ('amazon.ca', 'Amazon Canada (amazon.ca — CAD)'),
+        ('amazon.com', 'Amazon US (amazon.com — USD)'),
+        ('amazon.com.br', 'Amazon Brasil (amazon.com.br — BRL)'),
+    ]
+
+    STATUS_CHOICES = [
+        ('NEVER', _('Never synced')),
+        ('OK', _('OK')),
+        ('AUTH_EXPIRED', _('Session expired')),
+        ('OTP_REQUIRED', _('OTP verification required')),
+        ('CAPTCHA_REQUIRED', _('CAPTCHA required — import cookies')),
+        ('ERROR', _('Error')),
+    ]
+
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='amazon_connections')
+    member = models.ForeignKey(
+        FamilyMember,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='amazon_connections',
+        help_text=_("Default family member assigned to imported transactions"),
+    )
+    label = models.CharField(max_length=100, help_text=_("Friendly label for this Amazon account"))
+    amazon_domain = models.CharField(max_length=30, choices=DOMAIN_CHOICES, default='amazon.ca')
+    currency = models.CharField(max_length=3, default='CAD')
+
+    # Secrets are Fernet-encrypted at rest and NEVER exported in JSON backups
+    encrypted_cookies = models.TextField(blank=True, default='')
+    encrypted_email = models.TextField(blank=True, default='')
+    encrypted_password = models.TextField(blank=True, default='')
+    encrypted_otp_secret = models.TextField(blank=True, default='')
+
+    is_active = models.BooleanField(default=True)
+    auto_sync_enabled = models.BooleanField(default=False)
+    lookback_days = models.PositiveSmallIntegerField(
+        default=30,
+        validators=[MinValueValidator(1), MaxValueValidator(365)],
+    )
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_sync_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='NEVER')
+    last_error_message = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['label']
+
+    def __str__(self):
+        return f"{self.label} ({self.amazon_domain} - {self.currency})"
+
+
+class AmazonPaymentMethodMapping(models.Model):
+    """Maps an Amazon payment label to a credit card, debit FlowGroup, or ignore."""
+
+    TARGET_CHOICES = [
+        ('CREDIT_CARD', _('Credit Card')),
+        ('DEBIT', _('Amazon Debit FlowGroup')),
+        ('IGNORE', _('Ignore')),
+    ]
+
+    connection = models.ForeignKey(
+        AmazonConnection,
+        on_delete=models.CASCADE,
+        related_name='payment_mappings',
+    )
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='amazon_payment_mappings')
+    raw_label = models.CharField(max_length=150)
+    card_brand = models.CharField(max_length=20, blank=True, default='')
+    card_last4 = models.CharField(max_length=4, blank=True, default='')
+    target_type = models.CharField(max_length=20, choices=TARGET_CHOICES)
+    card_name = models.CharField(max_length=100, blank=True, default='')
+    card_currency = models.CharField(max_length=3, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['connection', 'raw_label'],
+                name='unique_amazon_payment_mapping',
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.raw_label} -> {self.target_type}"
+
+
+class AmazonSyncItem(models.Model):
+    """Staging, audit, and deduplication record for an imported Amazon transaction."""
+
+    STATUS_CHOICES = [
+        ('IMPORTED', _('Imported')),
+        ('PENDING_LAST_CLOSED', _('Pending (last closed bill)')),
+        ('CONFLICT_DUPLICATE', _('Possible duplicate')),
+        ('CONFLICT_CURRENCY', _('Currency mismatch')),
+        ('CONFLICT_REFUND', _('Refund review required')),
+        ('UNMATCHED_PAYMENT', _('Unmapped payment method')),
+        ('REFUNDED', _('Refunded / Removed')),
+        ('IGNORED', _('Ignored')),
+    ]
+
+    connection = models.ForeignKey(
+        AmazonConnection,
+        on_delete=models.CASCADE,
+        related_name='sync_items',
+    )
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='amazon_sync_items')
+    external_key = models.CharField(max_length=128)
+    order_number = models.CharField(max_length=64, db_index=True)
+    transaction_date = models.DateField()
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=3)
+    is_refund = models.BooleanField(default=False)
+    installments_total = models.PositiveSmallIntegerField(default=0)
+    installment_amount = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    raw_payment_method = models.CharField(max_length=150, blank=True, default='')
+    parsed_brand = models.CharField(max_length=20, blank=True, default='')
+    parsed_last4 = models.CharField(max_length=4, blank=True, default='')
+    items_summary = models.TextField(blank=True, default='')
+    target_card_name = models.CharField(max_length=100, blank=True, default='')
+    target_card_currency = models.CharField(max_length=3, blank=True, default='')
+    target_bill_period = models.DateField(null=True, blank=True)
+    matched_flow_group = models.ForeignKey(
+        FlowGroup,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='amazon_sync_items',
+    )
+    linked_transaction = models.OneToOneField(
+        Transaction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='amazon_sync_item',
+    )
+    possible_duplicate_transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='amazon_duplicate_candidates',
+    )
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, db_index=True)
+    conflict_reason = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-transaction_date', '-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['connection', 'external_key'],
+                name='unique_amazon_sync_item_key',
+            )
+        ]
+        indexes = [
+            models.Index(fields=['family', 'status'], name='amz_family_status_idx'),
+            models.Index(
+                fields=['family', 'target_card_name', 'target_card_currency', 'status'],
+                name='amz_card_queue_idx',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.order_number} ({self.status}): {self.amount} {self.currency}"
+
+
+# --- Simulation Mode Models (strictly isolated sandbox) ---
+
+class Simulation(models.Model):
+    """Isolated financial simulation scenario for a family.
+
+    Never referenced by real dashboard, period, recurring, credit-card,
+    reconciliation, notification, WebSocket, or investment logic.
+    """
+    family = models.ForeignKey(Family, on_delete=models.CASCADE, related_name='simulations')
+    name = models.CharField(max_length=150)
+    currency = models.CharField(max_length=3, default='USD')
+    source_period_start = models.DateField(null=True, blank=True)
+    source_period_label = models.CharField(max_length=100, blank=True, default='')
+    created_by = models.ForeignKey(
+        CustomUser,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='created_simulations',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at', '-id']
+        verbose_name = _("Simulation")
+        verbose_name_plural = _("Simulations")
+
+    def __str__(self):
+        return f"{self.name} ({self.currency})"
+
+
+class SimulationFlowGroup(models.Model):
+    """Flow group inside a Simulation sandbox (completely decoupled from FlowGroup)."""
+    simulation = models.ForeignKey(Simulation, on_delete=models.CASCADE, related_name='flow_groups')
+    name = models.CharField(max_length=100)
+    group_type = models.CharField(max_length=20, choices=FlowGroup.FLOW_TYPES, default=EXPENSE_MAIN)
+    budgeted_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    is_investment = models.BooleanField(default=False)
+    is_kids_group = models.BooleanField(default=False)
+    realized = models.BooleanField(default=False)
+    is_credit_card = models.BooleanField(default=False)
+    closed = models.BooleanField(default=False)
+    bill_paid = models.BooleanField(default=False)
+    due_day = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(31)],
+    )
+    linked_card = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='linked_groups',
+        limit_choices_to={'is_credit_card': True},
+    )
+    order = models.PositiveIntegerField(default=0, db_index=True)
+
+    class Meta:
+        ordering = ['group_type', 'order', 'name']
+        unique_together = ('simulation', 'name')
+        indexes = [
+            models.Index(fields=['simulation', 'group_type'], name='sim_fg_sim_type_idx'),
+        ]
+        verbose_name = _("Simulation Flow Group")
+        verbose_name_plural = _("Simulation Flow Groups")
+
+    @property
+    def is_card(self):
+        return self.is_credit_card and self.linked_card_id is None
+
+    def __str__(self):
+        return f"{self.name} ({self.simulation.name})"
+
+
+class SimulationTransaction(models.Model):
+    """Transaction inside a SimulationFlowGroup (zero FK coupling to real models)."""
+    flow_group = models.ForeignKey(
+        SimulationFlowGroup,
+        on_delete=models.CASCADE,
+        related_name='transactions',
+    )
+    description = models.CharField(max_length=255)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
+    date = models.DateField(default=timezone.localdate)
+    realized = models.BooleanField(default=False)
+    member_name = models.CharField(max_length=150, blank=True, default='')
+    is_investment_withdrawal = models.BooleanField(default=False)
+    source_investment_id = models.PositiveIntegerField(null=True, blank=True)
+    order = models.PositiveIntegerField(default=0, db_index=True)
+
+    class Meta:
+        ordering = ['order', '-date', 'id']
+        indexes = [
+            models.Index(fields=['flow_group', 'realized'], name='sim_tx_group_realized_idx'),
+        ]
+        verbose_name = _("Simulation Transaction")
+        verbose_name_plural = _("Simulation Transactions")
+
+    def __str__(self):
+        return f"{self.description}: {self.amount}"

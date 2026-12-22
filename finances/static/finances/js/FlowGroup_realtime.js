@@ -263,7 +263,8 @@
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
                             </svg>
-                        </button>` : ''}
+                        </button>
+                        ${data.is_fixed && Number(data.recurrence_total || 0) > 0 ? `<button type="button" data-action="edit-recurrence" data-item-id="item-${data.id}" class="recurrence-count-badge ml-1 px-1.5 py-0.5 rounded text-[11px] font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 whitespace-nowrap">${Number(data.recurrence_current || 1)}/${Number(data.recurrence_total)}</button>` : ''}` : ''}
                     </div>
                 </td>
                 <td class="px-6 py-4 text-right text-primary">

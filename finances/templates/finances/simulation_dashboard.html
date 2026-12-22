@@ -1,0 +1,602 @@
+{% extends "finances/base.html" %}
+{% load static %}
+{% load i18n %}
+{% load l10n %}
+{% load math_filters %}
+
+{% block title %}{{ simulation.name }} — {% trans "Simulation Mode" %} | SweetMoney{% endblock title %}
+
+{% block content %}
+<div class="p-6 md:p-8 lg:p-10">
+    <!-- Simulation Mode Banner -->
+    <div class="mb-6 rounded-xl border border-blue-200 dark:border-blue-700 bg-gradient-to-r from-blue-50 to-amber-50/70 dark:from-blue-900/30 dark:to-amber-950/30 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-3 min-w-0">
+                <a href="{% url 'simulations' %}"
+                   class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/80 dark:bg-gray-800 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700 text-xs font-semibold hover:bg-white dark:hover:bg-gray-700 transition-colors">
+                    <span class="material-symbols-outlined text-base">arrow_back</span>
+                    <span>{% trans "Simulations" %}</span>
+                </a>
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="material-symbols-outlined text-blue-600 dark:text-blue-400">science</span>
+                    <h1 id="sim-dashboard-title" class="text-lg md:text-xl font-bold text-[#0d171b] dark:text-white truncate">{{ simulation.name }}</h1>
+                    <span class="shrink-0 inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-blue-600 text-white">{{ simulation.currency }}</span>
+                </div>
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                    <span class="material-symbols-outlined text-sm">shield</span>
+                    {% trans "Simulation Mode — isolated data" %}
+                </span>
+                {% if simulation.source_period_label %}
+                <span class="text-xs text-gray-600 dark:text-gray-300">
+                    {% blocktrans with label=simulation.source_period_label %}Cloned from {{ label }}{% endblocktrans %}
+                </span>
+                {% endif %}
+            </div>
+            <div class="flex items-center gap-2 text-xs">
+                <button type="button" data-sim-action="open-rename-modal"
+                    class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700">
+                    <span class="material-symbols-outlined text-sm">edit</span>
+                    <span>{% trans "Rename" %}</span>
+                </button>
+                <button type="button" data-sim-action="open-delete-modal"
+                    class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg font-semibold bg-red-600 text-white hover:bg-red-700">
+                    <span class="material-symbols-outlined text-sm">delete</span>
+                    <span>{% trans "Delete" %}</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Top card: Pie chart + Scenario metrics -->
+    <div class="bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm mb-6">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div class="lg:col-span-2 flex flex-col">
+                <h3 class="text-lg font-semibold text-[#0d171b] dark:text-white mb-3 text-center">{% trans "Top Expenses" %}</h3>
+                <div class="flex items-center justify-center" style="height: 220px; width: 100%;">
+                    <div id="sim-pie-wrapper" style="position: relative; height: 200px; width: 100%; max-width: 320px;">
+                        <canvas id="simExpensesPieChart"></canvas>
+                        <p id="sim-pie-empty" class="hidden absolute inset-0 flex items-center justify-center text-sm text-gray-400 dark:text-gray-500 text-center">
+                            {% trans "No expenses in this simulation yet." %}
+                        </p>
+                    </div>
+                </div>
+            </div>
+            <div class="flex flex-col">
+                <h3 class="text-lg font-semibold text-[#0d171b] dark:text-white mb-3">{% trans "Scenario Metrics" %}</h3>
+                <div class="bg-slate-50 dark:bg-slate-700/50 rounded-lg p-3 space-y-2">
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs text-gray-600 dark:text-gray-400">{% trans "Simulated Income" %}</span>
+                        <span id="sim-metric-income" class="text-sm font-bold text-green-600 dark:text-green-400">{{ currency_symbol }} {{ summary_totals.total_realized_income|format_amount }}</span>
+                    </div>
+                    <div class="h-px bg-gray-300 dark:bg-gray-600"></div>
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs text-gray-600 dark:text-gray-400">{% trans "Simulated Savings" %}</span>
+                        <span id="sim-metric-savings" class="text-sm font-bold {% if summary_totals.realized_result >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">{{ currency_symbol }} {{ summary_totals.realized_result|format_amount }}</span>
+                    </div>
+                    <div class="h-px bg-gray-300 dark:bg-gray-600"></div>
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs text-gray-600 dark:text-gray-400">{% trans "Simulated Investments" %}</span>
+                        <span id="sim-metric-investments" class="text-sm font-bold text-blue-600 dark:text-blue-400">{{ currency_symbol }} {{ summary_totals.total_realized_investment|format_amount }}</span>
+                    </div>
+                    <div class="h-px bg-gray-300 dark:bg-gray-600"></div>
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs text-gray-600 dark:text-gray-400">{% trans "Highest Expense" %}</span>
+                        <span id="sim-metric-highest" class="text-sm font-bold text-red-600 dark:text-red-400">
+                            {% if summary_totals.highest_expense_name %}{{ summary_totals.highest_expense_name }} ({{ currency_symbol }} {{ summary_totals.highest_expense_amount|format_amount }}){% else %}{{ currency_symbol }} 0{{ decimal_separator }}00{% endif %}
+                        </span>
+                    </div>
+                    <div class="h-px bg-gray-300 dark:bg-gray-600"></div>
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs text-gray-600 dark:text-gray-400">{% trans "Income Commitment" %}</span>
+                        <span id="sim-metric-commitment" class="text-sm font-bold text-[#0d171b] dark:text-white">{{ summary_totals.income_commitment }}%</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Main Dashboard Grid -->
+    <div class="grid grid-cols-1 lg:grid-cols-5 gap-6">
+        <!-- Left column: Expense Flow Groups -->
+        <div class="lg:col-span-3 space-y-6">
+            <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+                <div class="p-4 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
+                    <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{% trans "Expense Flow Groups" %}</h2>
+                    <a href="{% url 'simulation_add_flow_group' simulation.id %}"
+                       class="flex items-center rounded-lg bg-red-500 text-white text-sm font-medium p-2 hover:bg-red-600 transition-colors shadow-sm">
+                        <span class="material-symbols-outlined text-lg mr-1">add_circle</span>
+                        {% trans "Add Group" %}
+                    </a>
+                </div>
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                    <thead>
+                        <tr>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider" style="width: 40px;"></th>
+                            <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Group" %}</th>
+                            <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Estimated" %}</th>
+                            <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Realized" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sim-expense-groups-tbody" class="divide-y divide-gray-200 dark:divide-gray-700">
+                        {% for group in expense_groups %}
+                        <tr data-group-id="{{ group.id }}"
+                            data-group-url="{% url 'simulation_edit_flow_group' simulation.id group.id %}"
+                            draggable="true"
+                            class="sim-draggable-group-row cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-700/30">
+                            <td class="px-2 py-4 text-center sim-drag-handle-group">
+                                <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 cursor-grab active:cursor-grabbing">drag_indicator</span>
+                            </td>
+                            <td class="py-4 px-4 text-sm text-[#0d171b] dark:text-white">
+                                <div class="flex flex-col gap-1">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span>{{ group.name }}</span>
+                                        {% if group.is_investment %}
+                                        <span class="text-[11px] bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 px-2 py-0.5 rounded-full font-medium">{% trans "Investment" %}</span>
+                                        {% endif %}
+                                        {% if group.is_kids_group %}
+                                        <span class="text-[11px] bg-yellow-100 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-300 px-2 py-0.5 rounded-full font-medium">{% trans "Kids" %}</span>
+                                        {% endif %}
+                                    </div>
+                                    {% if group.linked_card_name %}
+                                    <div class="text-xs text-purple-600 dark:text-purple-400 font-medium flex items-center gap-1">
+                                        <span class="material-symbols-outlined text-sm">credit_card</span>
+                                        <span>&rarr; {{ group.linked_card_name }}</span>
+                                    </div>
+                                    {% endif %}
+                                    {% if group.budget_warning %}
+                                    <div class="text-xs text-yellow-600 dark:text-yellow-400 font-medium">{% trans "⚠ Over budget" %}</div>
+                                    {% endif %}
+                                </div>
+                            </td>
+                            <td class="py-4 px-4 text-sm text-right {% if group.budget_warning %}text-yellow-600 dark:text-yellow-500 font-semibold{% else %}text-gray-500 dark:text-gray-400{% endif %}">
+                                {{ currency_symbol }} {{ group.total_estimated|format_amount }}
+                            </td>
+                            <td class="py-4 px-4 text-sm text-right {% if group.is_credit_card and not group.closed %}text-orange-600 dark:text-orange-400 font-semibold{% else %}text-red-600 dark:text-red-500{% endif %}">
+                                {% if group.is_kids_group %}
+                                    {% if group.realized %}
+                                        {{ currency_symbol }} {{ group.budgeted_amount|format_amount }} ({{ group.child_expenses|format_amount }})
+                                    {% else %}
+                                        ({{ currency_symbol }} {{ group.child_expenses|format_amount }})
+                                    {% endif %}
+                                {% elif group.is_credit_card and not group.closed %}
+                                    {{ currency_symbol }} {{ group.credit_card_pending|format_amount }} *
+                                {% else %}
+                                    {{ currency_symbol }} {{ group.total_spent|format_amount }}
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="4" class="py-6 px-4 text-center text-gray-500 dark:text-gray-400">
+                                {% trans "No expense groups defined. Click \"Add Group\" to start." %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Right column: Credit Cards + Simulated Income + Balance Sheet -->
+        <div class="lg:col-span-2 space-y-6">
+            <!-- Credit Cards -->
+            <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+                <div class="p-4 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
+                    <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{% trans "Credit Cards" %}</h2>
+                    <button type="button" data-sim-action="open-card-modal"
+                        class="flex items-center rounded-lg bg-purple-600 text-white text-sm font-medium p-2 hover:bg-purple-700 transition-colors shadow-sm">
+                        <span class="material-symbols-outlined text-lg mr-1">add_circle</span>
+                        {% trans "Add Credit Card" %}
+                    </button>
+                </div>
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                    <thead>
+                        <tr>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Card" %}</th>
+                            <th class="px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Bill" %}</th>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Actions" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sim-credit-cards-body" class="divide-y divide-gray-200 dark:divide-gray-700">
+                        {% for card in credit_cards %}
+                        <tr id="sim-card-row-{{ card.id }}" data-card-id="{{ card.id }}" data-card-name="{{ card.name }}" data-card-due-day="{{ card.due_day|default:'' }}"
+                            class="hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                            <td class="py-3 px-3 text-sm text-[#0d171b] dark:text-white">
+                                <a href="{% url 'simulation_edit_flow_group' simulation.id card.id %}" class="font-medium hover:text-blue-600 dark:hover:text-blue-400">
+                                    {{ card.name }}
+                                </a>
+                                {% if card.due_day %}
+                                <div class="text-xs text-gray-500 dark:text-gray-400">{% blocktrans with day=card.due_day %}Closes on day {{ day }}{% endblocktrans %}</div>
+                                {% endif %}
+                            </td>
+                            <td class="py-3 px-3 text-xs text-right whitespace-nowrap space-y-0.5">
+                                <div>
+                                    <span class="text-gray-500 dark:text-gray-400">{% trans "Paid" %}:</span>
+                                    <span class="sim-card-paid-amount text-red-600 dark:text-red-400 font-semibold">{{ currency_symbol }} {{ card.paid_total|format_amount }}</span>
+                                </div>
+                                <div>
+                                    <span class="text-gray-500 dark:text-gray-400">{% trans "Total" %}:</span>
+                                    <span class="sim-card-bill-amount text-orange-600 dark:text-orange-400 font-semibold">{{ currency_symbol }} {{ card.bill_total|format_amount }}</span>
+                                </div>
+                            </td>
+                            <td class="py-3 px-2 text-center whitespace-nowrap">
+                                <div class="flex items-center justify-center gap-1">
+                                    <button type="button" data-sim-action="toggle-card-paid" data-card-id="{{ card.id }}"
+                                        class="sim-card-pay-btn inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors {% if card.bill_paid %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600/60 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}">
+                                        <span class="material-symbols-outlined text-sm">payments</span>
+                                        <span>{% if card.bill_paid %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
+                                    </button>
+                                    <button type="button" data-sim-action="open-card-modal" data-card-id="{{ card.id }}" data-card-name="{{ card.name }}" data-card-due-day="{{ card.due_day|default:'' }}"
+                                        class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-blue-600 dark:text-blue-400" title="{% trans 'Edit' %}">
+                                        <span class="material-symbols-outlined text-base">edit</span>
+                                    </button>
+                                    <button type="button" data-sim-action="open-delete-card-modal" data-card-id="{{ card.id }}" data-card-name="{{ card.name }}"
+                                        class="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-red-600 dark:text-red-400" title="{% trans 'Delete' %}">
+                                        <span class="material-symbols-outlined text-base">delete</span>
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr id="sim-cards-empty-row">
+                            <td colspan="3" class="py-4 px-4 text-center text-sm text-gray-500 dark:text-gray-400">{% trans "No credit cards yet." %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Simulated Income -->
+            <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+                <div class="p-4 flex flex-wrap justify-between items-center gap-2 border-b border-gray-200 dark:border-gray-700">
+                    <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{% trans "Simulated Income" %}</h2>
+                    <div class="flex items-center gap-2">
+                        <button type="button" data-sim-action="open-withdraw-modal"
+                            class="flex items-center rounded-lg bg-orange-500 text-white text-xs font-semibold px-2.5 py-2 hover:bg-orange-600 transition-colors shadow-sm"
+                            title="{% trans 'Simulate a read-only withdrawal from real investments' %}">
+                            <span class="material-symbols-outlined text-base mr-1">trending_down</span>
+                            {% trans "Simulate Withdrawal" %}
+                        </button>
+                        <button type="button" data-sim-action="add-income-row"
+                            class="flex items-center rounded-lg bg-green-500 text-white text-xs font-semibold px-2.5 py-2 hover:bg-green-600 transition-colors shadow-sm">
+                            <span class="material-symbols-outlined text-base mr-1">add_circle</span>
+                            {% trans "Add Income" %}
+                        </button>
+                    </div>
+                </div>
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                    <thead>
+                        <tr>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400" style="width: 34px;"></th>
+                            <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Description" %}</th>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Date" %}</th>
+                            <th class="px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Amount" %}</th>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">✓</th>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Actions" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sim-income-items-body" class="divide-y divide-gray-200 dark:divide-gray-700">
+                        {% for tx in income_transactions %}
+                        <tr id="sim-income-row-{{ tx.id }}"
+                            data-tx-id="{{ tx.id }}"
+                            data-mode="display"
+                            data-realized="{{ tx.realized|yesno:'true,false' }}"
+                            data-date="{{ tx.date|date:'Y-m-d' }}"
+                            data-amount="{{ tx.amount|stringformat:'.2f' }}"
+                            data-description="{{ tx.description }}"
+                            draggable="true"
+                            class="sim-draggable-income-row hover:bg-slate-50 dark:hover:bg-gray-700/50">
+                            <td class="px-2 py-3 text-center sim-drag-handle-income">
+                                <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 text-base cursor-grab active:cursor-grabbing">drag_indicator</span>
+                            </td>
+                            <td class="py-3 px-3 text-sm text-[#0d171b] dark:text-white">
+                                <div class="sim-cell-desc-display">
+                                    <span>{{ tx.description }}</span>
+                                    {% if tx.is_investment_withdrawal %}
+                                    <span class="block mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">{% trans "Simulated Withdrawal" %}</span>
+                                    {% endif %}
+                                </div>
+                                <div class="sim-cell-desc-edit hidden">
+                                    <input type="text" data-sim-field="description" value="{{ tx.description }}"
+                                        class="w-full border-b border-primary bg-transparent text-xs p-1 focus:outline-none">
+                                </div>
+                            </td>
+                            <td class="py-3 px-2 text-xs text-gray-500 dark:text-gray-400 text-center">
+                                <div class="sim-cell-date-display">{{ tx.date|date:"d/m" }}</div>
+                                <div class="sim-cell-date-edit hidden">
+                                    <input type="date" data-sim-field="date" value="{{ tx.date|date:'Y-m-d' }}"
+                                        class="w-full border-b border-primary bg-transparent dark:text-white text-xs p-1 focus:outline-none">
+                                </div>
+                            </td>
+                            <td class="py-3 px-3 text-sm text-right {% if tx.realized %}text-green-600 dark:text-green-400{% else %}text-gray-400 dark:text-gray-500{% endif %} sim-amount-cell">
+                                <div class="sim-cell-amount-display">{{ currency_symbol }} {{ tx.amount|format_amount }}</div>
+                                <div class="sim-cell-amount-edit hidden">
+                                    <input type="text" inputmode="decimal" data-sim-field="amount" value="{{ tx.amount|format_amount }}"
+                                        class="w-24 border-b border-primary bg-transparent text-xs text-right p-1 focus:outline-none">
+                                </div>
+                            </td>
+                            <td class="py-3 px-2 text-center">
+                                <button type="button" data-sim-action="toggle-income-realized" data-tx-id="{{ tx.id }}"
+                                    class="sim-realized-toggle relative inline-block w-9 h-5 transition duration-200 rounded-full cursor-pointer {% if tx.realized %}bg-green-500{% else %}bg-gray-300 dark:bg-gray-600{% endif %}">
+                                    <span class="absolute left-0.5 top-0.5 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full {% if tx.realized %}translate-x-4{% endif %}"></span>
+                                </button>
+                            </td>
+                            <td class="px-2 py-3 text-center whitespace-nowrap">
+                                <div class="sim-actions-display flex justify-center gap-1">
+                                    <button type="button" data-sim-action="edit-income" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-blue-600"><span class="material-symbols-outlined text-base">edit</span></button>
+                                    <button type="button" data-sim-action="delete-income" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-base">delete</span></button>
+                                </div>
+                                <div class="sim-actions-edit hidden flex justify-center gap-1">
+                                    <button type="button" data-sim-action="save-income" data-tx-id="{{ tx.id }}" class="p-1 text-green-600 hover:text-green-700"><span class="material-symbols-outlined text-base">check</span></button>
+                                    <button type="button" data-sim-action="cancel-income" data-tx-id="{{ tx.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-base">close</span></button>
+                                </div>
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr id="sim-income-empty-row">
+                            <td colspan="6" class="py-4 px-4 text-center text-sm text-gray-500 dark:text-gray-400">{% trans "No income transactions recorded yet." %}</td>
+                        </tr>
+                        {% endfor %}
+
+                        <!-- New Income Template Row -->
+                        <tr id="sim-new-income-row" data-tx-id="NEW" class="hidden bg-blue-50 dark:bg-blue-900/20">
+                            <td class="px-2 py-3 text-center"></td>
+                            <td class="py-3 px-3">
+                                <input type="text" data-sim-field="description" placeholder="{% trans 'Description' %}"
+                                    class="w-full border-b border-primary bg-transparent text-xs p-1 focus:outline-none">
+                            </td>
+                            <td class="py-3 px-2 text-center">
+                                <input type="date" data-sim-field="date" value="{{ today_date }}"
+                                    class="w-full border-b border-primary bg-transparent dark:text-white text-xs p-1 focus:outline-none">
+                            </td>
+                            <td class="py-3 px-3 text-right">
+                                <input type="text" inputmode="decimal" data-sim-field="amount" value="0{{ decimal_separator }}00"
+                                    class="w-24 border-b border-primary bg-transparent text-xs text-right p-1 focus:outline-none">
+                            </td>
+                            <td class="py-3 px-2 text-center">
+                                <button type="button" data-sim-action="toggle-new-income-realized" data-realized="false"
+                                    class="sim-new-realized-toggle relative inline-block w-9 h-5 transition duration-200 rounded-full cursor-pointer bg-gray-300 dark:bg-gray-600">
+                                    <span class="absolute left-0.5 top-0.5 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full"></span>
+                                </button>
+                            </td>
+                            <td class="px-2 py-3 text-center whitespace-nowrap">
+                                <div class="flex justify-center gap-1">
+                                    <button type="button" data-sim-action="save-new-income" class="p-1 text-green-600 hover:text-green-700"><span class="material-symbols-outlined text-base">check</span></button>
+                                    <button type="button" data-sim-action="cancel-new-income" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-base">close</span></button>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Balance Sheet -->
+            <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
+                <div class="p-4 flex justify-between items-center border-b border-gray-200 dark:border-gray-700">
+                    <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{% trans "Balance Sheet" %}</h2>
+                    <span class="text-xs font-medium text-blue-600 dark:text-blue-400">{% trans "Simulated Totals" %}</span>
+                </div>
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                    <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
+                        <tr>
+                            <td class="py-3 px-4 text-sm"></td>
+                            <td class="py-3 px-4 text-sm text-[#0d171b] dark:text-white font-semibold">{% trans "Estimated" %}</td>
+                            <td class="py-3 px-4 text-sm text-[#0d171b] dark:text-white font-semibold">{% trans "Realized" %}</td>
+                        </tr>
+                        <tr>
+                            <td class="py-3 px-4 text-sm text-[#0d171b] dark:text-white">{% trans "Income" %}</td>
+                            <td id="sim-balance-est-income" class="py-3 px-4 text-sm text-green-600 dark:text-green-400">{{ currency_symbol }} {{ summary_totals.total_budgeted_income|format_amount }}</td>
+                            <td id="sim-balance-real-income" class="py-3 px-4 text-sm text-green-600 dark:text-green-400">{{ currency_symbol }} {{ summary_totals.total_realized_income|format_amount }}</td>
+                        </tr>
+                        <tr>
+                            <td class="py-3 px-4 text-sm text-[#0d171b] dark:text-white">{% trans "Expenses" %}</td>
+                            <td id="sim-balance-est-expense" class="py-3 px-4 text-sm text-red-600 dark:text-red-400">{{ currency_symbol }} {{ summary_totals.total_budgeted_expense|format_amount }}</td>
+                            <td id="sim-balance-real-expense" class="py-3 px-4 text-sm text-red-600 dark:text-red-400">{{ currency_symbol }} {{ summary_totals.total_realized_expense|format_amount }}</td>
+                        </tr>
+                        <tr>
+                            <td class="py-3 px-4 text-sm text-[#0d171b] dark:text-white font-bold">{% trans "Result" %}</td>
+                            <td id="sim-balance-est-result" class="py-3 px-4 text-sm font-bold {% if summary_totals.estimated_result >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">{{ currency_symbol }} {{ summary_totals.estimated_result|format_amount }}</td>
+                            <td id="sim-balance-real-result" class="py-3 px-4 text-sm font-bold {% if summary_totals.realized_result >= 0 %}text-green-600 dark:text-green-400{% else %}text-red-600 dark:text-red-400{% endif %}">{{ currency_symbol }} {{ summary_totals.realized_result|format_amount }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Credit Card Create/Edit Modal -->
+<div id="sim-card-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-card-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 id="sim-card-modal-title" class="text-lg font-bold text-[#0d171b] dark:text-white">{% trans "Add Credit Card" %}</h3>
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-card-modal" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                        <span class="material-symbols-outlined">close</span>
+                    </button>
+                </div>
+                <div id="sim-card-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+                <input type="hidden" id="sim-card-edit-id">
+                <div class="space-y-4">
+                    <div>
+                        <label for="sim-card-name-input" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{% trans "Card name" %}</label>
+                        <input type="text" id="sim-card-name-input" maxlength="100"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm">
+                    </div>
+                    <div>
+                        <label for="sim-card-due-day-input" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{% trans "Closing day (1-31, optional)" %}</label>
+                        <input type="number" id="sim-card-due-day-input" min="1" max="31"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm">
+                    </div>
+                </div>
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-card-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" data-sim-action="submit-card"
+                        class="px-4 py-2 rounded-lg bg-purple-600 text-white text-sm font-semibold hover:bg-purple-700">{% trans "Save" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Delete Card Modal -->
+<div id="sim-delete-card-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-delete-card-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <h3 class="text-lg font-bold text-[#0d171b] dark:text-white mb-2">{% trans "Delete Simulated Credit Card" %}</h3>
+                <p class="text-sm text-gray-600 dark:text-gray-300">{% trans "Delete this credit card and its transactions from this simulation?" %}</p>
+                <p id="sim-delete-card-name" class="mt-2 font-semibold text-[#0d171b] dark:text-white"></p>
+                <input type="hidden" id="sim-delete-card-id">
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-delete-card-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" data-sim-action="submit-delete-card"
+                        class="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700">{% trans "Delete" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Simulate Investment Withdrawal Modal (Read-only) -->
+<div id="sim-withdraw-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-withdraw-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-lg rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-lg font-bold text-[#0d171b] dark:text-white flex items-center gap-2">
+                        <span class="material-symbols-outlined text-orange-500">trending_down</span>
+                        {% trans "Simulate Investment Withdrawal" %}
+                    </h3>
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-withdraw-modal" class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200">
+                        <span class="material-symbols-outlined">close</span>
+                    </button>
+                </div>
+                <div class="mb-4 rounded-lg bg-amber-50 dark:bg-amber-900/25 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <span class="material-symbols-outlined text-base shrink-0">lock</span>
+                    <span>{% trans "Read-only access: your real investments will NOT be changed. The simulated withdrawal is added only as income inside this simulation." %}</span>
+                </div>
+                <div id="sim-withdraw-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+                <div id="sim-withdraw-loading" class="py-6 text-center text-sm text-gray-500 dark:text-gray-400">{% trans "Loading investments..." %}</div>
+                <div id="sim-withdraw-empty" class="hidden py-6 text-center text-sm text-gray-500 dark:text-gray-400">
+                    {% blocktrans with curr=simulation.currency %}No investments found in {{ curr }}.{% endblocktrans %}
+                </div>
+                <div id="sim-withdraw-form" class="hidden space-y-4">
+                    <div>
+                        <label for="sim-withdraw-select" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{% trans "Investment (read-only)" %}</label>
+                        <select id="sim-withdraw-select"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm"></select>
+                    </div>
+                    <div id="sim-withdraw-info" class="rounded-lg bg-slate-50 dark:bg-gray-900/50 border border-gray-200 dark:border-gray-700 p-3 text-xs space-y-1"></div>
+                    <div>
+                        <label for="sim-withdraw-amount" class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{% trans "Withdrawal Amount" %} ({{ currency_symbol }})</label>
+                        <input type="text" inputmode="decimal" id="sim-withdraw-amount" data-sim-field="amount"
+                            placeholder="0{{ decimal_separator }}00"
+                            class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm text-right">
+                    </div>
+                </div>
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-withdraw-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" id="sim-withdraw-submit" data-sim-action="submit-withdraw"
+                        class="px-4 py-2 rounded-lg bg-orange-500 text-white text-sm font-semibold hover:bg-orange-600 disabled:opacity-50">{% trans "Simulate Withdrawal" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Rename Simulation Modal -->
+<div id="sim-rename-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-rename-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <h3 class="text-lg font-bold text-[#0d171b] dark:text-white mb-4">{% trans "Rename Simulation" %}</h3>
+                <div id="sim-rename-error" class="hidden mb-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 p-3 text-sm text-red-700 dark:text-red-300"></div>
+                <input type="text" id="sim-rename-name" maxlength="150" value="{{ simulation.name }}"
+                    class="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-gray-700 text-slate-800 dark:text-slate-100 p-2.5 text-sm">
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-rename-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" data-sim-action="submit-rename"
+                        class="px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700">{% trans "Save" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Delete Simulation Modal -->
+<div id="sim-delete-modal" class="hidden fixed inset-0 z-[9990] overflow-y-auto" role="dialog" aria-modal="true">
+    <div class="fixed inset-0 bg-gray-500 bg-opacity-75 dark:bg-gray-900 dark:bg-opacity-80" data-sim-action="close-modal" data-modal-id="sim-delete-modal"></div>
+    <div class="fixed inset-0 z-10 overflow-y-auto">
+        <div class="flex min-h-full items-center justify-center p-4">
+            <div class="relative w-full max-w-md rounded-xl bg-white dark:bg-gray-800 p-6 shadow-xl border border-gray-200 dark:border-gray-700">
+                <h3 class="text-lg font-bold text-[#0d171b] dark:text-white mb-2">{% trans "Delete Simulation" %}</h3>
+                <p class="text-sm text-gray-600 dark:text-gray-300">{% trans "Are you sure you want to permanently delete this simulation?" %}</p>
+                <p class="mt-2 font-semibold text-[#0d171b] dark:text-white">{{ simulation.name }}</p>
+                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{% trans "Your real dashboards, periods, and investments will NOT be affected." %}</p>
+                <div class="mt-6 flex justify-end gap-2">
+                    <button type="button" data-sim-action="close-modal" data-modal-id="sim-delete-modal"
+                        class="px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700">{% trans "Cancel" %}</button>
+                    <button type="button" data-sim-action="submit-delete"
+                        class="px-4 py-2 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700">{% trans "Delete" %}</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock content %}
+
+{% block extra_js %}
+<div id="sim-dashboard-config" class="hidden"
+     data-sim-id="{{ simulation.id }}"
+     data-income-group-id="{{ income_group.id }}"
+     data-currency-symbol="{{ currency_symbol }}"
+     data-decimal-separator="{{ decimal_separator }}"
+     data-thousand-separator="{{ thousand_separator }}"
+     data-today-date="{{ today_date }}"
+     data-url-simulations="{% url 'simulations' %}"
+     data-url-rename="{% url 'api_simulations_rename' simulation.id %}"
+     data-url-delete="{% url 'api_simulations_delete' simulation.id %}"
+     data-url-save-item="{% url 'api_simulations_item_save' simulation.id %}"
+     data-url-delete-item="{% url 'api_simulations_item_delete' simulation.id %}"
+     data-url-reorder-items="{% url 'api_simulations_item_reorder' simulation.id %}"
+     data-url-reorder-groups="{% url 'api_simulations_groups_reorder' simulation.id %}"
+     data-url-card-create="{% url 'api_simulations_card_create' simulation.id %}"
+     data-url-card-update-base="/api/simulations/{{ simulation.id }}/credit-cards/"
+     data-url-group-delete-base="/api/simulations/{{ simulation.id }}/flow-group/"
+     data-url-edit-group-base="/simulations/{{ simulation.id }}/flow-group/"
+     data-url-investments-readonly="{% url 'api_simulations_investments_readonly' simulation.id %}"
+     data-url-investments-withdraw="{% url 'api_simulations_investments_withdraw' simulation.id %}"></div>
+<script type="application/json" id="sim-top-expenses">{{ top_expenses_json|safe }}</script>
+<script type="application/json" id="sim-dashboard-i18n">{
+    "addCard": "{% trans 'Add Credit Card' %}",
+    "editCard": "{% trans 'Edit Card' %}",
+    "paid": "{% trans 'Paid' %}",
+    "pay": "{% trans 'Pay' %}",
+    "total": "{% trans 'Total' %}",
+    "closesOnDay": "{% trans 'Closes on day' %}",
+    "noCards": "{% trans 'No credit cards yet.' %}",
+    "noIncome": "{% trans 'No income transactions recorded yet.' %}",
+    "deleteIncomeConfirm": "{% trans 'Delete this simulated income entry?' %}",
+    "simulatedWithdrawal": "{% trans 'Simulated Withdrawal' %}",
+    "realBalance": "{% trans 'Real balance (read-only)' %}",
+    "alreadyWithdrawn": "{% trans 'Already simulated in this scenario' %}",
+    "remainingBalance": "{% trans 'Available to simulate' %}",
+    "requiredFields": "{% trans 'Description, Amount, and Date are required.' %}",
+    "amountRequired": "{% trans 'Enter a valid amount greater than zero.' %}",
+    "nameRequired": "{% trans 'Name is required.' %}",
+    "networkError": "{% trans 'A server error occurred.' %}"
+}</script>
+<script src="{% static 'finances/js/chart.umd.min.js' %}" defer></script>
+<script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
+<script src="{% static 'finances/js/simulation_dashboard.js' %}?v=20261222-002" defer></script>
+{% endblock extra_js %}

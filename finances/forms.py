@@ -276,15 +276,42 @@ class FlowGroupForm(forms.ModelForm):
         }),
     )
 
+    card_last4 = forms.CharField(
+        required=False,
+        max_length=4,
+        label='Last 4 digits',
+        widget=forms.TextInput(attrs={
+            'class': 'w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-center tracking-widest',
+            'placeholder': '1234',
+            'maxlength': '4',
+            'inputmode': 'numeric',
+            'pattern': '[0-9]{4}',
+        }),
+    )
+
+    card_brand = forms.ChoiceField(
+        required=False,
+        choices=FlowGroup.CARD_BRAND_CHOICES,
+        label='Card brand',
+        widget=forms.Select(attrs={
+            'class': 'w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2',
+        }),
+    )
+
     class Meta:
         model = FlowGroup
-        fields = ['name', 'budgeted_amount', 'is_shared', 'is_kids_group', 'is_investment', 'is_credit_card', 'assigned_members', 'assigned_children', 'linked_card', 'due_day']
+        fields = [
+            'name', 'budgeted_amount', 'is_shared', 'is_kids_group', 'is_investment',
+            'is_credit_card', 'is_amazon', 'assigned_members', 'assigned_children',
+            'linked_card', 'due_day', 'card_last4', 'card_brand',
+        ]
         widgets = {
             'name': forms.TextInput(attrs={'class': 'w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2'}),
             'is_shared': forms.CheckboxInput(attrs={'class': 'shared-checkbox'}),
             'is_kids_group': forms.CheckboxInput(attrs={'class': 'kids-checkbox'}),
             'is_investment': forms.CheckboxInput(attrs={'class': 'investment-checkbox'}),
             'is_credit_card': forms.CheckboxInput(attrs={'class': 'credit-card-checkbox'}),
+            'is_amazon': forms.CheckboxInput(attrs={'class': 'amazon-checkbox'}),
         }
     
     def __init__(self, *args, **kwargs):
@@ -359,9 +386,43 @@ class FlowGroupForm(forms.ModelForm):
             elif self.period and linked_card.period_start_date != self.period:
                 self.add_error('linked_card', _('Credit card must belong to the same period.'))
 
-        # Only card containers carry a due day; linked groups inherit the card's
-        if not is_credit_card or cleaned_data.get('linked_card') is not None:
+        # Only card containers carry a due day and card identifiers
+        is_card_container = bool(is_credit_card and cleaned_data.get('linked_card') is None)
+        if not is_card_container:
             cleaned_data['due_day'] = None
+            cleaned_data['card_last4'] = ''
+            cleaned_data['card_brand'] = ''
+        else:
+            raw_last4 = (cleaned_data.get('card_last4') or '').strip()
+            if raw_last4 and (len(raw_last4) != 4 or not raw_last4.isdigit()):
+                self.add_error('card_last4', _('Last 4 digits must be exactly 4 numeric digits.'))
+            cleaned_data['card_last4'] = raw_last4
+
+        # Amazon FlowGroup validation (v1.9.0)
+        is_amazon = bool(cleaned_data.get('is_amazon'))
+        if is_amazon:
+            if is_credit_card or cleaned_data.get('is_kids_group') or cleaned_data.get('is_investment'):
+                self.add_error(
+                    'is_amazon',
+                    _('Amazon FlowGroup cannot be combined with Credit Card, Kids, or Investment.'),
+                )
+            elif self.family and self.period:
+                from .utils.currency_utils import flowgroup_currency_q
+                silo_curr = self._silo_currency()
+                dup_amazon = FlowGroup.objects.filter(
+                    family=self.family,
+                    period_start_date=self.period,
+                    is_amazon=True,
+                )
+                if silo_curr:
+                    dup_amazon = dup_amazon.filter(flowgroup_currency_q(self.family, silo_curr))
+                if self.instance and self.instance.pk:
+                    dup_amazon = dup_amazon.exclude(pk=self.instance.pk)
+                if dup_amazon.exists():
+                    self.add_error(
+                        'is_amazon',
+                        _('An Amazon FlowGroup already exists for this period and currency.'),
+                    )
         return cleaned_data
 
     def _silo_currency(self):

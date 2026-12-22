@@ -195,6 +195,9 @@
         tr.setAttribute('data-card-id', card.id);
         tr.setAttribute('data-card-name', card.name);
         tr.setAttribute('data-card-due-day', card.due_day == null ? '' : card.due_day);
+        tr.setAttribute('data-card-last4', card.card_last4 || '');
+        tr.setAttribute('data-card-brand', card.card_brand || '');
+        tr.setAttribute('data-amazon-pending-count', card.amazon_pending_count || 0);
         tr.setAttribute('data-card-shared', card.is_shared ? 'true' : 'false');
         tr.setAttribute('data-card-closed', card.closed ? 'true' : 'false');
         tr.setAttribute('data-card-overdue', card.bill_overdue ? 'true' : 'false');
@@ -212,6 +215,9 @@
             id: row.getAttribute('data-card-id'),
             name: row.getAttribute('data-card-name') || '',
             due_day: dueDay === '' || dueDay === null ? null : Number(dueDay),
+            card_last4: row.getAttribute('data-card-last4') || '',
+            card_brand: row.getAttribute('data-card-brand') || '',
+            amazon_pending_count: Number(row.getAttribute('data-amazon-pending-count') || 0),
             closed: row.getAttribute('data-card-closed') === 'true',
             bill_overdue: row.getAttribute('data-card-overdue') === 'true',
             is_bill_locked: row.getAttribute('data-card-bill-locked') === 'true',
@@ -238,7 +244,26 @@
                 '<span class="material-symbols-outlined text-sm">warning</span>' +
                 escapeHtml(i18n.setClosingDate || 'Set closing date') + '</span>';
         }
-        return '<div class="font-medium">' + escapeHtml(card.name) + '</div>' +
+        const brandLabels = {
+            VISA: 'Visa',
+            MASTERCARD: 'Mastercard',
+            AMEX: 'American Express',
+            DISCOVER: 'Discover',
+            ELO: 'Elo',
+            OTHER: 'Other'
+        };
+        let last4Badge = '';
+        if (card.card_last4) {
+            const brandTxt = card.card_brand && brandLabels[card.card_brand] ? brandLabels[card.card_brand] + ' ' : '';
+            last4Badge = ' <span class="text-[11px] font-normal px-1.5 py-0.5 rounded bg-slate-100 dark:bg-gray-700 text-slate-600 dark:text-slate-300">' +
+                escapeHtml(brandTxt) + '•••• ' + escapeHtml(card.card_last4) + '</span>';
+        }
+        const pendingCount = Number(card.amazon_pending_count || 0);
+        const amazonBadge = pendingCount > 0
+            ? ' <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">Amazon: ' + pendingCount + '</span>'
+            : '';
+        return '<div class="font-medium flex items-center gap-2 flex-wrap"><span>' + escapeHtml(card.name) + '</span>' +
+            last4Badge + amazonBadge + '</div>' +
             '<div class="card-due-info text-xs flex items-center gap-2 flex-wrap mt-0.5">' +
             dueLine + '</div>';
     }
@@ -313,6 +338,15 @@
         row.setAttribute('data-card-name', card.name);
         row.setAttribute('data-card-due-day',
             card.due_day == null ? '' : card.due_day);
+        if (typeof card.card_last4 !== 'undefined') {
+            row.setAttribute('data-card-last4', card.card_last4 || '');
+        }
+        if (typeof card.card_brand !== 'undefined') {
+            row.setAttribute('data-card-brand', card.card_brand || '');
+        }
+        if (typeof card.amazon_pending_count !== 'undefined') {
+            row.setAttribute('data-amazon-pending-count', card.amazon_pending_count || 0);
+        }
         if (typeof card.is_shared !== 'undefined') {
             row.setAttribute('data-card-shared', card.is_shared ? 'true' : 'false');
         }
@@ -456,7 +490,21 @@
         const cardId = isEdit ? row.getAttribute('data-card-id') : '';
         const name = isEdit ? row.getAttribute('data-card-name') : '';
         const dueDay = isEdit ? row.getAttribute('data-card-due-day') : '';
+        const cardLast4 = isEdit ? (row.getAttribute('data-card-last4') || '') : '';
+        const cardBrand = isEdit ? (row.getAttribute('data-card-brand') || '') : '';
         const shared = isEdit ? row.getAttribute('data-card-shared') === 'true' : false;
+
+        const brandOptions = [
+            ['', '—'],
+            ['VISA', 'Visa'],
+            ['MASTERCARD', 'Mastercard'],
+            ['AMEX', 'American Express'],
+            ['DISCOVER', 'Discover'],
+            ['ELO', 'Elo'],
+            ['OTHER', 'Other']
+        ].map(function (pair) {
+            return '<option value="' + pair[0] + '"' + (cardBrand === pair[0] ? ' selected' : '') + '>' + escapeHtml(pair[1]) + '</option>';
+        }).join('');
 
         const formHtml =
             '<div class="space-y-4 text-left">' +
@@ -467,6 +515,13 @@
             '<div><label class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">' + escapeHtml(i18n.dueDate) + '</label>' +
             '<input type="number" min="1" max="31" id="credit-card-due-day" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-right" value="' + escapeHtml(dueDay) + '">' +
             '<p class="text-xs text-gray-500 dark:text-gray-400 mt-1">' + escapeHtml(i18n.dueDayHint) + '</p></div>' +
+            '<div class="grid grid-cols-2 gap-3">' +
+            '<div><label class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">' + escapeHtml(i18n.cardBrand || 'Card brand (optional)') + '</label>' +
+            '<select id="credit-card-brand" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2">' + brandOptions + '</select></div>' +
+            '<div><label class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">' + escapeHtml(i18n.cardLast4 || 'Last 4 digits (optional)') + '</label>' +
+            '<input type="text" maxlength="4" inputmode="numeric" id="credit-card-last4" placeholder="1234" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-center tracking-widest" value="' + escapeHtml(cardLast4) + '"></div>' +
+            '</div>' +
+            '<p class="text-xs text-gray-500 dark:text-gray-400 -mt-2">' + escapeHtml(i18n.cardLast4Hint || 'Used to match imported Amazon purchases') + '</p>' +
             '</div>';
 
         window.GenericModal.show({
@@ -501,9 +556,20 @@
             return;
         }
 
+        const cardLast4El = document.getElementById('credit-card-last4');
+        const cardBrandEl = document.getElementById('credit-card-brand');
+        const cardLast4 = cardLast4El ? cardLast4El.value.trim() : '';
+        const cardBrand = cardBrandEl ? cardBrandEl.value.trim() : '';
+        if (cardLast4 && !/^\d{4}$/.test(cardLast4)) {
+            window.GenericModal.alert(i18n.errorInvalidLast4 || 'Last 4 digits must be exactly 4 numbers.');
+            return;
+        }
+
         const payload = {
             name: name,
             due_day: dueDay,
+            card_last4: cardLast4,
+            card_brand: cardBrand,
             is_shared: document.getElementById('credit-card-shared').checked
         };
 

@@ -4930,6 +4930,806 @@ msgstr "Apenas Pais e Administradores podem editar uma fatura fechada."
 msgid "This bill is closed. Click Edit Bill to make corrections."
 msgstr "Esta fatura está fechada. Clique em Editar Fatura para fazer correções."
 
+# === SweetMoney v1.9.0 Translations ===
+
+msgid "Not specified"
+msgstr "Não especificado"
+
+msgid "Other"
+msgstr "Outro"
+
+msgid "Card brand"
+msgstr "Bandeira do cartão"
+
+msgid "Card brand (optional)"
+msgstr "Bandeira do cartão (opcional)"
+
+msgid "Last 4 digits"
+msgstr "Últimos 4 dígitos"
+
+msgid "Last 4 digits (optional)"
+msgstr "Últimos 4 dígitos (opcional)"
+
+msgid "Used to match imported Amazon purchases"
+msgstr "Usado para cruzar compras importadas da Amazon"
+
+msgid "Last 4 digits must be exactly 4 numbers."
+msgstr "Os últimos 4 dígitos devem ser exatamente 4 números."
+
+msgid "Last 4 digits must be exactly 4 numeric digits."
+msgstr "Os últimos 4 dígitos devem ser exatamente 4 dígitos numéricos."
+
+msgid "Invalid card brand."
+msgstr "Bandeira de cartão inválida."
+
+msgid "Recurring Occurrences"
+msgstr "Repetições da Recorrência"
+
+msgid "How many times? (0 = indefinite, e.g. 10 = 10x counting this one)"
+msgstr "Quantas vezes? (0 = indefinido, ex.: 10 = 10x contando com esta)"
+
+msgid "Click to change installment count (0 = indefinite)"
+msgstr "Clique para alterar o número de parcelas (0 = indefinido)"
+
+msgid "Occurrences (0 = indefinite)"
+msgstr "Repetições (0 = indefinido)"
+
+msgid "Invalid recurrence total."
+msgstr "Total de repetições inválido."
+
+msgid "Recurrence total must be between 0 and 120."
+msgstr "O total de repetições deve ficar entre 0 e 120."
+
+msgid "Amazon"
+msgstr "Amazon"
+
+msgid "Experimental"
+msgstr "Experimental"
+
+msgid "Exp"
+msgstr "Exp"
+
+msgid "Amazon FlowGroup cannot be combined with Credit Card, Kids, or Investment."
+msgstr "O Grupo de Fluxo Amazon não pode ser combinado com Cartão de Crédito, Crianças ou Investimento."
+
+msgid "An Amazon FlowGroup already exists for this period and currency."
+msgstr "Já existe um Grupo de Fluxo Amazon para este período e moeda."
+
+msgid "Amazon Credit Card Expenses (View & Conference Only)"
+msgstr "Gastos Amazon no Cartão de Crédito (Visualização e Conferência)"
+
+msgid "Does NOT affect balance twice"
+msgstr "NÃO afeta o balanço duas vezes"
+
+msgid "The table above tracks only Amazon debit purchases (which count in your balance here). Below are your Amazon credit card purchases across all cards for verification and total spend visibility — they are already counted in your balance through each Credit Card bill."
+msgstr "A tabela acima registra apenas compras Amazon no débito (que entram no seu balanço aqui). Abaixo estão suas compras Amazon no cartão de crédito em todos os cartões apenas para visualização e conferência do gasto total — elas já são contabilizadas no seu balanço pelas faturas dos Cartões de Crédito."
+
+msgid "Paid in This Period"
+msgstr "Faturas Pagas neste Período"
+
+msgid "No Amazon purchases in bills paid during this period."
+msgstr "Nenhuma compra Amazon em faturas pagas neste período."
+
+msgid "Subtotal — Paid in This Period:"
+msgstr "Subtotal — Pagas neste Período:"
+
+msgid "Current Bill (Open / Awaiting Payment)"
+msgstr "Fatura Atual (Aberta / Aguardando Pagamento)"
+
+msgid "Current bill"
+msgstr "Fatura atual"
+
+msgid "No Amazon purchases on open current bills."
+msgstr "Nenhuma compra Amazon em faturas atuais abertas."
+
+msgid "Subtotal — Current Bill:"
+msgstr "Subtotal — Fatura Atual:"
+
+msgid "Next Period (Next Bill)"
+msgstr "Próximo Período (Próxima Fatura)"
+
+msgid "No Amazon purchases scheduled for the next bill."
+msgstr "Nenhuma compra Amazon prevista para a próxima fatura."
+
+msgid "Subtotal — Next Period:"
+msgstr "Subtotal — Próximo Período:"
+
+msgid "Debit (counted in balance)"
+msgstr "Débito (contabilizado no balanço)"
+
+msgid "Credit — This period (view only)"
+msgstr "Crédito — Este período (conferência)"
+
+msgid "Credit — Next period (view only)"
+msgstr "Crédito — Próximo período (conferência)"
+
+msgid "Total Amazon This Period (conference)"
+msgstr "Total Amazon neste Período (conferência)"
+
+msgid "Amazon Integration"
+msgstr "Integração Amazon"
+
+msgid "Automatically import Amazon orders (CAD, USD, BRL) into open credit card bills and Amazon debit FlowGroups. Closed bills and conflicts go to each card's queue."
+msgstr "Importe automaticamente pedidos da Amazon (CAD, USD, BRL) para faturas abertas de cartão de crédito e Grupos de Fluxo Amazon de débito. Faturas fechadas e conflitos vão para a fila de cada cartão."
+
+msgid "Enable Experimental Amazon"
+msgstr "Ativar Amazon Experimental"
+
+msgid "Connected Amazon Accounts"
+msgstr "Contas Amazon Conectadas"
+
+msgid "Add Connection"
+msgstr "Adicionar Conexão"
+
+msgid "Add Amazon Connection"
+msgstr "Adicionar Conexão Amazon"
+
+msgid "Loading Amazon connections..."
+msgstr "Carregando conexões Amazon..."
+
+msgid "No Amazon accounts connected yet."
+msgstr "Nenhuma conta Amazon conectada ainda."
+
+msgid "Unmapped Payment Methods"
+msgstr "Métodos de Pagamento Não Mapeados"
+
+msgid "No unmapped payment methods."
+msgstr "Nenhum método de pagamento pendente."
+
+msgid "Import Cookies"
+msgstr "Importar Cookies"
+
+msgid "Login with Password"
+msgstr "Entrar com Senha"
+
+msgid "Test"
+msgstr "Testar"
+
+msgid "Sync Now"
+msgstr "Sincronizar Agora"
+
+msgid "Label"
+msgstr "Nome"
+
+msgid "Amazon Region"
+msgstr "Região Amazon"
+
+msgid "Default Member"
+msgstr "Membro Padrão"
+
+msgid "Lookback Days"
+msgstr "Dias para Buscar"
+
+msgid "Daily automatic sync"
+msgstr "Sincronização diária automática"
+
+msgid "Paste JSON cookies exported from your browser (Cookie-Editor / EditThisCookie)..."
+msgstr "Cole aqui os cookies JSON exportados do seu navegador (Cookie-Editor / EditThisCookie)..."
+
+msgid "Log in to Amazon in your browser, export cookies as JSON, and paste them here. Cookies are encrypted at rest and never saved in backups."
+msgstr "Faça login na Amazon no seu navegador, exporte os cookies em JSON e cole aqui. Os cookies são criptografados e nunca são incluídos em backups."
+
+msgid "Amazon Email"
+msgstr "E-mail Amazon"
+
+msgid "Amazon Password"
+msgstr "Senha Amazon"
+
+msgid "2FA Authenticator Setup Key (optional — NOT the 6-digit code)"
+msgstr "Chave de Configuração 2FA (opcional — NÃO é o código de 6 dígitos)"
+
+msgid "Save encrypted credentials for automatic re-login"
+msgstr "Salvar credenciais criptografadas para login automático"
+
+msgid "Enter Verification Code (OTP)"
+msgstr "Digite o Código de Verificação (OTP)"
+
+msgid "Amazon is waiting for your 6-digit code right now. Enter it below:"
+msgstr "A Amazon está aguardando seu código de 6 dígitos agora. Digite abaixo:"
+
+msgid "Delete this Amazon connection and its sync history?"
+msgstr "Excluir esta conexão Amazon e seu histórico de sincronização?"
+
+msgid "Amazon Pending Queue"
+msgstr "Fila Pendente da Amazon"
+
+msgid "Pending Amazon items awaiting review in this card"
+msgstr "Itens da Amazon aguardando revisão neste cartão"
+
+msgid "Last closed bill items and conflicts awaiting your review."
+msgstr "Itens da última fatura fechada e conflitos aguardando sua revisão."
+
+msgid "Installments (0 = one-time)"
+msgstr "Parcelas (0 = à vista)"
+
+msgid "Approve & Import"
+msgstr "Aprovar e Importar"
+
+msgid "Link Existing"
+msgstr "Vincular Existente"
+
+msgid "Remove Original"
+msgstr "Remover Original"
+
+msgid "Deduct Refund"
+msgstr "Abater Reembolso"
+
+msgid "Ignore"
+msgstr "Ignorar"
+
+msgid "Only Parents and Admins can manage Amazon integration."
+msgstr "Apenas Pais e Administradores podem gerenciar a integração Amazon."
+
+msgid "What's New"
+msgstr "Novidades"
+
+msgid "New updates"
+msgstr "Novas atualizações"
+
+msgid "Simple guides explaining what changed in each SweetMoney version."
+msgstr "Guias simples explicando o que mudou em cada versão do SweetMoney."
+
+msgid "Got it, mark as read"
+msgstr "Entendi, marcar como lido"
+
+msgid "Got it!"
+msgstr "Entendi!"
+
+msgid "Go to slide"
+msgstr "Ir para o slide"
+
+msgid "What's New in SweetMoney 1.9.0"
+msgstr "Novidades do SweetMoney 1.9.0"
+
+msgid "Smarter installments, credit card matching, experimental Amazon sync, and this mobile-friendly guide."
+msgstr "Parcelamentos mais inteligentes, identificação de cartões, integração experimental com a Amazon e este guia adaptado para celular."
+
+msgid "Installments & Limited Recurring Expenses"
+msgstr "Parcelamentos e Recorrências com Limite"
+
+msgid "Now you can tell SweetMoney exactly how many times a recurring expense or credit card installment should repeat."
+msgstr "Agora você pode informar exatamente quantas vezes uma despesa recorrente ou parcela de cartão deve se repetir."
+
+msgid "Open any Flow Group or Credit Card bill and click the blue Recurring icon on an item."
+msgstr "Abra qualquer Grupo de Fluxo ou fatura de Cartão e clique no ícone azul de Recorrência em um item."
+
+msgid "Leave the count as 0 for indefinite bills (like rent or streaming)."
+msgstr "Deixe o valor em 0 para contas sem prazo (como aluguel ou streaming)."
+
+msgid "Type a number like 10 for a 10-month installment plan — SweetMoney counts the current month and stops automatically after 10/10."
+msgstr "Digite um número como 10 para um parcelamento em 10x — o SweetMoney conta o mês atual e para sozinho após 10/10."
+
+msgid "Tap the little \"1/10\" badge next to the recurring button at any time to adjust the total number of installments."
+msgstr "Toque no selo \"1/10\" ao lado do botão de recorrência quando quiser ajustar o total de parcelas."
+
+msgid "Go to Dashboard"
+msgstr "Ir para o Painel"
+
+msgid "Identify Your Credit Cards"
+msgstr "Identifique Seus Cartões de Crédito"
+
+msgid "You can now save the brand and last 4 digits on each credit card so imported purchases match the right bill automatically."
+msgstr "Agora você pode salvar a bandeira e os últimos 4 dígitos de cada cartão para cruzar compras importadas com a fatura certa."
+
+msgid "Click Edit on any credit card in your Dashboard (or open the card bill page)."
+msgstr "Clique em Editar em qualquer cartão no Painel (ou abra a página da fatura)."
+
+msgid "Choose the optional Card Brand (Visa, Mastercard, Amex, etc.)."
+msgstr "Escolha a Bandeira opcional (Visa, Mastercard, Amex, etc.)."
+
+msgid "Enter the optional Last 4 Digits shown on your card and save."
+msgstr "Informe os últimos 4 dígitos opcionais do cartão e salve."
+
+msgid "These details carry over automatically to every future period."
+msgstr "Esses dados são copiados automaticamente para todos os próximos períodos."
+
+msgid "Review My Cards"
+msgstr "Revisar Meus Cartões"
+
+msgid "Amazon Integration (Experimental)"
+msgstr "Integração Amazon (Experimental)"
+
+msgid "Connect Amazon Canada (CAD), US (USD), or Brazil (BRL) right inside SweetMoney to import purchases into your open credit card bills."
+msgstr "Conecte Amazon Canadá (CAD), EUA (USD) ou Brasil (BRL) direto dentro do SweetMoney para importar compras nas suas faturas abertas."
+
+msgid "Go to Settings → Amazon and turn on \"Enable Experimental Amazon\"."
+msgstr "Vá em Configurações → Amazon e ative \"Ativar Amazon Experimental\"."
+
+msgid "Add your Amazon account and connect safely using browser cookies (recommended) or login credentials."
+msgstr "Adicione sua conta Amazon e conecte com segurança usando cookies do navegador (recomendado) ou login e senha."
+
+msgid "Purchases on open bills import automatically. Last closed bill items and conflicts wait inside each card's Amazon Pending Queue."
+msgstr "Compras em faturas abertas entram automaticamente. Itens da última fatura fechada e conflitos ficam na Fila Pendente da Amazon dentro de cada cartão."
+
+msgid "Your Amazon cookies and credentials are encrypted and never included in JSON backups."
+msgstr "Seus cookies e credenciais da Amazon são criptografados e nunca entram nos backups JSON."
+
+msgid "Open Amazon Settings"
+msgstr "Abrir Configurações Amazon"
+
+msgid "New \"Amazon\" Flow Group"
+msgstr "Novo Grupo de Fluxo \"Amazon\""
+
+msgid "Track debit Amazon purchases in your budget while reviewing all credit card Amazon spending in one place — without double-counting!"
+msgstr "Acompanhe compras Amazon no débito no seu orçamento e confira todos os gastos Amazon no cartão em um só lugar — sem contar em dobro!"
+
+msgid "Create or edit a Flow Group and check the \"Amazon\" box (one per currency and period)."
+msgstr "Crie ou edite um Grupo de Fluxo e marque a opção \"Amazon\" (um por moeda e período)."
+
+msgid "The top table holds Amazon debit purchases and counts normally toward your balance."
+msgstr "A tabela de cima guarda compras no débito e entra normalmente no seu balanço."
+
+msgid "The bottom table shows Amazon credit card purchases separated into Paid in This Period, Current Bill, and Next Period — for conference only."
+msgstr "A tabela de baixo mostra compras no cartão separadas em Faturas Pagas neste Período, Fatura Atual e Próximo Período — apenas para conferência."
+
+msgid "Credit card purchases are already counted through your Credit Card bills, so the conference table never affects your balance twice."
+msgstr "As compras no cartão já entram no balanço pelas faturas dos Cartões, então a tabela de conferência nunca duplica o valor."
+
+msgid "Create Amazon Group"
+msgstr "Criar Grupo Amazon"
+
+msgid "Easy Refunds & Cancellations"
+msgstr "Reembolsos e Cancelamentos Simples"
+
+msgid "Cancelled or returned an Amazon order? SweetMoney keeps your bill accurate automatically."
+msgstr "Cancelou ou devolveu um pedido da Amazon? O SweetMoney mantém sua fatura certa automaticamente."
+
+msgid "Full refunds on an open bill (or debit group) automatically remove the original purchase and stop future installment copies."
+msgstr "Reembolsos totais em fatura aberta (ou grupo de débito) removem a compra original automaticamente e param parcelas futuras."
+
+msgid "Partial refunds or refunds touching a closed/paid bill pause in the card's Amazon Pending Queue so you stay in control."
+msgstr "Reembolsos parciais ou em fatura fechada/paga param na Fila Pendente da Amazon dentro do cartão para você decidir."
+
+msgid "You can always revisit this guide from the \"What's New\" link in the menu."
+msgstr "Você pode rever este guia a qualquer momento pelo link \"Novidades\" no menu."
+
+msgid "Done"
+msgstr "Concluir"
+
+msgid "Where to find it"
+msgstr "Onde encontrar"
+
+msgid "Flow Group or Card"
+msgstr "Grupo de Fluxo ou Cartão"
+
+msgid "Recurring icon"
+msgstr "Ícone de Recorrência"
+
+msgid "Set 0 or N installments"
+msgstr "Defina 0 ou N parcelas"
+
+msgid "Credit Card → Edit"
+msgstr "Cartão de Crédito → Editar"
+
+msgid "Brand + Last 4 Digits"
+msgstr "Bandeira + Últimos 4 Dígitos"
+
+msgid "Sidebar Menu"
+msgstr "Menu Lateral"
+
+msgid "Amazon (Exp) Tab"
+msgstr "Aba Amazon (Exp)"
+
+msgid "Runs Inside SweetMoney"
+msgstr "Roda Dentro do SweetMoney"
+
+msgid "Built-in"
+msgstr "Integrado"
+
+msgid "No browser extension is required — SweetMoney connects to Amazon directly from its server."
+msgstr "Nenhuma extensão de navegador é necessária — o SweetMoney se conecta à Amazon diretamente pelo próprio servidor."
+
+msgid "Two Ways to Sign In"
+msgstr "Duas Formas de Entrar"
+
+msgid "Flexible"
+msgstr "Flexível"
+
+msgid "Sign in with Amazon email/password + 2FA, or paste browser session cookies if Amazon asks for a CAPTCHA."
+msgstr "Entre com e-mail/senha da Amazon + 2FA, ou cole os cookies de sessão do navegador se a Amazon pedir um CAPTCHA."
+
+msgid "Settings → Amazon (ON)"
+msgstr "Configurações → Amazon (Ativado)"
+
+msgid "Add Flow Group"
+msgstr "Adicionar Grupo de Fluxo"
+
+msgid "Amazon (Experimental)"
+msgstr "Amazon (Experimental)"
+
+msgid "Top Table: Debit"
+msgstr "Tabela de Cima: Débito"
+
+msgid "Counts in Balance"
+msgstr "Entra no Balanço"
+
+msgid "Amazon debit purchases added here affect your period balance normally."
+msgstr "Compras Amazon no débito adicionadas aqui afetam normalmente o balanço do período."
+
+msgid "Bottom Table: Credit Cards"
+msgstr "Tabela de Baixo: Cartões"
+
+msgid "Conference Only"
+msgstr "Apenas Conferência"
+
+msgid "Shows all Amazon card spending (Paid, Current, Next Period) without counting twice."
+msgstr "Mostra todos os gastos Amazon nos cartões (Pagas, Atual, Próximo Período) sem contar em dobro."
+
+msgid "Open Credit Card Bill"
+msgstr "Abrir Fatura do Cartão"
+
+msgid "Approve or Ignore"
+msgstr "Aprovar ou Ignorar"
+
+msgid "Runs 100% server-side: enable Daily automatic sync and sign in with your Amazon Email, Password, and 2FA TOTP Secret Key so SweetMoney syncs and re-authenticates automatically without needing your PC. Cookie Import is only a fallback if Amazon shows a visual CAPTCHA."
+msgstr "Roda 100% no servidor: ative a sincronização diária automática e entre com seu e-mail da Amazon, senha e Chave Secreta TOTP (2FA) para o SweetMoney sincronizar e refazer login sozinho sem precisar do seu PC. A importação de cookies é apenas um plano B caso a Amazon exiba um CAPTCHA visual."
+
+msgid "Edit Amazon Connection"
+msgstr "Editar Conexão Amazon"
+
+msgid "Server Login (Auto)"
+msgstr "Login no Servidor (Auto)"
+
+msgid "Cookies (Fallback)"
+msgstr "Cookies (Plano B)"
+
+msgid "Auto-Sync ON"
+msgstr "Auto-Sync ATIVO"
+
+msgid "Manual Only"
+msgstr "Apenas Manual"
+
+msgid "Auto-Relogin (2FA)"
+msgstr "Auto-Relogin (2FA)"
+
+msgid "Credentials Saved"
+msgstr "Credenciais Salvas"
+
+msgid "Leave blank if you just want SweetMoney to ask for your 6-digit 2FA code at the right moment. Only paste the long Base32 setup key (e.g. JBSW Y3DP...) if you want unattended auto-relogin."
+msgstr "Deixe em branco para o SweetMoney pedir o código de 6 dígitos na hora certa. Só cole a chave longa Base32 (ex.: JBSW Y3DP...) se quiser auto-relogin sem precisar digitar códigos."
+
+msgid "Leave blank to enter a 6-digit code when prompted"
+msgstr "Deixe em branco para digitar o código quando solicitado"
+
+msgid "Signing in to Amazon on the server (this may take up to 45 seconds)..."
+msgstr "Entrando na Amazon pelo servidor (isso pode levar até 45 segundos)..."
+
+msgid "Verifying OTP code with Amazon..."
+msgstr "Verificando código OTP na Amazon..."
+
+msgid "Testing Amazon session..."
+msgstr "Testando sessão da Amazon..."
+
+msgid "Syncing orders from Amazon..."
+msgstr "Sincronizando pedidos da Amazon..."
+
+msgid "Connected to Amazon successfully!"
+msgstr "Conectado à Amazon com sucesso!"
+
+msgid "Amazon cookies saved successfully!"
+msgstr "Cookies da Amazon salvos com sucesso!"
+
+msgid "Amazon session is valid!"
+msgstr "A sessão da Amazon é válida!"
+
+msgid "Please enter your Amazon email and password."
+msgstr "Informe seu e-mail e senha da Amazon."
+
+msgid "Server error (HTTP {status}). Check the server logs or try again."
+msgstr "Erro no servidor (HTTP {status}). Verifique os logs do servidor ou tente novamente."
+
+msgid "Paste from Clipboard"
+msgstr "Colar da Área de Transferência"
+
+msgid "Upload .json / .txt"
+msgstr "Enviar .json / .txt"
+
+msgid "Could not read clipboard automatically. Press Ctrl+V inside the box below."
+msgstr "Não foi possível ler a área de transferência automaticamente. Pressione Ctrl+V na caixa abaixo."
+
+msgid "Accepts Cookie-Editor JSON, Copy as cURL (no extension needed), cookies.txt, or raw Cookie header."
+msgstr "Aceita JSON do Cookie-Editor, Copy as cURL (sem extensão), cookies.txt ou cabeçalho Cookie puro."
+
+msgid "Option 1 (No extension): Open Amazon, press F12 → Network → reload → right-click the first Amazon request → Copy as cURL → click Paste below."
+msgstr "Opção 1 (Sem extensão): Abra a Amazon, pressione F12 → Network → recarregue → clique com o botão direito na 1ª requisição da Amazon → Copy as cURL → clique em Colar abaixo."
+
+msgid "Option 2 (2 clicks): Open Amazon → Cookie-Editor extension → Export → JSON → click Paste below."
+msgstr "Opção 2 (2 cliques): Abra a Amazon → extensão Cookie-Editor → Export → JSON → clique em Colar abaixo."
+
+msgid "Saved {count} Amazon cookies! Click Test or Sync Now to verify."
+msgstr "{count} cookies da Amazon salvos! Clique em Testar ou Sincronizar Agora para validar."
+
+msgid "Please paste cookies or upload a file first."
+msgstr "Cole os cookies ou envie um arquivo primeiro."
+
+msgid "File loaded. Click Save to import."
+msgstr "Arquivo carregado. Clique em Salvar para importar."
+
+msgid "Pasted from clipboard! Click Save to import."
+msgstr "Colado da área de transferência! Clique em Salvar para importar."
+
+msgid "Re-link Cards Automatically"
+msgstr "Re-vincular Cartões Automaticamente"
+
+msgid "Re-linking unmapped Amazon purchases to your cards..."
+msgstr "Re-vinculando compras pendentes da Amazon aos seus cartões..."
+
+msgid "Re-link finished — Matched: {rematched}, Imported: {imported}, Queued: {queued}, Conflicts: {conflicts}, Still unmapped: {unmatched}"
+msgstr "Re-vinculação concluída — Associados: {rematched}, Importados: {imported}, Na fila: {queued}, Conflitos: {conflicts}, Ainda pendentes: {unmatched}"
+
+msgid "No unmapped Amazon items found to re-link."
+msgstr "Nenhum item pendente da Amazon encontrado para re-vincular."
+
+msgid "Closing"
+msgstr "Fechamento"
+
+msgid "Informational only — credit card totals do not double-count in your balance."
+msgstr "Apenas informativo — gastos no cartão não são somados em dobro no balanço."
+
+msgid "Debit"
+msgstr "Débito"
+
+msgid "Credit — This Period"
+msgstr "Crédito — Este Período"
+
+msgid "Credit — Next Period"
+msgstr "Crédito — Próximo Período"
+
+msgid "Amazon Credit Payable"
+msgstr "Total Amazon Cartão a Pagar"
+
+msgid "Total Amazon"
+msgstr "Total Amazon"
+
+msgid "Simulation"
+msgstr "Simulação"
+
+msgid "Simulations"
+msgstr "Simulações"
+
+msgid "Simulation Mode"
+msgstr "Modo Simulação"
+
+msgid "Simulation Mode — isolated data"
+msgstr "Modo Simulação — dados isolados"
+
+msgid "Simulation Flow Group"
+msgstr "Grupo de Fluxo de Simulação"
+
+msgid "Simulation Flow Groups"
+msgstr "Grupos de Fluxo de Simulação"
+
+msgid "Simulation Transaction"
+msgstr "Transação de Simulação"
+
+msgid "Simulation Transactions"
+msgstr "Transações de Simulação"
+
+msgid "New Simulation"
+msgstr "Nova Simulação"
+
+msgid "Create Simulation"
+msgstr "Criar Simulação"
+
+msgid "Rename Simulation"
+msgstr "Renomear Simulação"
+
+msgid "Delete Simulation"
+msgstr "Apagar Simulação"
+
+msgid "Simulation Name"
+msgstr "Nome da Simulação"
+
+msgid "e.g., Travel Budget 2027"
+msgstr "ex.: Orçamento Viagem 2027"
+
+msgid "Source Period to Clone"
+msgstr "Período de origem para clonar"
+
+msgid "Copies all groups, cards, and transactions as an independent snapshot, or start from scratch."
+msgstr "Copia todos os grupos, cartões e transações como uma cópia independente, ou comece do zero."
+
+msgid "Currency to Clone"
+msgstr "Moeda para clonar"
+
+msgid "Multiple currencies exist for this selection. Choose which dashboard currency to use."
+msgstr "Existem múltiplas moedas para esta seleção. Escolha qual moeda do painel deseja usar."
+
+msgid "Start from scratch (blank)"
+msgstr "Começar do zero (em branco)"
+
+msgid "Started from scratch"
+msgstr "Iniciada do zero"
+
+msgid "Cloned from %(label)s"
+msgstr "Clonada de %(label)s"
+
+msgid "Test hypotheses and budgets without touching your real finances."
+msgstr "Teste hipóteses e orçamentos sem afetar suas finanças reais."
+
+msgid "Each simulation is a completely independent sandbox. Changes made here — including expense groups, credit card payments, investment groups, and simulated investment withdrawals — never affect your real dashboard, periods, or investment balances."
+msgstr "Cada simulação é um ambiente totalmente independente. Alterações feitas aqui — incluindo grupos de despesa, pagamentos de cartão, grupos de investimento e saques simulados de investimentos — nunca afetam seu painel real, períodos ou saldos de investimentos."
+
+msgid "Est."
+msgstr "Est."
+
+msgid "Real."
+msgstr "Real."
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "No simulations yet. Use the New Simulation block below to create your first scenario."
+msgstr "Nenhuma simulação criada ainda. Use o bloco Nova Simulação abaixo para criar seu primeiro cenário."
+
+msgid "Are you sure you want to permanently delete this simulation?"
+msgstr "Tem certeza que deseja apagar permanentemente esta simulação?"
+
+msgid "Your real dashboards, periods, and investments will NOT be affected."
+msgstr "Seus painéis reais, períodos e investimentos NÃO serão afetados."
+
+msgid "Back to simulation"
+msgstr "Voltar para a simulação"
+
+msgid "Scenario Metrics"
+msgstr "Métricas do Cenário"
+
+msgid "Simulated Income"
+msgstr "Receita Simulada"
+
+msgid "Simulated Savings"
+msgstr "Economia Simulada"
+
+msgid "Simulated Investments"
+msgstr "Investimentos Simulados"
+
+msgid "Simulated Totals"
+msgstr "Totais Simulados"
+
+msgid "Simulated Withdrawal"
+msgstr "Saque Simulado"
+
+msgid "Simulate Withdrawal"
+msgstr "Simular Saque"
+
+msgid "Simulate a read-only withdrawal from real investments"
+msgstr "Simular um saque (somente leitura) dos investimentos reais"
+
+msgid "Simulate Investment Withdrawal"
+msgstr "Simular Saque de Investimento"
+
+msgid "Read-only access: your real investments will NOT be changed. The simulated withdrawal is added only as income inside this simulation."
+msgstr "Acesso somente leitura: seus investimentos reais NÃO serão alterados. O saque simulado é adicionado apenas como receita dentro desta simulação."
+
+msgid "Loading investments..."
+msgstr "Carregando investimentos..."
+
+msgid "No investments found in %(curr)s."
+msgstr "Nenhum investimento encontrado em %(curr)s."
+
+msgid "Investment (read-only)"
+msgstr "Investimento (somente leitura)"
+
+msgid "Withdrawal Amount"
+msgstr "Valor do Saque"
+
+msgid "Real balance (read-only)"
+msgstr "Saldo real (somente leitura)"
+
+msgid "Already simulated in this scenario"
+msgstr "Já simulado neste cenário"
+
+msgid "Available to simulate"
+msgstr "Disponível para simular"
+
+msgid "No expenses in this simulation yet."
+msgstr "Nenhuma despesa nesta simulação ainda."
+
+msgid "Delete Simulated Credit Card"
+msgstr "Apagar Cartão Simulado"
+
+msgid "Delete this credit card and its transactions from this simulation?"
+msgstr "Apagar este cartão de crédito e suas transações desta simulação?"
+
+msgid "Closing day (1-31, optional)"
+msgstr "Dia de fechamento (1-31, opcional)"
+
+msgid "Closing day"
+msgstr "Dia de fechamento"
+
+msgid "New Simulation Group"
+msgstr "Novo Grupo de Simulação"
+
+msgid "Delete Group"
+msgstr "Apagar Grupo"
+
+msgid "Delete this group and all its transactions from this simulation?"
+msgstr "Apagar este grupo e todas as suas transações desta simulação?"
+
+msgid "None (standalone)"
+msgstr "Nenhum (avulso)"
+
+msgid "Investment groups created in Simulation Mode stay strictly inside this simulation and never affect your real investments."
+msgstr "Grupos de investimento criados no Modo Simulação ficam estritamente dentro desta simulação e nunca afetam seus investimentos reais."
+
+msgid "Estimated transactions exceed the budgeted amount for this group."
+msgstr "As transações estimadas excedem o valor orçado para este grupo."
+
+msgid "No transactions found for this group."
+msgstr "Nenhuma transação encontrada para este grupo."
+
+msgid "Open origin group"
+msgstr "Abrir grupo de origem"
+
+msgid "Delete this simulated income entry?"
+msgstr "Apagar esta receita simulada?"
+
+msgid "Delete this transaction from the simulation?"
+msgstr "Apagar esta transação da simulação?"
+
+msgid "Child users cannot access Simulation Mode."
+msgstr "Usuários criança não podem acessar o Modo Simulação."
+
+msgid "Simulation name is required."
+msgstr "O nome da simulação é obrigatório."
+
+msgid "Invalid period selected."
+msgstr "Período selecionado inválido."
+
+msgid "Selected currency is not available for this period."
+msgstr "A moeda selecionada não está disponível para este período."
+
+msgid "Group name is required."
+msgstr "O nome do grupo é obrigatório."
+
+msgid "A group with this name already exists in this simulation."
+msgstr "Já existe um grupo com este nome nesta simulação."
+
+msgid "A group or card with this name already exists in this simulation."
+msgstr "Já existe um grupo ou cartão com este nome nesta simulação."
+
+msgid "Invalid budgeted amount."
+msgstr "Valor orçado inválido."
+
+msgid "Closing day must be a number between 1 and 31."
+msgstr "O dia de fechamento deve ser um número entre 1 e 31."
+
+msgid "Select only one special type: Kids, Investment, or Credit Card."
+msgstr "Selecione apenas um tipo especial: Kids, Investimento ou Cartão de Crédito."
+
+msgid "Invalid linked credit card."
+msgstr "Cartão de crédito vinculado inválido."
+
+msgid "Simulation group created."
+msgstr "Grupo de simulação criado."
+
+msgid "Simulation group saved."
+msgstr "Grupo de simulação salvo."
+
+msgid "Invalid date format."
+msgstr "Formato de data inválido."
+
+msgid "Cannot delete the simulation income group."
+msgstr "Não é possível apagar o grupo de receitas da simulação."
+
+msgid "Select an investment."
+msgstr "Selecione um investimento."
+
+msgid "Amount must be greater than zero."
+msgstr "O valor deve ser maior que zero."
+
+msgid "Enter a valid amount greater than zero."
+msgstr "Informe um valor válido maior que zero."
+
+msgid "Investment not found for this currency."
+msgstr "Investimento não encontrado para esta moeda."
+
+msgid "Simulated withdrawal exceeds remaining simulated balance (%(remaining)s)."
+msgstr "O saque simulado excede o saldo simulado disponível (%(remaining)s)."
+
+msgid "%(name)s — simulated withdrawal"
+msgstr "%(name)s — saque simulado"
+
 #~ msgid "From investment Flow Groups (realized transactions)"
 #~ msgstr "De grupos de fluxo de investimento (transações realizadas)"
 

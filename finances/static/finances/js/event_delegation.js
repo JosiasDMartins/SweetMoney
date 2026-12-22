@@ -287,6 +287,13 @@ class EventDelegationManager {
                     console.error('[EventDelegation] window.toggleTransactionFixed is not defined');
                 }
             },
+            'edit-recurrence': () => {
+                if (typeof window.editTransactionRecurrence === 'function') {
+                    window.editTransactionRecurrence(button.dataset.itemId);
+                } else {
+                    console.error('[EventDelegation] window.editTransactionRecurrence is not defined');
+                }
+            },
             'toggle-transaction-fixed': () => {
                 const rowId = button.dataset.rowId || button.closest('tr')?.id;
                 if (typeof window.toggleTransactionFixed === 'function') {
@@ -415,6 +422,11 @@ class EventDelegationManager {
             'handle-shared-change': () => this.handleSharedChange(),
             'handle-kids-change': () => this.handleKidsChange(),
             'handle-creditcard-change': () => this.handleCreditCardChange(),
+            'handle-amazon-change': () => {
+                if (typeof window.handleAmazonChange === 'function') {
+                    window.handleAmazonChange();
+                }
+            },
         };
 
         const handler = actions[action];

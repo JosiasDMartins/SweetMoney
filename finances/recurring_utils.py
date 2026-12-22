@@ -266,6 +266,9 @@ def ensure_recurring_data_for_period(family, period_start_date):
             is_credit_card=source_group.is_credit_card,
             due_day=source_group.due_day,
             linked_card=_resolve_linked_card(family, source_group, period_start_date),
+            card_last4=source_group.card_last4,
+            card_brand=source_group.card_brand,
+            is_amazon=source_group.is_amazon,
             is_recurring=True,
             owner=source_group.owner,
             currency=source_group.currency,  # Keep the currency silo (v1.8.0)
@@ -317,6 +320,17 @@ def ensure_recurring_data_for_period(family, period_start_date):
                 card_to_transfer = (source_group, new_group, move_post_closing_card_transactions)
 
         for source_transaction in fixed_transactions:
+            rec_total = getattr(source_transaction, 'recurrence_total', 0) or 0
+            if rec_total > 0:
+                current_idx = getattr(source_transaction, 'recurrence_current', 0) or 1
+                if current_idx >= rec_total:
+                    continue
+                next_rec_total = rec_total
+                next_rec_current = current_idx + 1
+            else:
+                next_rec_total = 0
+                next_rec_current = 0
+
             new_date = _adjust_transaction_date(
                 source_transaction.date,
                 source_group.period_start_date,
@@ -331,6 +345,8 @@ def ensure_recurring_data_for_period(family, period_start_date):
                 date=new_date,
                 realized=False,
                 is_fixed=True,
+                recurrence_total=next_rec_total,
+                recurrence_current=next_rec_current,
                 member=source_transaction.member,
                 order=source_transaction.order
             )
@@ -430,6 +446,9 @@ def replicate_recurring_flowgroups(family, new_period_start_date):
             is_credit_card=source_group.is_credit_card,
             due_day=source_group.due_day,
             linked_card=_resolve_linked_card(family, source_group, new_period_start_date),
+            card_last4=source_group.card_last4,
+            card_brand=source_group.card_brand,
+            is_amazon=source_group.is_amazon,
             is_recurring=True,  # Maintain recurring status
             owner=source_group.owner,
             currency=source_group.currency,  # Keep the currency silo (v1.8.0)
@@ -481,6 +500,17 @@ def replicate_recurring_flowgroups(family, new_period_start_date):
                 card_to_transfer = (source_group, new_group, move_post_closing_card_transactions)
 
         for source_transaction in fixed_transactions:
+            rec_total = getattr(source_transaction, 'recurrence_total', 0) or 0
+            if rec_total > 0:
+                current_idx = getattr(source_transaction, 'recurrence_current', 0) or 1
+                if current_idx >= rec_total:
+                    continue
+                next_rec_total = rec_total
+                next_rec_current = current_idx + 1
+            else:
+                next_rec_total = 0
+                next_rec_current = 0
+
             # Calculate new date: preserve day, update month/year
             new_date = _adjust_transaction_date(
                 source_transaction.date,
@@ -497,6 +527,8 @@ def replicate_recurring_flowgroups(family, new_period_start_date):
                 date=new_date,
                 realized=False,  # Reset realized status for new period
                 is_fixed=True,  # Maintain fixed status
+                recurrence_total=next_rec_total,
+                recurrence_current=next_rec_current,
                 member=source_transaction.member,
                 order=source_transaction.order
             )

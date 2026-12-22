@@ -237,6 +237,9 @@
                             data-card-id="{{ card.id }}"
                             data-card-name="{{ card.name }}"
                             data-card-due-day="{{ card.due_day|default:'' }}"
+                            data-card-last4="{{ card.card_last4|default:'' }}"
+                            data-card-brand="{{ card.card_brand|default:'' }}"
+                            data-amazon-pending-count="{{ card.amazon_pending_count|default:0 }}"
                             data-card-shared="{{ card.is_shared|yesno:'true,false' }}"
                             data-card-closed="{{ card.closed|yesno:'true,false' }}"
                             data-card-overdue="{{ card.bill_overdue|yesno:'true,false' }}"
@@ -252,7 +255,15 @@
                             </td>
 
                             <td class="card-info-cell py-3 px-3 text-sm text-[#0d171b] dark:text-white">
-                                <div class="font-medium">{{ card.name }}</div>
+                                <div class="font-medium flex items-center gap-2 flex-wrap">
+                                    <span>{{ card.name }}</span>
+                                    {% if card.card_last4 %}
+                                    <span class="text-[11px] font-normal px-1.5 py-0.5 rounded bg-slate-100 dark:bg-gray-700 text-slate-600 dark:text-slate-300">{% if card.card_brand %}{{ card.card_brand_label }} {% endif %}•••• {{ card.card_last4 }}</span>
+                                    {% endif %}
+                                    {% if card.amazon_pending_count > 0 %}
+                                    <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700" title="{% trans 'Pending Amazon items awaiting review in this card' %}">Amazon: {{ card.amazon_pending_count }}</span>
+                                    {% endif %}
+                                </div>
                                 <div class="card-due-info text-xs flex items-center gap-2 flex-wrap mt-0.5">
                                     {% if card.due_day %}
                                         <span class="text-gray-500 dark:text-gray-400">{% blocktrans with day=card.due_day %}Closes on day {{ day }}{% endblocktrans %}</span>
@@ -583,13 +594,17 @@
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-3" defer></script>
 <script src="{% static 'finances/js/dashboard.js' %}?v=20261106-1" defer></script>
 <script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261209-001" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261211-001" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261220-002" defer></script>
 
 <script type="application/json" id="credit-cards-i18n">
 {
     "addCard": "{% trans 'Add Credit Card' %}",
     "editCard": "{% trans 'Edit Card' %}",
     "cardName": "{% trans 'Card name' %}",
+    "cardBrand": "{% trans 'Card brand (optional)' %}",
+    "cardLast4": "{% trans 'Last 4 digits (optional)' %}",
+    "cardLast4Hint": "{% trans 'Used to match imported Amazon purchases' %}",
+    "errorInvalidLast4": "{% trans 'Last 4 digits must be exactly 4 numbers.' %}",
     "shared": "{% trans 'Shared' %}",
     "dueDate": "{% trans 'Due Date' %}",
     "dueDayHint": "{% trans 'Day of the month the bill closes (1-31)' %}",

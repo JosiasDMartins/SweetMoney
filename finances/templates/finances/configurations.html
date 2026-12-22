@@ -65,6 +65,17 @@
                         </span>
                     </button>
 
+                    {% if is_admin or is_parent %}
+                    <button data-tab="amazon"
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                        <span class="flex items-center gap-2">
+                            <span class="material-symbols-outlined text-lg">shopping_bag</span>
+                            {% trans "Amazon" %}
+                            <span class="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">{% trans "Exp" %}</span>
+                        </span>
+                    </button>
+                    {% endif %}
+
                     {% if is_admin %}
                     <button data-tab="backup"
                             class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
@@ -346,7 +357,18 @@
                                         <input type="email" name="email" id="edit-member-email" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-700 focus:ring-primary focus:border-primary text-gray-900 dark:text-white p-2">
                                     </div>
 
-                                    {% if is_admin %}
+                                    {% if is_admin or is_parent %}
+                    <button data-tab="amazon"
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                        <span class="flex items-center gap-2">
+                            <span class="material-symbols-outlined text-lg">shopping_bag</span>
+                            {% trans "Amazon" %}
+                            <span class="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200">{% trans "Exp" %}</span>
+                        </span>
+                    </button>
+                    {% endif %}
+
+                    {% if is_admin %}
                                     <div>
                                         <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">{% trans "Role" %}</label>
                                         <select name="role" id="edit-member-role" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-700 focus:ring-primary focus:border-primary text-gray-900 dark:text-white p-2">
@@ -600,15 +622,161 @@
                 </div>
             </div>
             {% endif %}
+
+            <!-- Experimental Amazon Integration Tab (v1.9.0) -->
+            {% if is_admin or is_parent %}
+            <div data-tab-content="amazon" class="mt-6 hidden space-y-6">
+                <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-6 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                            <h2 class="text-lg font-bold text-[#0d171b] dark:text-white flex items-center gap-2">
+                                <span class="material-symbols-outlined text-amber-600 dark:text-amber-400">shopping_bag</span>
+                                {% trans "Amazon Integration" %}
+                                <span class="text-xs font-semibold uppercase px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700">{% trans "Experimental" %}</span>
+                            </h2>
+                            <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                {% trans "Automatically import Amazon orders (CAD, USD, BRL) into open credit card bills and Amazon debit FlowGroups. Closed bills and conflicts go to each card's queue." %}
+                            </p>
+                        </div>
+                        <label class="inline-flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" id="amazon-experimental-toggle"
+                                   class="h-5 w-5 text-amber-600 focus:ring-amber-500 border-gray-300 rounded"
+                                   {% if experimental_amazon_enabled %}checked{% endif %}>
+                            <span class="text-sm font-medium text-slate-700 dark:text-slate-200">{% trans "Enable Experimental Amazon" %}</span>
+                        </label>
+                    </div>
+                    <div class="p-3 rounded-lg bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex items-start gap-2">
+                        <span class="material-symbols-outlined text-base text-blue-600 dark:text-blue-300 shrink-0 mt-0.5">cloud_sync</span>
+                        <span>{% trans "Runs 100% server-side: enable Daily automatic sync and sign in with your Amazon Email, Password, and 2FA TOTP Secret Key so SweetMoney syncs and re-authenticates automatically without needing your PC. Cookie Import is only a fallback if Amazon shows a visual CAPTCHA." %}</span>
+                    </div>
+                </div>
+
+                <!-- Connections -->
+                <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-6 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <h3 class="text-base font-semibold text-[#0d171b] dark:text-white">{% trans "Connected Amazon Accounts" %}</h3>
+                        <button type="button" id="amazon-add-conn-btn"
+                                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary/90 transition-colors">
+                            <span class="material-symbols-outlined text-base">add</span>
+                            {% trans "Add Connection" %}
+                        </button>
+                    </div>
+                    <div id="amazon-live-status" class="hidden p-3 rounded-lg bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 text-xs text-blue-900 dark:text-blue-200 flex items-center gap-2">
+                        <span class="material-symbols-outlined text-base animate-spin text-blue-600 dark:text-blue-300 shrink-0">progress_activity</span>
+                        <span id="amazon-live-status-text"></span>
+                    </div>
+                    <div id="amazon-connections-list" class="space-y-3 text-sm text-gray-600 dark:text-gray-300">
+                        <p class="text-xs text-gray-500">{% trans "Loading Amazon connections..." %}</p>
+                    </div>
+                </div>
+
+                <!-- Unmapped Payment Methods -->
+                <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-6 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <h3 class="text-base font-semibold text-[#0d171b] dark:text-white">{% trans "Unmapped Payment Methods" %}</h3>
+                        <button type="button" id="amazon-rematch-btn"
+                                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary text-primary text-xs font-medium hover:bg-primary/10 transition-colors">
+                            <span class="material-symbols-outlined text-base">sync_alt</span>
+                            {% trans "Re-link Cards Automatically" %}
+                        </button>
+                    </div>
+                    <div id="amazon-unmatched-list" class="space-y-3 text-sm text-gray-600 dark:text-gray-300">
+                        <p class="text-xs text-gray-500">{% trans "No unmapped payment methods." %}</p>
+                    </div>
+                </div>
+
+                <div id="amazon-config" style="display: none;"
+                     data-url-toggle-experimental="{% url 'toggle_experimental_amazon_ajax' %}"
+                     data-url-list="{% url 'list_amazon_connections_ajax' %}"
+                     data-url-save="{% url 'save_amazon_connection_ajax' %}"
+                     data-url-delete-base="{% url 'delete_amazon_connection_ajax' 0 %}"
+                     data-url-cookies-base="{% url 'amazon_import_cookies_ajax' 0 %}"
+                     data-url-login-base="{% url 'amazon_login_credentials_ajax' 0 %}"
+                     data-url-otp-base="{% url 'amazon_submit_otp_ajax' 0 %}"
+                     data-url-test-base="{% url 'amazon_test_connection_ajax' 0 %}"
+                     data-url-sync-base="{% url 'amazon_sync_now_ajax' 0 %}"
+                     data-url-rematch="{% url 'amazon_rematch_unmatched_ajax' %}"
+                     data-url-map-payment="{% url 'amazon_map_payment_ajax' %}">
+                </div>
+
+                <script type="application/json" id="amazon-members-json">[{% for m in family_members %}{"id":{{ m.id }},"name":"{{ m.user.username|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
+                <script type="application/json" id="amazon-cards-json">[{% for c in credit_cards_for_mapping %}{"id":{{ c.id }},"name":"{{ c.name|escapejs }}","currency":"{{ c.currency|escapejs }}","last4":"{{ c.card_last4|escapejs }}","brand":"{{ c.card_brand|escapejs }}"}{% if not forloop.last %},{% endif %}{% endfor %}]</script>
+                <script type="application/json" id="amazon-i18n-json">
+                {
+                    "save": "{% trans 'Save' %}",
+                    "cancel": "{% trans 'Cancel' %}",
+                    "delete": "{% trans 'Delete' %}",
+                    "addConnection": "{% trans 'Add Amazon Connection' %}",
+                    "edit": "{% trans 'Edit' %}",
+                    "editConnection": "{% trans 'Edit Amazon Connection' %}",
+                    "importCookies": "{% trans 'Import Cookies' %}",
+                    "cookiesFallback": "{% trans 'Cookies (Fallback)' %}",
+                    "loginCredentials": "{% trans 'Login with Password' %}",
+                    "loginServerSide": "{% trans 'Server Login (Auto)' %}",
+                    "autoSyncOn": "{% trans 'Auto-Sync ON' %}",
+                    "autoSyncOff": "{% trans 'Manual Only' %}",
+                    "autoReloginTotp": "{% trans 'Auto-Relogin (2FA)' %}",
+                    "autoReloginCreds": "{% trans 'Credentials Saved' %}",
+                    "totpHint": "{% trans 'Leave blank if you just want SweetMoney to ask for your 6-digit 2FA code at the right moment. Only paste the long Base32 setup key (e.g. JBSW Y3DP...) if you want unattended auto-relogin.' %}",
+                    "otpSecretPlaceholder": "{% trans 'Leave blank to enter a 6-digit code when prompted' %}",
+                    "testConnection": "{% trans 'Test' %}",
+                    "syncNow": "{% trans 'Sync Now' %}",
+                    "noConnections": "{% trans 'No Amazon accounts connected yet.' %}",
+                    "noUnmatched": "{% trans 'No unmapped payment methods.' %}",
+                    "label": "{% trans 'Label' %}",
+                    "domain": "{% trans 'Amazon Region' %}",
+                    "defaultMember": "{% trans 'Default Member' %}",
+                    "lookbackDays": "{% trans 'Lookback Days' %}",
+                    "autoSync": "{% trans 'Daily automatic sync' %}",
+                    "cookiesPlaceholder": "{% trans 'Paste JSON cookies exported from your browser (Cookie-Editor / EditThisCookie)...' %}",
+                    "cookiesHint": "{% trans 'Log in to Amazon in your browser, export cookies as JSON, and paste them here. Cookies are encrypted at rest and never saved in backups.' %}",
+                    "email": "{% trans 'Amazon Email' %}",
+                    "password": "{% trans 'Amazon Password' %}",
+                    "otpSecret": "{% trans '2FA Authenticator Setup Key (optional — NOT the 6-digit code)' %}",
+                    "saveCredentials": "{% trans 'Save encrypted credentials for automatic re-login' %}",
+                    "otpTitle": "{% trans 'Enter Verification Code (OTP)' %}",
+                    "otpLabel": "{% trans 'Amazon is waiting for your 6-digit code right now. Enter it below:' %}",
+                    "confirmDelete": "{% trans 'Delete this Amazon connection and its sync history?' %}",
+                    "errorNetwork": "{% trans 'Network error. Please try again.' %}",
+                    "loggingIn": "{% trans 'Signing in to Amazon on the server (this may take up to 45 seconds)...' %}",
+                    "verifyingOtp": "{% trans 'Verifying OTP code with Amazon...' %}",
+                    "testingConnection": "{% trans 'Testing Amazon session...' %}",
+                    "syncingNow": "{% trans 'Syncing orders from Amazon...' %}",
+                    "loginSuccess": "{% trans 'Connected to Amazon successfully!' %}",
+                    "cookiesSaved": "{% trans 'Amazon cookies saved successfully!' %}",
+                    "sessionValid": "{% trans 'Amazon session is valid!' %}",
+                    "emailPasswordRequired": "{% trans 'Please enter your Amazon email and password.' %}",
+                    "serverHttpError": "{% trans 'Server error (HTTP {status}). Check the server logs or try again.' %}",
+                    "openAmazon": "{% trans 'Open' %}",
+                    "pasteClipboard": "{% trans 'Paste from Clipboard' %}",
+                    "uploadFile": "{% trans 'Upload .json / .txt' %}",
+                    "clipboardError": "{% trans 'Could not read clipboard automatically. Press Ctrl+V inside the box below.' %}",
+                    "cookiesAutoDetectHint": "{% trans 'Accepts Cookie-Editor JSON, Copy as cURL (no extension needed), cookies.txt, or raw Cookie header.' %}",
+                    "cookiesStep1": "{% trans 'Option 1 (No extension): Open Amazon, press F12 → Network → reload → right-click the first Amazon request → Copy as cURL → click Paste below.' %}",
+                    "cookiesStep2": "{% trans 'Option 2 (2 clicks): Open Amazon → Cookie-Editor extension → Export → JSON → click Paste below.' %}",
+                    "cookiesSavedCount": "{% trans 'Saved {count} Amazon cookies! Click Test or Sync Now to verify.' %}",
+                    "cookiesEmpty": "{% trans 'Please paste cookies or upload a file first.' %}",
+                    "cookiesFileLoaded": "{% trans 'File loaded. Click Save to import.' %}",
+                    "cookiesPasted": "{% trans 'Pasted from clipboard! Click Save to import.' %}",
+                    "rematching": "{% trans 'Re-linking unmapped Amazon purchases to your cards...' %}",
+                    "rematchDone": "{% trans 'Re-link finished — Matched: {rematched}, Imported: {imported}, Queued: {queued}, Conflicts: {conflicts}, Still unmapped: {unmatched}' %}",
+                    "rematchNone": "{% trans 'No unmapped Amazon items found to re-link.' %}"
+                }
+                </script>
+            </div>
+            {% endif %}
         </div>
     </div>
 </main>
 
-<!-- Include Period Change Confirmation Modal -->
+            <!-- Include Period Change Confirmation Modal -->
 {% include "finances/period_change_confirmation_modal.html" %}
 
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external configurations.js -->
 <script src="{% static 'finances/js/configurations.js' %}?v=20251231-001" defer></script>
+{% if is_admin or is_parent %}
+<script src="{% static 'finances/js/amazon_sync.js' %}?v=20261221-005" defer></script>
+{% endif %}
 
 {% endblock content %}
 

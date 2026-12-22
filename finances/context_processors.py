@@ -9,7 +9,7 @@ from .models import Notification
 logger = logging.getLogger(__name__)
 
 #Files version
-VERSION = "1.8.2"
+VERSION = "1.9.0"
 
 _UNSET = object()
 
@@ -243,3 +243,38 @@ def currency_menu(request):
     except Exception:
         logger.exception("currency_menu context processor failed")
         return {}
+
+
+def whats_new_processor(request):
+    """Expose What's New unseen status and role-filtered modal release (v1.9.0)."""
+    if not request.user.is_authenticated:
+        return {
+            'has_unseen_whats_new': False,
+            'latest_whats_new_version': '',
+            'whats_new_modal_release': None,
+        }
+    try:
+        from .whats_new_content import (
+            get_latest_whats_new_version,
+            get_release_for_user,
+            user_has_unseen_whats_new,
+        )
+        latest = get_latest_whats_new_version()
+        unseen = user_has_unseen_whats_new(request.user)
+        modal_release = None
+        if unseen:
+            member = _get_request_member(request)
+            role = member.role if member else 'PARENT'
+            modal_release = get_release_for_user(latest, role)
+        return {
+            'has_unseen_whats_new': unseen,
+            'latest_whats_new_version': latest,
+            'whats_new_modal_release': modal_release,
+        }
+    except Exception:
+        logger.exception("whats_new_processor failed")
+        return {
+            'has_unseen_whats_new': False,
+            'latest_whats_new_version': '',
+            'whats_new_modal_release': None,
+        }

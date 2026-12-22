@@ -1,0 +1,133 @@
+{% extends "finances/base.html" %}
+{% load static %}
+{% load i18n %}
+
+{% block title %}{% trans "What's New" %} | SweetMoney{% endblock title %}
+
+{% block content %}
+<main class="p-4 sm:p-6 md:p-10 lg:p-12 overflow-x-hidden">
+    <div class="max-w-3xl mx-auto space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+                <h1 class="text-2xl sm:text-3xl font-bold text-[#0d171b] dark:text-white flex items-center gap-2">
+                    <span class="material-symbols-outlined text-primary text-3xl">auto_awesome</span>
+                    {% trans "What's New" %}
+                </h1>
+                <p class="text-sm text-gray-500 dark:text-gray-400 mt-1">
+                    {% trans "Simple guides explaining what changed in each SweetMoney version." %}
+                </p>
+            </div>
+            {% if has_unseen_whats_new %}
+            <button type="button" id="whats-new-page-dismiss-btn"
+                    data-url-dismiss="{% url 'dismiss_whats_new_ajax' %}"
+                    class="min-h-[44px] px-4 py-2 rounded-lg bg-primary text-white text-sm font-semibold hover:bg-primary/90 transition-colors">
+                {% trans "Got it, mark as read" %}
+            </button>
+            {% endif %}
+        </div>
+
+        <!-- Version selector pills -->
+        <div class="flex items-center gap-2 overflow-x-auto pb-1">
+            {% for rel in all_releases %}
+            <a href="{% url 'whats_new' %}?version={{ rel.version }}"
+               class="shrink-0 min-h-[40px] inline-flex items-center px-4 py-1.5 rounded-full text-sm font-semibold transition-colors {% if rel.version == selected_release.version %}bg-primary text-white{% else %}bg-white dark:bg-gray-800 text-slate-700 dark:text-slate-200 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700{% endif %}">
+                v{{ rel.version }}
+            </a>
+            {% endfor %}
+        </div>
+
+        {% if selected_release %}
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-5 sm:p-6 border border-gray-100 dark:border-gray-700">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-[#0d171b] dark:text-white">{{ selected_release.title }}</h2>
+                <span class="text-xs font-mono text-gray-500 dark:text-gray-400">{{ selected_release.release_date }}</span>
+            </div>
+            <p class="text-sm text-gray-600 dark:text-gray-300 mt-1">{{ selected_release.subtitle }}</p>
+        </div>
+
+        <div class="space-y-4">
+            {% for slide in selected_release.slides %}
+            <article class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-5 sm:p-6 border border-gray-100 dark:border-gray-700 space-y-3">
+                <div class="flex items-start gap-3">
+                    <div class="shrink-0 w-11 h-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                        <span class="material-symbols-outlined text-2xl">{{ slide.icon }}</span>
+                    </div>
+                    <div class="min-w-0 flex-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="text-base sm:text-lg font-bold text-[#0d171b] dark:text-white">{{ slide.title }}</h3>
+                            <span class="text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full {{ slide.badge_style }}">{{ slide.badge }}</span>
+                        </div>
+                        <p class="text-sm text-gray-600 dark:text-gray-300 mt-1 leading-relaxed">{{ slide.summary }}</p>
+                    </div>
+                </div>
+
+                {% if slide.visual_path %}
+                <div class="rounded-xl bg-slate-50 dark:bg-gray-900/50 border border-slate-200 dark:border-gray-700 p-3 space-y-2">
+                    <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                        <span class="material-symbols-outlined text-sm text-primary">alt_route</span>
+                        <span>{% trans "Where to find it" %}</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        {% for node in slide.visual_path %}
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold {{ node.style }}">
+                            <span class="material-symbols-outlined text-sm">{{ node.icon }}</span>
+                            <span>{{ node.label }}</span>
+                        </span>
+                        {% if not forloop.last %}
+                        <span class="material-symbols-outlined text-sm text-gray-400 dark:text-gray-500" aria-hidden="true">chevron_right</span>
+                        {% endif %}
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endif %}
+
+                {% if slide.visual_cards %}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {% for card in slide.visual_cards %}
+                    <div class="p-3 rounded-xl bg-slate-50 dark:bg-gray-900/50 border border-slate-200 dark:border-gray-700 space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-1.5 min-w-0">
+                                <span class="material-symbols-outlined text-base text-primary shrink-0">{{ card.icon }}</span>
+                                <span class="text-xs font-bold text-[#0d171b] dark:text-white truncate">{{ card.title }}</span>
+                            </div>
+                            <span class="shrink-0 text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full {{ card.badge_style }}">{{ card.badge }}</span>
+                        </div>
+                        <p class="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">{{ card.description }}</p>
+                    </div>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                {% if slide.steps %}
+                <ol class="space-y-2 pl-1">
+                    {% for step in slide.steps %}
+                    <li class="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                        <span class="shrink-0 w-6 h-6 rounded-full bg-slate-100 dark:bg-gray-700 text-xs font-bold flex items-center justify-center mt-0.5">{{ forloop.counter }}</span>
+                        <span>{{ step }}</span>
+                    </li>
+                    {% endfor %}
+                </ol>
+                {% endif %}
+
+                {% if slide.tip %}
+                <div class="p-3 rounded-lg bg-slate-50 dark:bg-gray-900/50 border border-slate-200 dark:border-gray-700 text-xs text-gray-600 dark:text-gray-300 flex items-start gap-2">
+                    <span class="material-symbols-outlined text-base text-amber-500 shrink-0">lightbulb</span>
+                    <span>{{ slide.tip }}</span>
+                </div>
+                {% endif %}
+
+                {% if slide.cta_url and slide.cta_label %}
+                <div class="pt-1">
+                    <a href="{{ slide.cta_url }}" class="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">
+                        <span>{{ slide.cta_label }}</span>
+                        <span class="material-symbols-outlined text-base">arrow_forward</span>
+                    </a>
+                </div>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+        {% endif %}
+    </div>
+</main>
+{% endblock content %}

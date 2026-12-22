@@ -179,7 +179,9 @@ def save_flow_item_ajax(request):
         realized = data.get('realized', False)
         is_child_manual = data.get('is_child_manual', False)
         is_child_expense = data.get('is_child_expense', False)
-        is_fixed = data.get('is_fixed', False)
+        is_fixed = bool(data.get('is_fixed', False))
+        recurrence_total_raw = data.get('recurrence_total', None)
+        recurrence_current_raw = data.get('recurrence_current', None)
         
         print(f"[DEBUG] save_flow_item_ajax called - transaction_id: {transaction_id}, type: {type(transaction_id)}")
         
@@ -278,6 +280,33 @@ def save_flow_item_ajax(request):
         transaction.date = date
         transaction.realized = realized
         transaction.is_fixed = is_fixed
+        if is_fixed:
+            if recurrence_total_raw is not None:
+                try:
+                    rec_total = int(recurrence_total_raw)
+                except (TypeError, ValueError):
+                    return JsonResponse({'error': _('Invalid recurrence total.')}, status=400)
+                if not 0 <= rec_total <= 120:
+                    return JsonResponse({'error': _('Recurrence total must be between 0 and 120.')}, status=400)
+            else:
+                rec_total = getattr(transaction, 'recurrence_total', 0) or 0
+
+            if rec_total > 0:
+                if recurrence_current_raw is not None:
+                    try:
+                        rec_current = int(recurrence_current_raw)
+                    except (TypeError, ValueError):
+                        return JsonResponse({'error': _('Invalid recurrence installment number.')}, status=400)
+                else:
+                    rec_current = getattr(transaction, 'recurrence_current', 0) or 1
+                rec_current = max(1, min(rec_current, rec_total))
+            else:
+                rec_current = 0
+            transaction.recurrence_total = rec_total
+            transaction.recurrence_current = rec_current
+        else:
+            transaction.recurrence_total = 0
+            transaction.recurrence_current = 0
 
         if is_child_manual and current_member.role == 'CHILD' and flow_group.group_type == FLOW_TYPE_INCOME:
             transaction.is_child_manual_income = True
@@ -467,6 +496,8 @@ def save_flow_item_ajax(request):
             'member_name': transaction.member.user.username,
             'realized': transaction.realized,
             'is_fixed': transaction.is_fixed,
+            'recurrence_total': transaction.recurrence_total,
+            'recurrence_current': transaction.recurrence_current,
             'bill_bucket': bill_bucket,
             'moved_to_next_bill': moved_to_next_bill,
             'moved_direction': moved_direction,
@@ -765,6 +796,8 @@ def _serialize_credit_card(card):
         'id': card.id,
         'name': card.name,
         'due_day': card.due_day,
+        'card_last4': getattr(card, 'card_last4', '') or '',
+        'card_brand': getattr(card, 'card_brand', '') or '',
         'is_shared': card.is_shared,
         'closed': card.closed,
         'order': card.order,
@@ -970,6 +1003,20 @@ def _validate_credit_card_payload(family, data, exclude_id=None):
     return name, due_day, is_shared, budget_decimal, assigned_ids, None
 
 
+def _validate_card_identifiers(data):
+    """Validate optional card_last4 and card_brand fields (v1.9.0)."""
+    last4 = (data.get('card_last4') or '').strip()
+    if last4 and (len(last4) != 4 or not last4.isdigit()):
+        return '', '', JsonResponse(
+            {'error': _('Last 4 digits must be exactly 4 numeric digits.')}, status=400)
+    brand = (data.get('card_brand') or '').strip().upper()
+    valid_brands = {code for code, _label in FlowGroup.CARD_BRAND_CHOICES}
+    if brand not in valid_brands:
+        return '', '', JsonResponse(
+            {'error': _('Invalid card brand.')}, status=400)
+    return last4, brand, None
+
+
 @login_required
 @require_POST
 @db_transaction.atomic
@@ -991,6 +1038,10 @@ def create_credit_card_ajax(request):
             _validate_credit_card_payload(family, data)
         if error is not None:
             return error
+
+        card_last4, card_brand, id_error = _validate_card_identifiers(data)
+        if id_error is not None:
+            return id_error
 
         start_date, end_date, _unused_label = get_current_period_dates(family)
 
@@ -1021,6 +1072,8 @@ def create_credit_card_ajax(request):
             is_shared=is_shared,
             is_credit_card=True,
             due_day=due_day,
+            card_last4=card_last4,
+            card_brand=card_brand,
             closed=False,
             is_recurring=True,
             order=0
@@ -1085,6 +1138,17 @@ def update_credit_card_ajax(request):
         if error is not None:
             return error
 
+        if 'card_last4' in data or 'card_brand' in data:
+            id_payload = {
+                'card_last4': data.get('card_last4', card.card_last4),
+                'card_brand': data.get('card_brand', card.card_brand),
+            }
+            card_last4, card_brand, id_error = _validate_card_identifiers(id_payload)
+            if id_error is not None:
+                return id_error
+        else:
+            card_last4, card_brand = card.card_last4, card.card_brand
+
         # Bug 3.1 (v1.8.0): the due day of a closed bill is locked. Only the
         # Dashboard's global bill-edit flow (source='bill_edit') may change it.
         from ..utils.credit_card_utils import is_card_bill_locked
@@ -1107,6 +1171,8 @@ def update_credit_card_ajax(request):
         old_name = card.name
         card.name = name
         card.due_day = due_day
+        card.card_last4 = card_last4
+        card.card_brand = card_brand
         card.is_shared = is_shared
 
         if is_shared:
@@ -1123,6 +1189,16 @@ def update_credit_card_ajax(request):
             card.assigned_members.clear()
 
         card.save()
+
+        # Propagate card identifiers to current and future copies of the card identity
+        FlowGroup.objects.filter(
+            family=family,
+            name=name,
+            currency=card.currency,
+            is_credit_card=True,
+            linked_card__isnull=True,
+            period_start_date__gte=card.period_start_date,
+        ).exclude(id=card.id).update(card_last4=card_last4, card_brand=card_brand)
 
         if old_name != name:
             CreditCardBillPayment.objects.filter(
@@ -1188,6 +1264,16 @@ def list_credit_cards_ajax(request):
             from ..utils.credit_card_utils import (
                 is_card_bill_overdue, build_card_cycle_context
             )
+            from django.db.models import Count
+            from ..models import AmazonSyncItem
+            amazon_pending_map = {}
+            queue_statuses = ('PENDING_LAST_CLOSED', 'CONFLICT_DUPLICATE', 'CONFLICT_CURRENCY', 'CONFLICT_REFUND')
+            for row in (
+                AmazonSyncItem.objects.filter(family=family, status__in=queue_statuses)
+                .values('target_card_name', 'target_card_currency')
+                .annotate(cnt=Count('id'))
+            ):
+                amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
         for card in cards:
             card_data = _serialize_credit_card(card)
             if include_totals:
@@ -1196,6 +1282,7 @@ def list_credit_cards_ajax(request):
                 card_data['bill_total'] = str(bill_total)
                 card_data['next_bill_total'] = str(next_total) if next_total is not None else None
                 card_data['bill_overdue'] = is_card_bill_overdue(card, start_date)
+                card_data['amazon_pending_count'] = amazon_pending_map.get((card.name, card.currency), 0)
                 if card_mode == 'cycle':
                     card_data['over_budget'] = False
                     card_data['budgeted_amount'] = '0.00'
@@ -2302,8 +2389,29 @@ def toggle_transaction_fixed_ajax(request):
                         status=400,
                     )
 
-        # Toggle the fixed status
-        transaction.is_fixed = not transaction.is_fixed
+        # Toggle the fixed status (or explicitly update recurrence_total)
+        explicit_set = data.get('set_fixed')
+        if explicit_set is not None:
+            transaction.is_fixed = bool(explicit_set)
+        else:
+            transaction.is_fixed = not transaction.is_fixed
+
+        if transaction.is_fixed:
+            rec_total_raw = data.get('recurrence_total')
+            if rec_total_raw is not None:
+                try:
+                    rec_total = int(rec_total_raw)
+                except (TypeError, ValueError):
+                    return JsonResponse({'status': 'error', 'error': _('Invalid recurrence total.')}, status=400)
+                if not 0 <= rec_total <= 120:
+                    return JsonResponse({'status': 'error', 'error': _('Recurrence total must be between 0 and 120.')}, status=400)
+                transaction.recurrence_total = rec_total
+                transaction.recurrence_current = 1 if rec_total > 0 else 0
+            elif transaction.recurrence_total > 0 and transaction.recurrence_current < 1:
+                transaction.recurrence_current = 1
+        else:
+            transaction.recurrence_total = 0
+            transaction.recurrence_current = 0
         transaction.save()
 
         # If this is the first fixed transaction in the group, auto-mark group as recurring
@@ -2331,6 +2439,8 @@ def toggle_transaction_fixed_ajax(request):
         return JsonResponse({
             'status': 'success',
             'is_fixed': transaction.is_fixed,
+            'recurrence_total': transaction.recurrence_total,
+            'recurrence_current': transaction.recurrence_current,
             'flow_group_is_recurring': flow_group.is_recurring,
             'flow_group_updated': flow_group_updated,
             'message': _('Fixed status updated successfully')
@@ -3332,3 +3442,17 @@ def edit_available_balance_ajax(request):
         return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
         return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+
+
+@login_required
+@require_POST
+def dismiss_whats_new_ajax(request):
+    """AJAX: Mark the latest What's New release tutorial as seen for this user (v1.9.0)."""
+    if request.headers.get('x-requested-with') != 'XMLHttpRequest':
+        return HttpResponseBadRequest(_("Not an AJAX request."))
+    from ..whats_new_content import get_latest_whats_new_version
+
+    latest = get_latest_whats_new_version()
+    request.user.last_seen_whats_new_version = latest
+    request.user.save(update_fields=['last_seen_whats_new_version'])
+    return JsonResponse({'status': 'success', 'version': latest})

@@ -27,6 +27,8 @@ urlpatterns = [
     # General
     path('', views.dashboard_view, name='dashboard'),
     path('settings/', views.configuration_view, name='configuration'),
+    path('whats-new/', views.whats_new_view, name='whats_new'),
+    path('api/whats-new/dismiss/', views.dismiss_whats_new_ajax, name='dismiss_whats_new_ajax'),
     path('auth/logout/', views.logout_view, name='auth_logout'),
     path('auth/logged-out/', views.logout_success_view, name='logout_success'),
     
@@ -53,6 +55,27 @@ urlpatterns = [
     path('api/investments/withdraw/<int:investment_id>/', views.withdraw_investment_ajax, name='api_investments_withdraw'),
     path('api/investments/list/', views.list_investments_ajax, name='api_investments_list'),
     path('api/investments/available-balance/', views.edit_available_balance_ajax, name='api_investments_edit_available_balance'),
+
+    # Simulation Mode (isolated sandbox)
+    path('simulations/', views.simulations_list_view, name='simulations'),
+    path('simulations/<int:sim_id>/', views.simulation_dashboard_view, name='simulation_dashboard'),
+    path('simulations/<int:sim_id>/flow-group/new/', views.simulation_flow_group_view, name='simulation_add_flow_group'),
+    path('simulations/<int:sim_id>/flow-group/<int:group_id>/', views.simulation_flow_group_view, name='simulation_edit_flow_group'),
+    path('api/simulations/create/', views.create_simulation_ajax, name='api_simulations_create'),
+    path('api/simulations/<int:sim_id>/rename/', views.rename_simulation_ajax, name='api_simulations_rename'),
+    path('api/simulations/<int:sim_id>/delete/', views.delete_simulation_ajax, name='api_simulations_delete'),
+    path('api/simulations/<int:sim_id>/summary/', views.simulation_summary_ajax, name='api_simulations_summary'),
+    path('api/simulations/<int:sim_id>/item/save/', views.save_simulation_item_ajax, name='api_simulations_item_save'),
+    path('api/simulations/<int:sim_id>/item/delete/', views.delete_simulation_item_ajax, name='api_simulations_item_delete'),
+    path('api/simulations/<int:sim_id>/item/reorder/', views.reorder_simulation_items_ajax, name='api_simulations_item_reorder'),
+    path('api/simulations/<int:sim_id>/groups/reorder/', views.reorder_simulation_groups_ajax, name='api_simulations_groups_reorder'),
+    path('api/simulations/<int:sim_id>/flow-group/<int:group_id>/delete/', views.delete_simulation_flow_group_ajax, name='api_simulations_group_delete'),
+    path('api/simulations/<int:sim_id>/kids-group/<int:group_id>/toggle-realized/', views.toggle_simulation_kids_realized_ajax, name='api_simulations_kids_toggle_realized'),
+    path('api/simulations/<int:sim_id>/credit-cards/create/', views.create_simulation_card_ajax, name='api_simulations_card_create'),
+    path('api/simulations/<int:sim_id>/credit-cards/<int:card_id>/update/', views.update_simulation_card_ajax, name='api_simulations_card_update'),
+    path('api/simulations/<int:sim_id>/credit-cards/<int:card_id>/toggle-paid/', views.toggle_simulation_card_paid_ajax, name='api_simulations_card_toggle_paid'),
+    path('api/simulations/<int:sim_id>/investments/readonly/', views.list_simulation_readonly_investments_ajax, name='api_simulations_investments_readonly'),
+    path('api/simulations/<int:sim_id>/investments/simulate-withdraw/', views.simulate_investment_withdrawal_ajax, name='api_simulations_investments_withdraw'),
 
     # Shopping Lists
     path('lists/', views.shop_lists_dashboard_view, name='shop_lists_dashboard'),
@@ -93,6 +116,20 @@ urlpatterns = [
     path('api/credit-cards/create/', views.create_credit_card_ajax, name='create_credit_card_ajax'),
     path('api/credit-cards/update/', views.update_credit_card_ajax, name='update_credit_card_ajax'),
     path('api/credit-cards/list/', views.list_credit_cards_ajax, name='list_credit_cards_ajax'),
+
+    # Experimental Amazon Integration (v1.9.0)
+    path('api/amazon/toggle-experimental/', views.toggle_experimental_amazon_ajax, name='toggle_experimental_amazon_ajax'),
+    path('api/amazon/connections/', views.list_amazon_connections_ajax, name='list_amazon_connections_ajax'),
+    path('api/amazon/connections/save/', views.save_amazon_connection_ajax, name='save_amazon_connection_ajax'),
+    path('api/amazon/connections/<int:connection_id>/delete/', views.delete_amazon_connection_ajax, name='delete_amazon_connection_ajax'),
+    path('api/amazon/connections/<int:connection_id>/import-cookies/', views.amazon_import_cookies_ajax, name='amazon_import_cookies_ajax'),
+    path('api/amazon/connections/<int:connection_id>/login/', views.amazon_login_credentials_ajax, name='amazon_login_credentials_ajax'),
+    path('api/amazon/connections/<int:connection_id>/submit-otp/', views.amazon_submit_otp_ajax, name='amazon_submit_otp_ajax'),
+    path('api/amazon/connections/<int:connection_id>/test/', views.amazon_test_connection_ajax, name='amazon_test_connection_ajax'),
+    path('api/amazon/connections/<int:connection_id>/sync/', views.amazon_sync_now_ajax, name='amazon_sync_now_ajax'),
+    path('api/amazon/payment-mappings/save/', views.amazon_map_payment_ajax, name='amazon_map_payment_ajax'),
+    path('api/amazon/rematch/', views.amazon_rematch_unmatched_ajax, name='amazon_rematch_unmatched_ajax'),
+    path('api/amazon/queue/<int:item_id>/resolve/', views.amazon_resolve_queue_item_ajax, name='amazon_resolve_queue_item_ajax'),
 
     # Toggle recurring FlowGroup and fixed Transaction status
     path('api/flowgroup/toggle-recurring/', views.toggle_flowgroup_recurring_ajax, name='toggle_flowgroup_recurring_ajax'),

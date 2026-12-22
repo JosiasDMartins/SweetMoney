@@ -254,3 +254,71 @@ def debug_celery_task(self):
         'timestamp': timezone.now().isoformat(),
         'message': 'Celery is working correctly!'
     }
+
+
+@shared_task(bind=True)
+def sync_amazon_connection_task(self, connection_id, triggered_by_user_id=None):
+    """Synchronize a single AmazonConnection with a cache/Redis concurrency lock (v1.9.0)."""
+    from django.contrib.auth import get_user_model
+    from django.core.cache import cache
+    from finances.integrations.amazon.sync import sync_amazon_connection
+    from finances.models import AmazonConnection, Notification
+
+    lock_key = f'amazon_sync_lock:{connection_id}'
+    if not cache.add(lock_key, '1', timeout=300):
+        logger.info("[CELERY] Amazon sync already running for connection %s; skipping", connection_id)
+        return {'status': 'LOCKED', 'connection_id': connection_id}
+
+    try:
+        conn = AmazonConnection.objects.select_related('family', 'member').get(id=connection_id)
+        actor_user = None
+        if triggered_by_user_id:
+            actor_user = get_user_model().objects.filter(id=triggered_by_user_id).first()
+
+        result = sync_amazon_connection(conn, actor_user=actor_user)
+
+        # Alert Admins/Parents internally if session expired, OTP, or CAPTCHA is required
+        if result.get('status') in ('AUTH_EXPIRED', 'CAPTCHA_REQUIRED', 'OTP_REQUIRED'):
+            msg = (
+                f"Amazon connection '{conn.label}' ({conn.amazon_domain}) requires attention: "
+                f"{result.get('error') or result.get('status')}"
+            )
+            adults = conn.family.members.filter(role__in=['ADMIN', 'PARENT'])
+            for adult in adults:
+                if not Notification.objects.filter(
+                    family=conn.family,
+                    member=adult,
+                    is_acknowledged=False,
+                    message=msg,
+                ).exists():
+                    Notification.objects.create(
+                        family=conn.family,
+                        member=adult,
+                        notification_type='NEW_TRANSACTION',
+                        message=msg,
+                        target_url='/settings/?tab=amazon',
+                    )
+        return result
+    except AmazonConnection.DoesNotExist:
+        logger.warning("[CELERY] AmazonConnection %s not found", connection_id)
+        return {'status': 'NOT_FOUND', 'connection_id': connection_id}
+    finally:
+        cache.delete(lock_key)
+
+
+@shared_task(bind=True)
+def sync_all_amazon_connections_task(self):
+    """Periodic task syncing all active auto-sync Amazon connections (v1.9.0)."""
+    from finances.models import AmazonConnection
+
+    connections = AmazonConnection.objects.filter(
+        is_active=True,
+        auto_sync_enabled=True,
+        family__configuration__experimental_amazon_enabled=True,
+    ).values_list('id', flat=True)
+
+    dispatched = []
+    for conn_id in connections:
+        sync_amazon_connection_task.delay(conn_id)
+        dispatched.append(conn_id)
+    return {'dispatched': dispatched, 'count': len(dispatched)}

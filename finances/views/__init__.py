@@ -14,3 +14,5 @@ from .views_ajax import *
 from .views_notifications import *
 from .views_pwa import *
 from .views_post_update import *
+from .views_amazon import *
+from .views_simulations import *

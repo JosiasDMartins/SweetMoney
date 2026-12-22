@@ -25,9 +25,13 @@ from django.contrib.auth import get_user_model
 # Import models
 from finances.models import (
     Family, FamilyMember, FamilyConfiguration, Period, 
-    FlowGroup, Transaction, Investment, InvestmentEvent, FamilyCurrency, BankBalance, 
+    FlowGroup, Transaction, Investment, InvestmentEvent, InvestmentAvailableBalance,
+    FamilyCurrency, BankBalance,
+    ShopList, ShopListItem,
     Notification, FlowGroupAccess, FamilyMemberRoleHistory,
-    CreditCardBillPayment, SystemVersion, UpdatePhaseState
+    CreditCardBillPayment, SystemVersion, UpdatePhaseState,
+    AmazonConnection, AmazonPaymentMethodMapping, AmazonSyncItem,
+    Simulation, SimulationFlowGroup, SimulationTransaction,
 )
 
 logger = logging.getLogger(__name__)
@@ -185,9 +189,12 @@ def create_family_json_backup(family_id):
         period_qs = Period.objects.filter(family=family)
         all_serialized_objects.extend(serialize_safely(period_qs, Period))
 
-        # 8. FlowGroups
-        flowgroup_qs = FlowGroup.objects.filter(family=family)
-        all_serialized_objects.extend(serialize_safely(flowgroup_qs, FlowGroup))
+        # 8. FlowGroups (export non-linked groups/card containers first so self-FK linked_card restores cleanly)
+        flowgroup_containers_qs = FlowGroup.objects.filter(family=family, linked_card__isnull=True)
+        all_serialized_objects.extend(serialize_safely(flowgroup_containers_qs, FlowGroup))
+
+        flowgroup_linked_qs = FlowGroup.objects.filter(family=family, linked_card__isnull=False)
+        all_serialized_objects.extend(serialize_safely(flowgroup_linked_qs, FlowGroup))
         
         # 9. FlowGroupAccess
         access_qs = FlowGroupAccess.objects.filter(
@@ -207,6 +214,10 @@ def create_family_json_backup(family_id):
         event_qs = InvestmentEvent.objects.filter(investment__family=family)
         all_serialized_objects.extend(serialize_safely(event_qs, InvestmentEvent))
 
+        # 11.1b Investment Available Balances (v1.8.1)
+        inv_available_qs = InvestmentAvailableBalance.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(inv_available_qs, InvestmentAvailableBalance))
+
         # 11.2 Family Currencies (v1.8.0 secondary silos)
         family_currency_qs = FamilyCurrency.objects.filter(family=family)
         all_serialized_objects.extend(serialize_safely(family_currency_qs, FamilyCurrency))
@@ -222,6 +233,52 @@ def create_family_json_backup(family_id):
         # 14. Credit Card Bill Payments
         cc_payments_qs = CreditCardBillPayment.objects.filter(family=family)
         all_serialized_objects.extend(serialize_safely(cc_payments_qs, CreditCardBillPayment))
+
+        # 15. Amazon Integration (v1.9.0) — strip encrypted secrets before export
+        amazon_conn_qs = AmazonConnection.objects.filter(family=family)
+        serialized_conns = serialize_safely(amazon_conn_qs, AmazonConnection)
+        for conn_obj in serialized_conns:
+            fields = conn_obj.get('fields', {})
+            for secret_field in (
+                'encrypted_cookies',
+                'encrypted_email',
+                'encrypted_password',
+                'encrypted_otp_secret',
+            ):
+                if secret_field in fields:
+                    fields[secret_field] = ''
+        all_serialized_objects.extend(serialized_conns)
+
+        amazon_mappings_qs = AmazonPaymentMethodMapping.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(amazon_mappings_qs, AmazonPaymentMethodMapping))
+
+        amazon_items_qs = AmazonSyncItem.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(amazon_items_qs, AmazonSyncItem))
+
+        # 16. Simulation Mode (isolated sandbox)
+        sim_qs = Simulation.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(sim_qs, Simulation))
+
+        # Export card containers (linked_card=None) first so self-FK restores cleanly
+        sim_fg_containers_qs = SimulationFlowGroup.objects.filter(
+            simulation__family=family, linked_card__isnull=True
+        )
+        all_serialized_objects.extend(serialize_safely(sim_fg_containers_qs, SimulationFlowGroup))
+
+        sim_fg_linked_qs = SimulationFlowGroup.objects.filter(
+            simulation__family=family, linked_card__isnull=False
+        )
+        all_serialized_objects.extend(serialize_safely(sim_fg_linked_qs, SimulationFlowGroup))
+
+        sim_tx_qs = SimulationTransaction.objects.filter(flow_group__simulation__family=family)
+        all_serialized_objects.extend(serialize_safely(sim_tx_qs, SimulationTransaction))
+
+        # 17. Shopping Lists
+        shop_lists_qs = ShopList.objects.filter(family=family)
+        all_serialized_objects.extend(serialize_safely(shop_lists_qs, ShopList))
+
+        shop_list_items_qs = ShopListItem.objects.filter(shop_list__family=family)
+        all_serialized_objects.extend(serialize_safely(shop_list_items_qs, ShopListItem))
         
         logger.info(f"[JSON_BACKUP] Total objects serialized: {len(all_serialized_objects)}")
 
@@ -328,9 +385,18 @@ def restore_json_backup(uploaded_file):
             'finances.transaction',
             'finances.investment',
             'finances.investmentevent', # v1.8.0 investment history
+            'finances.investmentavailablebalance', # v1.8.1 available investment balance
             'finances.bankbalance',
             'finances.notification',
             'finances.creditcardbillpayment',
+            'finances.amazonconnection',
+            'finances.amazonpaymentmethodmapping',
+            'finances.amazonsyncitem',
+            'finances.simulation',
+            'finances.simulationflowgroup',
+            'finances.simulationtransaction',
+            'finances.shoplist',
+            'finances.shoplistitem',
         ]
 
         def get_priority(obj):
