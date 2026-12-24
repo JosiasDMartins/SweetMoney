@@ -255,16 +255,14 @@ CONTENT_SECURITY_POLICY = {
 CONTENT_SECURITY_POLICY_REPORT_ONLY = None
 
 EXTERNAL_SETTINGS_PATH = '/app/config/local_settings.py'
+_LOCAL_SETTINGS_LOADED = False
 
 if os.path.exists(EXTERNAL_SETTINGS_PATH):
     print(f"*** Loading external settings from {EXTERNAL_SETTINGS_PATH} ***")
     try:
-        # Executes the code from the external file in the global context (overwriting the variables above)
-        # The external file can redefine ALLOWED_HOSTS, DATABASES, CSRF_TRUSTED_ORIGINS, etc.
-        # It means that SweetMoney is running from a container - Deployment mode
-
-        # IMPORTANT: Use globals() to ensure variables are set in module scope
-        exec(open(EXTERNAL_SETTINGS_PATH).read(), globals())
+        with open(EXTERNAL_SETTINGS_PATH, 'r', encoding='utf-8') as _f:
+            exec(_f.read(), globals())
+        _LOCAL_SETTINGS_LOADED = True
         print(f"*** External settings loaded successfully ***")
 
         # Log important settings for debugging
@@ -287,6 +285,7 @@ if os.path.exists(EXTERNAL_SETTINGS_PATH):
                 'ENGINE': 'django.db.backends.sqlite3',
                 # Django will use this path in the Docker volume.
                 'NAME': DB_PATH,
+                'CONN_MAX_AGE': 60,
                 'OPTIONS': {
                     'timeout': 20,
                     'init_command': 'PRAGMA journal_mode=WAL;',
@@ -307,6 +306,7 @@ else:
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
             'NAME': BASE_DIR / 'db/db.sqlite3',
+            'CONN_MAX_AGE': 60,
             'OPTIONS': {
                 'timeout': 20,  # Aumentar timeout de 5s (padrão) para 20s
                 'init_command': 'PRAGMA journal_mode=WAL;',  # Write-Ahead Logging para melhor concorrência
@@ -319,8 +319,9 @@ else:
     if os.path.exists(LOCAL_SETTINGS_PATH):
         print(f"*** Loading local development settings from {LOCAL_SETTINGS_PATH} ***")
         try:
-            # IMPORTANT: Use globals() to ensure variables are set in module scope
-            exec(open(LOCAL_SETTINGS_PATH).read(), globals())
+            with open(LOCAL_SETTINGS_PATH, 'r', encoding='utf-8') as _f:
+                exec(_f.read(), globals())
+            _LOCAL_SETTINGS_LOADED = True
             print(f"*** Local development settings loaded successfully ***")
         except Exception as e:
             print(f"Error loading local settings: {e}")
@@ -425,21 +426,16 @@ if 'WHITENOISE_MAX_AGE' not in globals():
     WHITENOISE_MAX_AGE = 604800  # 7 days browser cache for static assets
 
 # Demo mode settings (defaults to False if not set in local_settings)
-DEMO_MODE = False
-DEMO_REPO_URL = ''
+if 'DEMO_MODE' not in globals():
+    DEMO_MODE = False
+if 'DEMO_REPO_URL' not in globals():
+    DEMO_REPO_URL = ''
 
-# Import local settings if available
-# First try config/local_settings.py (Docker production setup)
-# Then try wimm_project/local_settings.py (local development)
-try:
-    import sys
-    config_path = BASE_DIR / 'config'
-    if config_path.exists() and str(config_path) not in sys.path:
-        sys.path.insert(0, str(config_path))
-    from local_settings import *
-except ImportError:
+# Load local_settings.py ONLY once if not already loaded above (e.g. wimm_project/local_settings.py)
+if not _LOCAL_SETTINGS_LOADED:
     try:
         from .local_settings import *
+        _LOCAL_SETTINGS_LOADED = True
     except ImportError:
         pass
 
@@ -564,6 +560,43 @@ if 'CHANNEL_LAYERS' not in globals():
             }
         }
         print("[Django Channels] Using InMemoryChannelLayer (development mode without Redis)")
+
+
+# Expose Redis availability to views/tasks (e.g. Celery async offloading)
+REDIS_AVAILABLE = redis_available
+
+# =====================================================
+# Shared Cache (Redis DB /2) & Cached DB Sessions
+# =====================================================
+import sys as _sys
+_RUNNING_TESTS = 'test' in _sys.argv
+
+if 'CACHES' not in globals():
+    if redis_available and not _RUNNING_TESTS:
+        if redis_password:
+            _cache_redis_url = f"redis://:{redis_password}@{redis_host}:{redis_port}/2"
+        else:
+            _cache_redis_url = f"redis://{redis_host}:{redis_port}/2"
+        CACHES = {
+            'default': {
+                'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+                'LOCATION': _cache_redis_url,
+                'OPTIONS': {
+                    'socket_connect_timeout': 5,
+                    'socket_timeout': 5,
+                },
+            }
+        }
+    else:
+        CACHES = {
+            'default': {
+                'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+                'LOCATION': 'sweetmoney-default',
+            }
+        }
+
+if 'SESSION_ENGINE' not in globals():
+    SESSION_ENGINE = 'django.contrib.sessions.backends.cached_db'
 
 
 # =====================================================

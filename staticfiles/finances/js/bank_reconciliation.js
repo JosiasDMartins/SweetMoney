@@ -2,7 +2,8 @@
  * Bank Reconciliation JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Money mask, CRUD operations, real-time updates
- * Version: 20260114-001 - Fixed column order and total sync
+ * Version: 20261202-001 - T22: refresh reconciliation summary on transaction events
+ * Previous: 20261120-001 - Percentage uses calculated-balance ratio, dash when undefined
  */
 
 // Wait for DOM to be ready
@@ -79,7 +80,7 @@ function initBankReconciliation() {
 
 // ===== UTILITY FUNCTIONS =====
 
-// getCookie, applyMoneyMask, getRawValue, formatCurrency - using utils.js
+// getCookie, applyMoneyMask, parseLocaleNumber, formatCurrency - using utils.js
 
 function initMoneyMask() {
     const selector = '.cell-amount-edit';
@@ -133,16 +134,16 @@ function initMoneyMask() {
     }, true);
 
     // Initialize existing inputs
-    // Template renders values - use getRawValue to properly parse regardless of format
+    // Template renders values - use parseLocaleNumber to properly parse regardless of format
     // This follows the same pattern as dashboard.js initInputMasks()
     document.querySelectorAll('.cell-amount-edit').forEach(function(input) {
         if (input.value && input.value.trim() !== '') {
             console.log('[initMoneyMask] Processing input:', input);
             console.log('[initMoneyMask] Raw Value from DOM:', input.value);
 
-            // Use getRawValue to properly sanitize the value (handles both locale formats)
+            // Use parseLocaleNumber to properly sanitize the value (handles both locale formats)
             // This is the same pattern used in dashboard.js and FlowGroup.js
-            let raw = getRawValue(input.value, thousandSeparator, decimalSeparator);
+            let raw = parseLocaleNumber(input.value, thousandSeparator, decimalSeparator);
 
             if (!isNaN(raw) && raw !== null) {
                 // Format according to user's locale settings
@@ -213,7 +214,7 @@ window.toggleEditBalance = function(rowId, edit) {
             // Get the amount text and remove currency symbol
             const amountText = amountDisplay.textContent.trim();
             const numericPart = amountText.replace(/^[^\d-]+/, '').trim();
-            amountInput.value = formatAmountForInput(getRawValue(numericPart, window.thousandSeparator, window.decimalSeparator), window.thousandSeparator, window.decimalSeparator);
+            amountInput.value = formatAmountForInput(parseLocaleNumber(numericPart, window.thousandSeparator, window.decimalSeparator), window.thousandSeparator, window.decimalSeparator);
         }
 
         const dateInput = row.querySelector('.cell-date-edit');
@@ -241,7 +242,8 @@ window.saveBalance = function(rowId) {
     const isNew = balanceId === 'new';
 
     const description = row.querySelector('.cell-description-edit').value.trim();
-    const amount = getRawValue(row.querySelector('.cell-amount-edit').value, thousandSeparator, decimalSeparator);
+    // Send locale-formatted value directly - backend handles parsing via normalize_decimal_input
+    const amount = row.querySelector('.cell-amount-edit').value;
     const date = row.querySelector('.cell-date-edit').value;
     const memberSelect = row.querySelector('.cell-member-edit');
     const memberId = memberSelect ? memberSelect.value : null;
@@ -272,7 +274,15 @@ window.saveBalance = function(rowId) {
     .then(data => {
         if (data.status === 'success') {
             if (isNew) {
-                // Hide template and let WebSocket broadcast add the row for all users
+                // Render the actor's own row immediately from the AJAX
+                // response (issue #41). updateBalance upserts by row id, so
+                // the later WebSocket broadcast of the same balance is
+                // harmless; when the WebSocket is unavailable the row still
+                // appears because it is added here.
+                if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.updateBalance) {
+                    window.BankReconciliationRealtime.updateBalance(data);
+                }
+                // Hide template and reset the inputs
                 window.cancelNewBalance();
             } else {
                 updateRow(row, data);
@@ -291,9 +301,11 @@ window.saveBalance = function(rowId) {
 };
 
 function updateRow(row, data) {
-    // Date: use short month format (Jan, Feb, etc.)
+    // Date: use short month format with user's timezone
     const dateObj = new Date(data.date + 'T00:00:00');
-    const dateDisplay = dateObj.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    const dateDisplay = new Intl.DateTimeFormat(undefined, {
+        year: 'numeric', month: 'short', day: 'numeric', timeZone: getUserTimezone()
+    }).format(dateObj);
 
     row.querySelector('.cell-description-display').textContent = data.description;
     row.querySelector('.cell-date-display').textContent = dateDisplay;
@@ -408,10 +420,13 @@ function updateReconciliationSummary() {
                     }
                 }
 
-                // Update percentage
+                // Update percentage (null = undefined ratio, zero calculated balance)
                 const percentEl = document.getElementById('reconciliation-discrepancy-percentage');
                 if (percentEl) {
-                    percentEl.textContent = `(${parseFloat(summary.discrepancy_percentage).toFixed(2)}%)`;
+                    percentEl.textContent = (summary.discrepancy_percentage === null ||
+                        summary.discrepancy_percentage === undefined)
+                        ? '—'
+                        : `(${parseFloat(summary.discrepancy_percentage).toFixed(2)}%)`;
                 }
 
                 // Update discrepancy color
@@ -475,7 +490,11 @@ function updateReconciliationSummary() {
                         container.querySelector('.reconciliation-member-calculated-2').textContent = formatCurrency(memberData.calculated_balance, currencySymbol, thousandSeparator, decimalSeparator);
                         container.querySelector('.reconciliation-member-bank').textContent = formatCurrency(memberData.bank_balance, currencySymbol, thousandSeparator, decimalSeparator);
                         container.querySelector('.reconciliation-member-discrepancy').textContent = formatCurrency(memberData.discrepancy, currencySymbol, thousandSeparator, decimalSeparator);
-                        container.querySelector('.reconciliation-member-discrepancy-percentage').textContent = `(${parseFloat(memberData.discrepancy_percentage).toFixed(2)}%)`;
+                        container.querySelector('.reconciliation-member-discrepancy-percentage').textContent =
+                            (memberData.discrepancy_percentage === null ||
+                                memberData.discrepancy_percentage === undefined)
+                                ? '—'
+                                : `(${parseFloat(memberData.discrepancy_percentage).toFixed(2)}%)`;
 
                         const discrepancy_val = parseFloat(memberData.discrepancy);
                         const discrepancy_el = container.querySelector('.reconciliation-member-discrepancy');
@@ -636,9 +655,11 @@ window.BankReconciliationRealtime = {
         const isDetailed = headerCells.length === 5;
         console.log('[BankRecon RT] Mode detection - headers:', headerCells.length, 'isDetailed:', isDetailed);
 
-        // Format date with short month (Jan, Feb, etc.)
+        // Format date with short month using user's timezone
         const dateObj = new Date(data.date + 'T00:00:00');
-        const dateDisplay = dateObj.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        const dateDisplay = new Intl.DateTimeFormat(undefined, {
+            year: 'numeric', month: 'short', day: 'numeric', timeZone: getUserTimezone()
+        }).format(dateObj);
 
         // Format amount
         const formattedAmount = formatCurrency(data.amount, currencySymbol, thousandSeparator, decimalSeparator);
@@ -664,15 +685,15 @@ window.BankReconciliationRealtime = {
         // Column 1: Description
         html += `
             <td class="px-4 py-3">
-                <span class="cell-description-display text-sm text-[#0d171b] dark:text-white">${escapeHtml(data.description)}</span>
-                <input type="text" class="cell-description-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="${escapeHtml(data.description)}">
+                <span class="cell-description-display block truncate text-sm text-[#0d171b] dark:text-white" title="${escapeHtml(data.description)}">${escapeHtml(data.description)}</span>
+                <input type="text" size="1" class="cell-description-edit hidden inline-edit-input dark:text-white" value="${escapeHtml(data.description)}">
             </td>`;
 
         // Column 2: Date
         html += `
             <td class="px-4 py-3">
-                <span class="cell-date-display text-sm text-gray-600 dark:text-gray-400">${dateDisplay}</span>
-                <input type="date" class="cell-date-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="${data.date}">
+                <span class="cell-date-display block whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">${dateDisplay}</span>
+                <input type="date" class="cell-date-edit hidden inline-edit-input dark:bg-gray-800 dark:text-white" value="${data.date}">
             </td>`;
 
         // Column 3 (only in detailed mode): User
@@ -681,18 +702,21 @@ window.BankReconciliationRealtime = {
             const memberId = data.member_id || '';
             html += `
             <td class="px-4 py-3">
-                <span class="cell-member-display text-sm text-gray-600 dark:text-gray-400" data-member-id="${memberId}">${escapeHtml(memberName)}</span>
-                <select class="cell-member-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white">
+                <span class="cell-member-display block truncate text-sm text-gray-600 dark:text-gray-400" data-member-id="${memberId}" title="${escapeHtml(memberName)}">${escapeHtml(memberName)}</span>
+                <select class="cell-member-edit hidden inline-edit-select dark:bg-gray-800 dark:text-white">
                     <option value="${memberId}" selected>${escapeHtml(memberName)}</option>
                 </select>
             </td>`;
         }
 
         // Column (3 or 4): Amount
+        const formattedAmountForEdit = typeof formatAmountForInput === 'function'
+            ? formatAmountForInput(data.amount, window.thousandSeparator, window.decimalSeparator)
+            : data.amount;
         html += `
             <td class="px-4 py-3 text-right">
-                <span class="cell-amount-display text-sm text-green-600 dark:text-green-500 font-semibold">${formattedAmount}</span>
-                <input type="text" inputmode="decimal" class="cell-amount-edit hidden w-full px-2 py-1 text-sm border rounded text-right dark:bg-gray-700 dark:text-white" value="${data.amount}">
+                <span class="cell-amount-display block whitespace-nowrap text-sm text-green-600 dark:text-green-500 font-semibold">${formattedAmount}</span>
+                <input type="text" inputmode="decimal" size="1" class="cell-amount-edit hidden inline-edit-input text-right dark:text-white" value="${formattedAmountForEdit}">
             </td>`;
 
         // Column (4 or 5): Actions
@@ -823,6 +847,46 @@ function initRealtimeListeners() {
         console.log('[BankRecon RT] Event received: realtime:reconciliation:mode_changed', event.detail);
         if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.handleModeChange) {
             window.BankReconciliationRealtime.handleModeChange(event.detail.data);
+        }
+    });
+
+    // v1.8.1 (T22): transaction changes move money in/out of the window the
+    // reconciliation page is summing, so refresh the summary when other
+    // users (or other tabs of the same user) create/update/delete
+    // transactions. The summary re-fetches server state, so applying these
+    // events repeatedly is safe — no own-action skip needed here.
+    function transactionMatchesActiveCurrency(transactionData) {
+        const cfg = document.getElementById('base-config');
+        if (!cfg) return true;
+        const active = cfg.dataset.activeCurrency || '';
+        if (!active) return true;
+        const silo = transactionData?.currency || transactionData?.flow_group?.currency || '';
+        if (!silo) return true;
+        return silo === active;
+    }
+
+    document.addEventListener('realtime:transaction:created', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:created', event.detail);
+        if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
+        }
+    });
+
+    document.addEventListener('realtime:transaction:updated', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:updated', event.detail);
+        if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
+        }
+    });
+
+    document.addEventListener('realtime:transaction:deleted', function(event) {
+        console.log('[BankRecon RT] Event received: realtime:transaction:deleted', event.detail);
+        // deletion payloads carry no currency (only the id), so they are
+        // not silo-guarded: a summary refresh is idempotent.
+        if (typeof updateReconciliationSummary === 'function') {
+            updateReconciliationSummary();
         }
     });
 

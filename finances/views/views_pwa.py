@@ -6,10 +6,10 @@ This module provides custom views for Progressive Web App functionality:
 - Service worker with cache versioning
 """
 
-from django.http import JsonResponse, HttpResponse
+from django.http import JsonResponse, HttpResponse, HttpResponseNotModified
 from django.conf import settings
 from django.template.loader import render_to_string
-from finances.models import SystemVersion
+from finances.middleware import get_cached_db_version
 from finances.context_processors import VERSION as APP_VERSION
 import logging
 
@@ -48,7 +48,7 @@ def manifest_json(request):
         db_version = APP_VERSION
     else:
         try:
-            db_version = SystemVersion.get_current_version()
+            db_version = get_cached_db_version() or APP_VERSION
         except Exception as e:
             logger.debug(f"[MANIFEST] Cannot access database version, using APP_VERSION: {APP_VERSION}")
             db_version = APP_VERSION
@@ -115,12 +115,19 @@ def service_worker(request):
         db_version = APP_VERSION
     else:
         try:
-            db_version = SystemVersion.get_current_version()
-            if not db_version:
-                db_version = APP_VERSION
+            db_version = get_cached_db_version() or APP_VERSION
         except Exception as e:
             logger.debug(f"[SERVICE_WORKER] Cannot access database version, using APP_VERSION: {APP_VERSION}")
             db_version = APP_VERSION
+
+    # Support conditional GET (304 Not Modified) when version hasn't changed
+    etag = f'W/"sw-{db_version}"'
+    if request.META.get('HTTP_IF_NONE_MATCH') == etag:
+        response = HttpResponseNotModified()
+        response['ETag'] = etag
+        response['Cache-Control'] = 'no-cache, must-revalidate'
+        response['Service-Worker-Allowed'] = '/'
+        return response
 
     # Render service worker template with dynamic version
     sw_content = render_to_string('finances/serviceworker.js', {
@@ -133,11 +140,9 @@ def service_worker(request):
         content_type='application/javascript; charset=utf-8'
     )
 
-    # CRITICAL: Prevent caching of service worker
-    # Browsers must always fetch latest version for update detection
-    response['Cache-Control'] = 'no-cache, no-store, must-revalidate, max-age=0'
-    response['Pragma'] = 'no-cache'
-    response['Expires'] = '0'
+    # Revalidate via ETag so browsers detect updates immediately with 304 responses
+    response['ETag'] = etag
+    response['Cache-Control'] = 'no-cache, must-revalidate'
     response['Service-Worker-Allowed'] = '/'
 
     return response

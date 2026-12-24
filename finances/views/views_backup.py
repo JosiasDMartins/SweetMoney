@@ -361,10 +361,15 @@ def restore_backup(request):
     except Exception:
         pass
 
-    # Invalidate cached middleware and recurring state immediately after restore
+    # Invalidate cached middleware, metrics epoch, and recurring state immediately after restore
     try:
-        from finances.middleware import invalidate_middleware_caches
-        invalidate_middleware_caches()
+        from finances.middleware import mark_sqlite_restored
+        mark_sqlite_restored()
+    except Exception:
+        pass
+    try:
+        from finances.utils.metrics_cache import bump_all_family_versions
+        bump_all_family_versions()
     except Exception:
         pass
     try:

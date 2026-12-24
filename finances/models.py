@@ -25,6 +25,7 @@ class CustomUser(AbstractUser):
     username = models.CharField(
         max_length=150,
         unique=False,
+        db_index=True,
         help_text=_('Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.'),
         validators=[AbstractUser.username_validator],
         error_messages={
@@ -68,6 +69,11 @@ class CustomUser(AbstractUser):
         default='',
         help_text=_("Last SweetMoney version whose What's New tutorial this user saw")
     )
+
+    class Meta(AbstractUser.Meta):
+        indexes = [
+            models.Index(fields=['email'], name='user_email_idx'),
+        ]
 
 # --- Core Finance Models ---
 
@@ -339,6 +345,9 @@ class Period(models.Model):
     class Meta:
         ordering = ['-start_date']
         unique_together = ('family', 'start_date')
+        indexes = [
+            models.Index(fields=['family', 'start_date', 'end_date'], name='period_fam_dates_idx'),
+        ]
     
     def __str__(self):
         return f"{self.family.name} - {self.start_date} to {self.end_date} ({self.get_period_type_display()}) - {self.currency}"
@@ -510,6 +519,8 @@ class FlowGroup(models.Model):
         indexes = [
             models.Index(fields=['family', 'period_start_date'], name='fg_family_period_idx'),
             models.Index(fields=['family', 'is_credit_card', 'period_start_date'], name='fg_family_cc_period_idx'),
+            models.Index(fields=['family', 'currency', 'period_start_date'], name='fg_fam_curr_period_idx'),
+            models.Index(fields=['family', 'is_credit_card', 'name', 'currency'], name='fg_fam_cc_name_curr_idx'),
         ]
         
     def __str__(self):
@@ -648,6 +659,9 @@ class Investment(models.Model):
 
     class Meta:
         ordering = ['name']
+        indexes = [
+            models.Index(fields=['family', 'currency'], name='inv_family_curr_idx'),
+        ]
 
     @property
     def plugin(self):
@@ -811,6 +825,9 @@ class ShopList(models.Model):
         ordering = ['order', 'name']
         verbose_name = _("Shopping List")
         verbose_name_plural = _("Shopping Lists")
+        indexes = [
+            models.Index(fields=['family', 'order'], name='shoplist_fam_order_idx'),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.family.name})"
@@ -863,6 +880,9 @@ class BankBalance(models.Model):
     
     class Meta:
         ordering = ['-date', 'member']
+        indexes = [
+            models.Index(fields=['family', 'period_start_date', 'amount_currency'], name='bb_fam_period_curr_idx'),
+        ]
     
     def __str__(self):
         member_name = self.member.user.username if self.member else "Family"
@@ -938,6 +958,8 @@ class Notification(models.Model):
         ordering = ['-created_at']
         indexes = [
             models.Index(fields=['member', 'is_acknowledged', '-created_at']),
+            models.Index(fields=['notification_type', 'is_acknowledged', 'email_opted_out'], name='notif_type_ack_opt_idx'),
+            models.Index(fields=['family', 'member', 'notification_type', 'is_acknowledged'], name='notif_fam_mem_type_ack_idx'),
         ]
     
     def __str__(self):

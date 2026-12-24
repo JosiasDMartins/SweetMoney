@@ -34,7 +34,7 @@ def get_notifications_ajax(request):
         notifications = Notification.objects.filter(
             member=member,
             is_acknowledged=False
-        ).select_related('transaction', 'flow_group').order_by('-created_at')[:99]
+        ).order_by('-created_at')[:99]
 
 
         notifications_data = []

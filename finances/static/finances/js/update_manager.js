@@ -67,38 +67,97 @@ class UpdateManager {
         console.log('[UpdateManager] Event listeners setup complete');
     }
     
+    getCacheKey() {
+        return 'sm_check_updates_cache_v1';
+    }
+
+    getCacheTTL() {
+        return 30 * 60 * 1000; // 30 minutes
+    }
+
+    getCurrentDbVersion() {
+        return document.getElementById('base-config')?.dataset?.dbVersion || '';
+    }
+
+    readCachedUpdateCheck() {
+        try {
+            const raw = sessionStorage.getItem(this.getCacheKey());
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return null;
+            if (parsed.dbVersion !== this.getCurrentDbVersion()) return null;
+            if ((Date.now() - parsed.ts) > this.getCacheTTL()) return null;
+            return parsed.data || null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    writeCachedUpdateCheck(data) {
+        try {
+            sessionStorage.setItem(this.getCacheKey(), JSON.stringify({
+                ts: Date.now(),
+                dbVersion: this.getCurrentDbVersion(),
+                data: data
+            }));
+        } catch (e) {
+            // Ignore storage quota/private-mode errors
+        }
+    }
+
+    clearCachedUpdateCheck() {
+        try {
+            sessionStorage.removeItem(this.getCacheKey());
+        } catch (e) {
+            // Ignore storage errors
+        }
+    }
+
+    handleUpdateCheckResponse(data, forceShow = false) {
+        // Update sidebar indicator if updates are available
+        if (data.needs_update) {
+            this.showSidebarUpdateIndicator();
+
+            // Local updates are applied by the post-update screen: the
+            // middleware locks the system and redirects there on the
+            // first startup with new files.
+            if (data.update_type === 'local') {
+                console.log('[UpdateManager] Local update pending - redirecting to post-update screen');
+                window.location.href = '/post-update/';
+                return;
+            }
+
+            // For GitHub updates, only show modal if admin or if forceShow is true
+            if (data.is_admin || forceShow) {
+                this.updateData = data;
+                this.showUpdateModal(data);
+            } else {
+                console.log('[UpdateManager] GitHub update available but user is not admin - showing sidebar indicator only');
+            }
+        } else {
+            this.hideSidebarUpdateIndicator();
+            console.log('[UpdateManager] No updates needed');
+        }
+    }
+
     async checkForUpdates(forceShow = false) {
         try {
+            if (!forceShow) {
+                const cached = this.readCachedUpdateCheck();
+                if (cached) {
+                    console.log('[UpdateManager] Using cached update check');
+                    this.handleUpdateCheckResponse(cached, false);
+                    return;
+                }
+            }
+
             console.log('[UpdateManager] Checking for updates...');
             const response = await fetch('/check-updates/');
             const data = await response.json();
 
             console.log('[UpdateManager] Update data:', data);
-
-            // Update sidebar indicator if updates are available
-            if (data.needs_update) {
-                this.showSidebarUpdateIndicator();
-
-                // Local updates are applied by the post-update screen: the
-                // middleware locks the system and redirects there on the
-                // first startup with new files.
-                if (data.update_type === 'local') {
-                    console.log('[UpdateManager] Local update pending - redirecting to post-update screen');
-                    window.location.href = '/post-update/';
-                    return;
-                }
-
-                // For GitHub updates, only show modal if admin or if forceShow is true
-                if (data.is_admin || forceShow) {
-                    this.updateData = data;
-                    this.showUpdateModal(data);
-                } else {
-                    console.log('[UpdateManager] GitHub update available but user is not admin - showing sidebar indicator only');
-                }
-            } else {
-                this.hideSidebarUpdateIndicator();
-                console.log('[UpdateManager] No updates needed');
-            }
+            this.writeCachedUpdateCheck(data);
+            this.handleUpdateCheckResponse(data, forceShow);
         } catch (error) {
             console.error('[UpdateManager] Error checking for updates:', error);
         }
@@ -144,6 +203,7 @@ class UpdateManager {
         try {
             const response = await fetch('/check-updates/manual/');
             const data = await response.json();
+            this.writeCachedUpdateCheck(data);
             
             console.log('[UpdateManager] Manual check data:', data);
             
@@ -526,6 +586,7 @@ class UpdateManager {
             };
 
             console.log('[UpdateManager] Request body:', requestBody);
+            this.clearCachedUpdateCheck();
 
             const response = await fetch('/download-github-update/', {
                 method: 'POST',
@@ -639,6 +700,7 @@ class UpdateManager {
             const data = await response.json();
 
             if (data.success) {
+                this.clearCachedUpdateCheck();
                 document.getElementById('update-modal').classList.add('hidden');
             } else {
                 window.GenericModal.alert((this.t('failedToSkipUpdate2') || 'Failed to skip update: ') + (data.error || this.t('unknownError') || 'Unknown error'));

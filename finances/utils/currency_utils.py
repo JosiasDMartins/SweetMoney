@@ -170,8 +170,14 @@ def resolve_view_currency(request, family, query_period):
     from ..models import FlowGroup
     from ..models import Period
     from .period_utils import get_current_period_dates
-    active_codes = get_family_currencies(family)
-    if query_period and request.GET.get('currency') not in active_codes:
+    cached_codes = getattr(request, '_cached_family_currencies', None)
+    if cached_codes is not None and cached_codes[0] == family.id:
+        active_codes = cached_codes[1]
+    else:
+        active_codes = get_family_currencies(family)
+        request._cached_family_currencies = (family.id, active_codes)
+    candidate = request.GET.get('currency') or request.session.get('currency')
+    if query_period and candidate not in active_codes:
         start_date, _unused_end, _unused_label = get_current_period_dates(family, query_period)
         period = Period.objects.filter(
             family=family, start_date=start_date).first()
@@ -185,7 +191,9 @@ def resolve_view_currency(request, family, query_period):
         ) - set(active_codes)
         if len(removed) == 1:
             return removed.pop()
-    return get_active_currency(request, family)
+    if candidate in active_codes:
+        return candidate
+    return active_codes[0]
 
 
 def set_session_currency(request, code):

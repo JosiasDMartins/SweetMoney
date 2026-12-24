@@ -57,7 +57,16 @@
         <!-- Bank Balance Input Table -->
         <div class="p-4">
             <h3 class="text-lg font-semibold text-[#0d171b] dark:text-white mb-4">{% trans "Current Bank Balances" %}</h3>
-            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+            <table class="table-fixed w-full divide-y divide-gray-200 dark:divide-gray-700">
+                <colgroup>
+                    <col>
+                    <col class="w-[140px]">
+                    {% if mode == 'detailed' %}
+                    <col class="w-[150px]">
+                    {% endif %}
+                    <col class="w-[150px]">
+                    <col class="w-[96px]">
+                </colgroup>
                 <thead>
                     <tr>
                         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">{% trans "Description" %}</th>
@@ -73,17 +82,17 @@
                     {% for balance in bank_balances %}
                     <tr id="balance-row-{{ balance.id }}" data-balance-id="{{ balance.id }}" data-mode="display">
                         <td class="px-4 py-3">
-                            <span class="cell-description-display text-sm text-[#0d171b] dark:text-white">{{ balance.description }}</span>
-                            <input type="text" class="cell-description-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="{{ balance.description }}">
+                            <span class="cell-description-display block truncate text-sm text-[#0d171b] dark:text-white" title="{{ balance.description }}">{{ balance.description }}</span>
+                            <input type="text" size="1" class="cell-description-edit hidden inline-edit-input dark:text-white" value="{{ balance.description }}">
                         </td>
                         <td class="px-4 py-3">
-                            <span class="cell-date-display text-sm text-gray-600 dark:text-gray-400">{{ balance.date|date:"M d, Y" }}</span>
-                            <input type="date" class="cell-date-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="{{ balance.date|date:"Y-m-d" }}">
+                            <span class="cell-date-display block whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">{{ balance.date|date:"M d, Y" }}</span>
+                            <input type="date" class="cell-date-edit hidden inline-edit-input dark:bg-gray-800 dark:text-white" value="{{ balance.date|date:"Y-m-d" }}">
                         </td>
                         {% if mode == 'detailed' %}
                         <td class="px-4 py-3">
-                            <span class="cell-member-display text-sm text-gray-600 dark:text-gray-400" data-member-id="{{ balance.member.id|default_if_none:'' }}">{{ balance.member.user.username|default:"Family" }}</span>
-                            <select class="cell-member-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white">
+                            <span class="cell-member-display block truncate text-sm text-gray-600 dark:text-gray-400" data-member-id="{{ balance.member.id|default_if_none:'' }}" title="{{ balance.member.user.username|default:'Family' }}">{{ balance.member.user.username|default:"Family" }}</span>
+                            <select class="cell-member-edit hidden inline-edit-select dark:bg-gray-800 dark:text-white">
                                 {% for member in family_members %}
                                 <option value="{{ member.id }}" {% if balance.member.id == member.id %}selected{% endif %}>{{ member.user.username }}</option>
                                 {% endfor %}
@@ -91,8 +100,8 @@
                         </td>
                         {% endif %}
                         <td class="px-4 py-3 text-right">
-                            <span class="cell-amount-display text-sm text-green-600 dark:text-green-500 font-semibold">{{ currency_symbol }} {{ balance.amount|format_amount }}</span>
-                            <input type="text" inputmode="decimal" class="cell-amount-edit hidden w-full px-2 py-1 text-sm border rounded text-right dark:bg-gray-700 dark:text-white" value="{{ balance.amount.amount|format_amount }}">
+                            <span class="cell-amount-display block whitespace-nowrap text-sm text-green-600 dark:text-green-500 font-semibold">{{ currency_symbol }} {{ balance.amount|format_amount }}</span>
+                            <input type="text" inputmode="decimal" size="1" class="cell-amount-edit hidden inline-edit-input text-right dark:text-white" value="{{ balance.amount.amount|format_amount }}">
                         </td>
                         <td class="px-4 py-3 text-center">
                             <div class="actions-display flex justify-center space-x-2">
@@ -124,14 +133,14 @@
                     <!-- New Row Template (hidden by default) -->
                     <tr id="new-balance-template" data-balance-id="new" data-mode="edit" style="display: none;">
                         <td class="px-4 py-3">
-                            <input type="text" class="cell-description-edit w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" placeholder="{% trans 'Bank account name' %}">
+                            <input type="text" size="1" class="cell-description-edit inline-edit-input dark:text-white" placeholder="{% trans 'Bank account name' %}">
                         </td>
                         <td class="px-4 py-3">
-                            <input type="date" class="cell-date-edit w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="{{ start_date|date:"Y-m-d" }}">
+                            <input type="date" class="cell-date-edit inline-edit-input dark:bg-gray-800 dark:text-white" value="{{ start_date|date:"Y-m-d" }}">
                         </td>
                         {% if mode == 'detailed' %}
                         <td class="px-4 py-3">
-                            <select class="cell-member-edit w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white">
+                            <select class="cell-member-edit inline-edit-select dark:bg-gray-800 dark:text-white">
                                 {% for member in family_members %}
                                 <option value="{{ member.id }}">{{ member.user.username }}</option>
                                 {% endfor %}
@@ -139,7 +148,7 @@
                         </td>
                         {% endif %}
                         <td class="px-4 py-3 text-right">
-                            <input type="text" inputmode="decimal" class="cell-amount-edit w-full px-2 py-1 text-sm border rounded text-right dark:bg-gray-700 dark:text-white" value="0{{ decimal_separator }}00">
+                            <input type="text" inputmode="decimal" size="1" class="cell-amount-edit inline-edit-input text-right dark:text-white" value="0{{ decimal_separator }}00">
                         </td>
                         <td class="px-4 py-3 text-center">
                             <div class="actions-edit flex justify-center space-x-2">
@@ -333,8 +342,7 @@
 </style>
 
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external bank_reconciliation.js -->
-<script src="{% static 'finances/js/utils.js' %}?v=20261220-001" defer></script>
-<script src="{% static 'finances/js/calculator.js' %}?v=20260219-3" defer></script>
-<script src="{% static 'finances/js/bank_reconciliation.js' %}?v=20261202-001" defer></script>
+<script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
+<script src="{% static 'finances/js/bank_reconciliation.js' %}?v=20261223-001" defer></script>
 
 {% endblock %}

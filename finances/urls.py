@@ -127,6 +127,7 @@ urlpatterns = [
     path('api/amazon/connections/<int:connection_id>/submit-otp/', views.amazon_submit_otp_ajax, name='amazon_submit_otp_ajax'),
     path('api/amazon/connections/<int:connection_id>/test/', views.amazon_test_connection_ajax, name='amazon_test_connection_ajax'),
     path('api/amazon/connections/<int:connection_id>/sync/', views.amazon_sync_now_ajax, name='amazon_sync_now_ajax'),
+    path('api/amazon/sync-status/<str:task_id>/', views.amazon_sync_status_ajax, name='amazon_sync_status_ajax'),
     path('api/amazon/payment-mappings/save/', views.amazon_map_payment_ajax, name='amazon_map_payment_ajax'),
     path('api/amazon/rematch/', views.amazon_rematch_unmatched_ajax, name='amazon_rematch_unmatched_ajax'),
     path('api/amazon/queue/<int:item_id>/resolve/', views.amazon_resolve_queue_item_ajax, name='amazon_resolve_queue_item_ajax'),

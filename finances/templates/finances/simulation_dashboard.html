@@ -264,10 +264,18 @@
                         </button>
                     </div>
                 </div>
-                <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                <table class="table-fixed w-full divide-y divide-gray-200 dark:divide-gray-700">
+                    <colgroup>
+                        <col class="w-8">
+                        <col>
+                        <col class="w-[72px]">
+                        <col class="w-[108px]">
+                        <col class="w-[56px]">
+                        <col class="w-[72px]">
+                    </colgroup>
                     <thead>
                         <tr>
-                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400" style="width: 34px;"></th>
+                            <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400"></th>
                             <th class="px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Description" %}</th>
                             <th class="px-2 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Date" %}</th>
                             <th class="px-3 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Amount" %}</th>
@@ -290,29 +298,29 @@
                                 <span class="material-symbols-outlined text-gray-400 dark:text-gray-500 text-base cursor-grab active:cursor-grabbing">drag_indicator</span>
                             </td>
                             <td class="py-3 px-3 text-sm text-[#0d171b] dark:text-white">
-                                <div class="sim-cell-desc-display">
+                                <div class="sim-cell-desc-display truncate" title="{{ tx.description }}">
                                     <span>{{ tx.description }}</span>
                                     {% if tx.is_investment_withdrawal %}
                                     <span class="block mt-0.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">{% trans "Simulated Withdrawal" %}</span>
                                     {% endif %}
                                 </div>
                                 <div class="sim-cell-desc-edit hidden">
-                                    <input type="text" data-sim-field="description" value="{{ tx.description }}"
-                                        class="w-full border-b border-primary bg-transparent text-xs p-1 focus:outline-none">
+                                    <input type="text" size="1" data-sim-field="description" value="{{ tx.description }}"
+                                        class="inline-edit-input inline-edit-input-xs">
                                 </div>
                             </td>
                             <td class="py-3 px-2 text-xs text-gray-500 dark:text-gray-400 text-center">
-                                <div class="sim-cell-date-display">{{ tx.date|date:"d/m" }}</div>
-                                <div class="sim-cell-date-edit hidden">
-                                    <input type="date" data-sim-field="date" value="{{ tx.date|date:'Y-m-d' }}"
-                                        class="w-full border-b border-primary bg-transparent dark:text-white text-xs p-1 focus:outline-none">
+                                <div class="sim-cell-date-display whitespace-nowrap">{{ tx.date|date:"d/m" }}</div>
+                                <div class="sim-cell-date-edit hidden compact-date-wrap">
+                                    <input type="date" data-sim-field="date" value="{{ tx.date|date:'Y-m-d' }}" data-display-value="{{ tx.date|date:'d/m' }}"
+                                        class="compact-date-input">
                                 </div>
                             </td>
                             <td class="py-3 px-3 text-sm text-right {% if tx.realized %}text-green-600 dark:text-green-400{% else %}text-gray-400 dark:text-gray-500{% endif %} sim-amount-cell">
-                                <div class="sim-cell-amount-display">{{ currency_symbol }} {{ tx.amount|format_amount }}</div>
+                                <div class="sim-cell-amount-display whitespace-nowrap">{{ currency_symbol }} {{ tx.amount|format_amount }}</div>
                                 <div class="sim-cell-amount-edit hidden">
-                                    <input type="text" inputmode="decimal" data-sim-field="amount" value="{{ tx.amount|format_amount }}"
-                                        class="w-24 border-b border-primary bg-transparent text-xs text-right p-1 focus:outline-none">
+                                    <input type="text" inputmode="decimal" size="1" data-sim-field="amount" value="{{ tx.amount|format_amount }}"
+                                        class="inline-edit-input inline-edit-input-xs text-right">
                                 </div>
                             </td>
                             <td class="py-3 px-2 text-center">
@@ -342,16 +350,16 @@
                         <tr id="sim-new-income-row" data-tx-id="NEW" class="hidden bg-blue-50 dark:bg-blue-900/20">
                             <td class="px-2 py-3 text-center"></td>
                             <td class="py-3 px-3">
-                                <input type="text" data-sim-field="description" placeholder="{% trans 'Description' %}"
-                                    class="w-full border-b border-primary bg-transparent text-xs p-1 focus:outline-none">
+                                <input type="text" size="1" data-sim-field="description" placeholder="{% trans 'Description' %}"
+                                    class="inline-edit-input inline-edit-input-xs">
                             </td>
-                            <td class="py-3 px-2 text-center">
-                                <input type="date" data-sim-field="date" value="{{ today_date }}"
-                                    class="w-full border-b border-primary bg-transparent dark:text-white text-xs p-1 focus:outline-none">
+                            <td class="py-3 px-2 text-center compact-date-wrap">
+                                <input type="date" data-sim-field="date" value="{{ today_date }}" data-display-value="{{ today_date|slice:'8:10' }}/{{ today_date|slice:'5:7' }}"
+                                    class="compact-date-input">
                             </td>
                             <td class="py-3 px-3 text-right">
-                                <input type="text" inputmode="decimal" data-sim-field="amount" value="0{{ decimal_separator }}00"
-                                    class="w-24 border-b border-primary bg-transparent text-xs text-right p-1 focus:outline-none">
+                                <input type="text" inputmode="decimal" size="1" data-sim-field="amount" value="0{{ decimal_separator }}00"
+                                    class="inline-edit-input inline-edit-input-xs text-right">
                             </td>
                             <td class="py-3 px-2 text-center">
                                 <button type="button" data-sim-action="toggle-new-income-realized" data-realized="false"
@@ -598,5 +606,5 @@
 }</script>
 <script src="{% static 'finances/js/chart.umd.min.js' %}" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/simulation_dashboard.js' %}?v=20261222-002" defer></script>
+<script src="{% static 'finances/js/simulation_dashboard.js' %}?v=20261223-001" defer></script>
 {% endblock extra_js %}

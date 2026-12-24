@@ -221,7 +221,7 @@ def get_next_bill_start(period_start_date):
     return date(year, month + 1, 1)
 
 
-def get_card_next_bill_transactions(card, period_start_date, pool_txs=None, cycle_start=_UNSET):
+def get_card_next_bill_transactions(card, period_start_date, pool_txs=None, cycle_start=_UNSET, next_copy_exists=None):
     """Post-closing transactions staged for the next bill before next period opens."""
     copy = resolve_card_copy(card, period_start_date)
     if copy is None:
@@ -232,7 +232,9 @@ def get_card_next_bill_transactions(card, period_start_date, pool_txs=None, cycl
     due_day = getattr(copy, 'due_day', None)
     if due_day is None:
         return []
-    if has_next_period_card_copy(copy, period_start_date):
+    if next_copy_exists is None:
+        next_copy_exists = has_next_period_card_copy(copy, period_start_date)
+    if next_copy_exists:
         return []
 
     target_bill_month = get_cycle_bill_month(due_day, period_start_date)
@@ -267,7 +269,11 @@ def get_card_next_bill_total(card, period_start_date, pool_txs=None, cycle_start
         return None
     total = Decimal('0.00')
     for transaction in get_card_next_bill_transactions(
-        copy, period_start_date, pool_txs=pool_txs, cycle_start=resolved_cycle_start
+        copy,
+        period_start_date,
+        pool_txs=pool_txs,
+        cycle_start=resolved_cycle_start,
+        next_copy_exists=False,
     ):
         total += transaction.amount.amount
     return total.quantize(Decimal('0.01'))
@@ -323,6 +329,13 @@ def get_group_next_bill_total(group, period_start_date):
 
 def get_card_cycle_start(family):
     """First period of the per-cycle model, or None (all periods cycle)."""
+    from django.core.exceptions import ObjectDoesNotExist
+    try:
+        config = family.configuration
+        if config is not None:
+            return config.card_cycle_start
+    except ObjectDoesNotExist:
+        return None
     from finances.models import FamilyConfiguration
     return FamilyConfiguration.objects.filter(family=family).values_list(
         'card_cycle_start', flat=True).first()
@@ -516,9 +529,18 @@ def get_payment_amount(family, payment, pool_txs=None, cycle_start=_UNSET):
 
 def _bill_label(family, period_start_date):
     """Short human label of a bill (its period)."""
-    from finances.models import FamilyConfiguration
-    period_type = FamilyConfiguration.objects.filter(family=family).values_list(
-        'period_type', flat=True).first() or 'M'
+    from django.core.exceptions import ObjectDoesNotExist
+    period_type = None
+    try:
+        config = family.configuration
+        if config is not None:
+            period_type = config.period_type
+    except ObjectDoesNotExist:
+        period_type = 'M'
+    if period_type is None:
+        from finances.models import FamilyConfiguration
+        period_type = FamilyConfiguration.objects.filter(family=family).values_list(
+            'period_type', flat=True).first() or 'M'
     if period_type == 'M':
         return period_start_date.strftime('%m/%Y')
     return period_start_date.strftime('%d/%m/%Y')
@@ -800,7 +822,7 @@ def build_card_cycle_context(card, family, period_start_date, pool_txs=None, cyc
     }
 
 
-def get_card_expense_totals(family, period_start_date, currency=None, period_end_date=None):
+def get_card_expense_totals(family, period_start_date, currency=None, period_end_date=None, pool_cache=None, cycle_start=_UNSET):
     """Card amounts of a per-cycle period: (paid_total, expected_total).
 
     paid_total: current totals of every bill paid in this period.
@@ -817,8 +839,8 @@ def get_card_expense_totals(family, period_start_date, currency=None, period_end
     from collections import defaultdict
     from finances.models import CreditCardBillPayment
     zero = Decimal('0.00')
-    cycle_start = get_card_cycle_start(family)
-    if cycle_start is not None and period_start_date < cycle_start:
+    resolved_cycle_start = _resolve_cycle_start(family, cycle_start)
+    if resolved_cycle_start is not None and period_start_date < resolved_cycle_start:
         return zero, zero
 
     if period_end_date is None:
@@ -827,21 +849,27 @@ def get_card_expense_totals(family, period_start_date, currency=None, period_end
             family, period_start_date.isoformat()
         )
 
-    payments = CreditCardBillPayment.objects.filter(
-        family=family, paid_in_period=period_start_date)
+    all_payments_qs = CreditCardBillPayment.objects.filter(family=family)
     cards = FlowGroup.objects.filter(
         family=family, period_start_date=period_start_date,
         is_credit_card=True, linked_card__isnull=True)
     if currency:
         from finances.utils.currency_utils import flowgroup_currency_q
-        payments = payments.filter(flowgroup_currency_q(family, currency))
+        all_payments_qs = all_payments_qs.filter(flowgroup_currency_q(family, currency))
         cards = cards.filter(flowgroup_currency_q(family, currency))
 
-    pool_cache = {}
+    all_payments_map = {}
+    period_payments = []
+    for p in all_payments_qs:
+        all_payments_map[(p.card_name, p.currency, p.bill_month)] = p
+        if p.paid_in_period == period_start_date:
+            period_payments.append(p)
+
+    shared_pool_cache = pool_cache if pool_cache is not None else {}
 
     def _pool_for_key(card_name, card_currency, card_obj=None):
         key = (card_name, card_currency)
-        if key not in pool_cache:
+        if key not in shared_pool_cache:
             target = card_obj or FlowGroup.objects.filter(
                 family=family,
                 name=card_name,
@@ -849,21 +877,21 @@ def get_card_expense_totals(family, period_start_date, currency=None, period_end
                 is_credit_card=True,
                 linked_card__isnull=True,
             ).first()
-            pool_cache[key] = (
-                _get_cycle_pool_transactions(target, cycle_start=cycle_start)
+            shared_pool_cache[key] = (
+                _get_cycle_pool_transactions(target, cycle_start=resolved_cycle_start)
                 if target is not None else []
             )
-        return pool_cache[key]
+        return shared_pool_cache[key]
 
     paid_total = zero
     paid_by_card = defaultdict(lambda: zero)
     paid_card_keys = set()
-    for payment in payments:
+    for payment in period_payments:
         key = (payment.card_name, payment.currency)
         amt = get_payment_amount(
             family, payment,
             pool_txs=_pool_for_key(payment.card_name, payment.currency),
-            cycle_start=cycle_start,
+            cycle_start=resolved_cycle_start,
         )
         paid_total += amt
         paid_by_card[key] += amt
@@ -895,29 +923,28 @@ def get_card_expense_totals(family, period_start_date, currency=None, period_end
         card_pool_txs = _pool_for_key(card.name, card_currency, card_obj=card)
         previous = get_card_identity_copies(card).filter(
             period_start_date__lt=period_start_date)
-        if cycle_start is not None:
-            previous = previous.filter(period_start_date__gte=cycle_start)
+        if resolved_cycle_start is not None:
+            previous = previous.filter(period_start_date__gte=resolved_cycle_start)
         previous = previous.order_by('-period_start_date').first()
 
         unpaid_prev = zero
-        if previous is not None and get_card_bill_payment(
-                family, card, previous.period_start_date) is None:
+        if previous is not None and (card.name, card_currency, previous.period_start_date) not in all_payments_map:
             unpaid_prev = get_card_bill_total(
                 previous, previous.period_start_date,
-                pool_txs=card_pool_txs, cycle_start=cycle_start,
+                pool_txs=card_pool_txs, cycle_start=resolved_cycle_start,
             )
-        elif previous is None and cycle_start is not None and period_start_date == cycle_start:
+        elif previous is None and resolved_cycle_start is not None and period_start_date == resolved_cycle_start:
             for sec in get_card_legacy_migration_sections(
-                card, period_start_date, pool_txs=card_pool_txs, cycle_start=cycle_start
+                card, period_start_date, pool_txs=card_pool_txs, cycle_start=resolved_cycle_start
             ):
-                if get_card_bill_payment(family, card, sec['bill_month']) is None:
+                if (card.name, card_currency, sec['bill_month']) not in all_payments_map:
                     unpaid_prev += sec['total']
 
         if unpaid_prev > zero:
             expected_total += unpaid_prev
-        elif get_card_bill_payment(family, card, period_start_date) is None:
+        elif (card.name, card_currency, period_start_date) not in all_payments_map:
             expected_total += get_card_bill_total(
-                card, period_start_date, pool_txs=card_pool_txs, cycle_start=cycle_start
+                card, period_start_date, pool_txs=card_pool_txs, cycle_start=resolved_cycle_start
             )
 
     for leftover in paid_by_card.values():

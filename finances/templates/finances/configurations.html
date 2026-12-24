@@ -41,7 +41,7 @@
      data-i18n-error-adding-member="{% trans 'Error adding member. Please try again.' %}"
 ></div>
 
-<main class="p-6 md:p-10 lg:p-12">
+<div class="p-6 md:p-10 lg:p-12">
     <div class="max-w-4xl mx-auto">
         <h1 class="text-[#0d171b] dark:text-white text-2xl font-bold tracking-[-0.015em] mb-8">{% trans "Application Settings" %}</h1>
 
@@ -50,7 +50,7 @@
             <div class="border-b border-gray-200 dark:border-gray-700">
                 <nav class="-mb-px flex space-x-8">
                     <button data-tab="configuration"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'configuration' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">settings</span>
                             {% trans "Configuration" %}
@@ -58,7 +58,7 @@
                     </button>
 
                     <button data-tab="members"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'members' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">group</span>
                             {% trans "Members" %}
@@ -67,7 +67,7 @@
 
                     {% if is_admin or is_parent %}
                     <button data-tab="amazon"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'amazon' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">shopping_bag</span>
                             {% trans "Amazon" %}
@@ -78,7 +78,7 @@
 
                     {% if is_admin %}
                     <button data-tab="backup"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'backup' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">backup</span>
                             {% trans "Backup & Restore" %}
@@ -86,7 +86,7 @@
                     </button>
 
                     <button data-tab="updates"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'updates' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">cloud_sync</span>
                             {% trans "Updates" %}
@@ -97,7 +97,7 @@
             </div>
             
             <!-- Configuration Tab -->
-            <div data-tab-content="configuration" class="mt-6 hidden">
+            <div data-tab-content="configuration" class="mt-6{% if tab != 'configuration' %} hidden{% endif %}">
                 {% if is_child %}
                 <!-- Child User Restriction Message -->
                 <div class="bg-amber-50 dark:bg-amber-900/20 border-l-4 border-amber-500 p-6 rounded-lg">
@@ -186,7 +186,7 @@
             </div>
 
             <!-- Members Tab -->
-            <div data-tab-content="members" class="mt-6 hidden">
+            <div data-tab-content="members" class="mt-6{% if tab != 'members' %} hidden{% endif %}">
                 {% if is_admin or is_parent %}
                 <div class="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm mb-10 border border-primary/20">
                     <h2 class="text-xl font-bold text-[#0d171b] dark:text-white mb-4">{% trans "Add New Member" %}</h2>
@@ -359,7 +359,7 @@
 
                                     {% if is_admin or is_parent %}
                     <button data-tab="amazon"
-                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors">
+                            class="tab-button border-b-2 py-4 px-1 text-sm font-medium transition-colors {% if tab == 'amazon' %}border-primary text-primary{% else %}border-transparent text-gray-500 dark:text-gray-400{% endif %}">
                         <span class="flex items-center gap-2">
                             <span class="material-symbols-outlined text-lg">shopping_bag</span>
                             {% trans "Amazon" %}
@@ -471,7 +471,7 @@
 
             <!-- Backup & Restore Tab -->
             {% if is_admin %}
-            <div data-tab-content="backup" class="mt-6 space-y-6 hidden">
+            <div data-tab-content="backup" class="mt-6 space-y-6{% if tab != 'backup' %} hidden{% endif %}">
                 <!-- Database Backup Section -->
                 <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
                     <div class="p-6">
@@ -556,7 +556,7 @@
 
             <!-- Updates Tab -->
             {% if is_admin %}
-            <div data-tab-content="updates" class="mt-6 space-y-6 hidden">
+            <div data-tab-content="updates" class="mt-6 space-y-6{% if tab != 'updates' %} hidden{% endif %}">
                 <!-- Current Version Info -->
                 <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
                     <div class="p-6">
@@ -625,7 +625,7 @@
 
             <!-- Experimental Amazon Integration Tab (v1.9.0) -->
             {% if is_admin or is_parent %}
-            <div data-tab-content="amazon" class="mt-6 hidden space-y-6">
+            <div data-tab-content="amazon" class="mt-6 space-y-6{% if tab != 'amazon' %} hidden{% endif %}">
                 <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm p-6 space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-4">
                         <div>
@@ -767,7 +767,7 @@
             {% endif %}
         </div>
     </div>
-</main>
+</div>
 
             <!-- Include Period Change Confirmation Modal -->
 {% include "finances/period_change_confirmation_modal.html" %}
@@ -775,7 +775,7 @@
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external configurations.js -->
 <script src="{% static 'finances/js/configurations.js' %}?v=20251231-001" defer></script>
 {% if is_admin or is_parent %}
-<script src="{% static 'finances/js/amazon_sync.js' %}?v=20261221-005" defer></script>
+<script src="{% static 'finances/js/amazon_sync.js' %}?v=20261223-002" defer></script>
 {% endif %}
 
 {% endblock content %}

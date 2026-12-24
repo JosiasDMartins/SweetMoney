@@ -13,24 +13,19 @@ class WebSocketManager {
         this.connectionStatusCallbacks = [];
         this.isIntentionallyClosed = false;
         this.pingInterval = null;
+        this.registerNotificationHandlers();
     }
 
     connect() {
         // Determine protocol (ws:// or wss://)
         const wsProtocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
 
-        // Extract hostname without port
-        const hostname = window.location.hostname;
-
-        // Build WebSocket URL
-        let wsUrl;
-        if (hostname === 'localhost' || hostname === '127.0.0.1') {
-            // Development: connect directly to Daphne port
-            wsUrl = wsProtocol + hostname + ':8000/ws/updates/';
-        } else {
-            // Production: use same host (requires reverse proxy configuration)
-            wsUrl = wsProtocol + window.location.host + '/ws/updates/';
-        }
+        // Always use the same origin (host + port) the page was served from.
+        // Django Channels (Daphne) serves HTTP and WebSocket on the same port,
+        // both in development and in production. A different origin would be
+        // blocked by the CSP directive connect-src 'self' anyway, and would
+        // silently break every real-time update (issue #41).
+        const wsUrl = wsProtocol + window.location.host + '/ws/updates/';
 
         console.log('[WebSocket] Connecting to:', wsUrl);
 
@@ -41,6 +36,26 @@ class WebSocketManager {
             console.error('[WebSocket] Connection error:', error);
             this.scheduleReconnect();
         }
+    }
+
+    registerNotificationHandlers() {
+        // Register handlers for notification events
+        // These dispatch 'realtime:notification' DOM event that notifications.js listens for
+        this.registerHandler('notification_created', (data) => {
+            console.log('[WebSocket] Notification created:', data);
+            document.dispatchEvent(new CustomEvent('realtime:notification', {
+                detail: { type: 'created', data: data }
+            }));
+        });
+
+        this.registerHandler('notification_removed', (data) => {
+            console.log('[WebSocket] Notification removed:', data);
+            document.dispatchEvent(new CustomEvent('realtime:notification', {
+                detail: { type: 'removed', data: data }
+            }));
+        });
+
+        console.log('[WebSocket] Notification handlers registered');
     }
 
     setupEventHandlers() {
@@ -77,8 +92,8 @@ class WebSocketManager {
             }
         };
 
-        this.socket.onerror = (error) => {
-            console.error('[WebSocket] Error:', error);
+        this.socket.onerror = () => {
+            console.error('[WebSocket] Error: Connection error occurred');
             this.notifyConnectionStatus('error');
         };
     }
@@ -110,10 +125,13 @@ class WebSocketManager {
         }
 
         this.reconnectAttempts++;
-        const delay = Math.min(
+        const baseDelay = Math.min(
             this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1),
             this.maxReconnectDelay
         );
+        // Add +-25% jitter to prevent synchronized reconnect storms
+        const jitter = baseDelay * (0.75 + Math.random() * 0.5);
+        const delay = Math.round(jitter);
 
         console.log(`[WebSocket] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
 

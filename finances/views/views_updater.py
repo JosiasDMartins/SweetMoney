@@ -33,16 +33,8 @@ from ..docker_utils import create_reload_flag, create_requirements_flag, create_
 
 
 def get_db_version():
-    db_version = None
-    try:
-        db_version = SystemVersion.get_current_version()
-    except (OperationalError, ProgrammingError):
-        pass
-        
-    if db_version is None or db_version == '' or db_version.strip() == '':
-        db_version = "0.0.0"
-    
-    return db_version
+    from ..middleware import get_cached_db_version
+    return get_cached_db_version()
 
 def check_for_updates(request):
     """
@@ -57,27 +49,28 @@ def check_for_updates(request):
         is_admin = member and member.role == 'ADMIN'
 
     target_version = VERSION
+    db_version = get_db_version()
 
     if settings.DEBUG:
-        print(f"[CHECK_UPDATES] DB: {get_db_version()}, Code: {target_version}, User: {request.user.username}, Is Admin: {is_admin}")
+        print(f"[CHECK_UPDATES] DB: {db_version}, Code: {target_version}, User: {request.user.username}, Is Admin: {is_admin}")
 
     # Verifica atualizações locais primeiro
     local_update_needed = False
     if not SKIP_LOCAL_UPDATE:
         try:
-            local_update_needed = needs_update(get_db_version(), target_version)
+            local_update_needed = needs_update(db_version, target_version)
         except ValueError:
             local_update_needed = True
 
     if local_update_needed:
-        local_scripts = get_available_update_scripts(get_db_version(), target_version)
+        local_scripts = get_available_update_scripts(db_version, target_version)
         if settings.DEBUG:
             print(f"[CHECK_UPDATES] Local update needed. Scripts: {len(local_scripts)}")
 
         return JsonResponse({
             'needs_update': True,
             'update_type': 'local',
-            'current_version': get_db_version(),
+            'current_version': db_version,
             'target_version': target_version,
             'has_scripts': len(local_scripts) > 0,
             'update_scripts': local_scripts,

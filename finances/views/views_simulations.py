@@ -636,11 +636,24 @@ def reorder_simulation_items_ajax(request, sim_id):
     try:
         data = json.loads(request.body)
         item_ids = data.get('item_ids') or []
-        for index, raw_id in enumerate(item_ids):
-            SimulationTransaction.objects.filter(
-                id=raw_id,
+        txs_by_id = {
+            t.id: t for t in SimulationTransaction.objects.filter(
+                id__in=item_ids,
                 flow_group__simulation=simulation,
-            ).update(order=index)
+            )
+        }
+        to_update = []
+        for index, raw_id in enumerate(item_ids):
+            try:
+                tx_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            tx = txs_by_id.get(tx_id)
+            if tx is not None and tx.order != index:
+                tx.order = index
+                to_update.append(tx)
+        if to_update:
+            SimulationTransaction.objects.bulk_update(to_update, ['order'])
         _touch_simulation(simulation)
         return JsonResponse({'status': 'success'})
     except Exception as e:
@@ -662,11 +675,24 @@ def reorder_simulation_groups_ajax(request, sim_id):
     try:
         data = json.loads(request.body)
         group_ids = data.get('group_ids') or []
-        for index, raw_id in enumerate(group_ids):
-            SimulationFlowGroup.objects.filter(
-                id=raw_id,
+        groups_by_id = {
+            g.id: g for g in SimulationFlowGroup.objects.filter(
+                id__in=group_ids,
                 simulation=simulation,
-            ).update(order=index)
+            )
+        }
+        to_update = []
+        for index, raw_id in enumerate(group_ids):
+            try:
+                gid = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            group = groups_by_id.get(gid)
+            if group is not None and group.order != index:
+                group.order = index
+                to_update.append(group)
+        if to_update:
+            SimulationFlowGroup.objects.bulk_update(to_update, ['order'])
         _touch_simulation(simulation)
         return JsonResponse({'status': 'success'})
     except Exception as e:

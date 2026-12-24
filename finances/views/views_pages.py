@@ -55,16 +55,17 @@ from .views_utils import (
 )
 
 
-def build_credit_cards_context(family, start_date, member_role, currency=None):
+def build_credit_cards_context(family, start_date, member_role, currency=None, pool_cache=None, cycle_start=None):
     """Builds the Credit Cards box data for the dashboard (cards + bill totals)."""
     from ..models import FlowGroup
     from ..utils.credit_card_utils import (
-        _get_cycle_pool_transactions, build_card_cycle_context,
-        get_card_bill_total, get_card_cycle_start,
+        _card_currency_code, _get_cycle_pool_transactions,
+        build_card_cycle_context, get_card_bill_total, get_card_cycle_start,
         get_card_next_bill_total, is_card_bill_overdue,
     )
 
-    cycle_start = get_card_cycle_start(family)
+    if cycle_start is None:
+        cycle_start = get_card_cycle_start(family)
     card_mode = 'cycle' if (cycle_start is None or start_date >= cycle_start) else 'legacy'
     if card_mode != 'cycle':
         return {
@@ -99,8 +100,13 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
     ):
         amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
 
+    shared_pool_cache = pool_cache if pool_cache is not None else {}
+
     for card in cards_qs:
-        pool_txs = _get_cycle_pool_transactions(card, cycle_start=cycle_start)
+        card_key = (card.name, _card_currency_code(card))
+        if card_key not in shared_pool_cache:
+            shared_pool_cache[card_key] = _get_cycle_pool_transactions(card, cycle_start=cycle_start)
+        pool_txs = shared_pool_cache[card_key]
         bill_total = get_card_bill_total(
             card, start_date, pool_txs=pool_txs, cycle_start=cycle_start
         )
@@ -141,7 +147,7 @@ def build_credit_cards_context(family, start_date, member_role, currency=None):
 
 @login_required
 def dashboard_view(request):
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         # If there's no family, it could be a newly logged-in user after a restore
         # or an error. Redirecting to setup can be dangerous if a family already exists
@@ -250,12 +256,8 @@ def dashboard_view(request):
         group.linked_card_name = group.linked_card.name if group.linked_card_id else None
 
         if group.is_kids_group and member_role_for_period in ['ADMIN', 'PARENT']:
-            # Sum ALL transactions for this FlowGroup, regardless of date
-            child_exp = Transaction.objects.filter(
-                flow_group=group
-            ).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-
-            group.child_expenses = money_to_decimal(child_exp)
+            # Reuse the already-annotated total_estimated instead of running a query per kids group
+            group.child_expenses = money_to_decimal(group._raw_total_estimated)
 
             group.is_child_group = False
             if group.owner_id:
@@ -293,16 +295,22 @@ def dashboard_view(request):
 
     expense_groups = accessible_expense_list + display_only_expense_list
 
-    # Reuse already-fetched expense groups when card containers weren't excluded
-    # (in legacy mode or CHILD view, dashboard_view already includes every group).
-    precomputed = (
-        (accessible_expense_list, display_only_expense_list)
-        if (member_role_for_period == 'CHILD' or card_mode != 'cycle')
-        else None
-    )
+    # Share a single cycle_start and credit card pool cache across every dashboard calculation
+    # (prevents 4x redundant historical credit-card scans per page load).
+    from ..utils.credit_card_utils import get_card_cycle_start
+    cycle_start = get_card_cycle_start(family)
+    card_pool_cache = {}
+
+    # Always reuse already-fetched expense groups: in Cycle Mode, get_balance_summary
+    # ignores is_credit_card groups anyway and adds expected/paid card totals separately.
+    precomputed = (accessible_expense_list, display_only_expense_list)
     balance_data = get_balance_summary(
         family, current_member, family_members, start_date, end_date,
-        currency=active_currency, precomputed_expense_groups=precomputed,
+        currency=active_currency,
+        precomputed_expense_groups=precomputed,
+        member_role_for_period=member_role_for_period,
+        card_pool_cache=card_pool_cache,
+        cycle_start=cycle_start,
     )
 
     summary_totals = balance_data['summary_totals']
@@ -332,12 +340,26 @@ def dashboard_view(request):
     actual_current_start, _, _ = get_current_period_dates(family, None)
     available_periods = get_available_periods(family)
     periods_history = get_periods_history(
-        family, actual_current_start, currency=active_currency, available_periods=available_periods
+        family, actual_current_start, currency=active_currency,
+        available_periods=available_periods,
+        card_pool_cache=card_pool_cache, cycle_start=cycle_start,
     )
-    ytd_metrics = get_year_to_date_metrics(family, end_date, current_member, currency=active_currency)
+    ytd_metrics = get_year_to_date_metrics(
+        family, end_date, current_member, currency=active_currency,
+        card_pool_cache=card_pool_cache, cycle_start=cycle_start,
+    )
 
     # Credit Cards box (v1.7.2): cards + current bill totals
-    credit_cards_data = build_credit_cards_context(family, start_date, member_role_for_period, currency=active_currency)
+    credit_cards_data = build_credit_cards_context(
+        family, start_date, member_role_for_period, currency=active_currency,
+        pool_cache=card_pool_cache, cycle_start=cycle_start,
+    )
+
+    # Server-render highest expense for instant initial Dashboard paint (no $ 0.00 flash)
+    highest_expense_amount = max(
+        (g.total_spent for g in expense_groups),
+        default=Decimal('0.00')
+    )
 
     context = {
         'start_date': start_date,
@@ -351,6 +373,7 @@ def dashboard_view(request):
         'member_role_for_period': member_role_for_period,
         'today_date': default_date.strftime('%Y-%m-%d'),
         'summary_totals': summary_totals,
+        'highest_expense_amount': highest_expense_amount,
         'child_can_create_groups': child_can_create_groups,
         'kids_income_entries': context_kids_income if member_role_for_period == 'CHILD' else [],
         'children_manual_income': children_manual_income if member_role_for_period in ['ADMIN', 'PARENT'] else {},
@@ -425,11 +448,13 @@ def configuration_view(request):
             print(f"[DEBUG PERIOD]  Is AJAX: {request.headers.get('x-requested-with') == 'XMLHttpRequest'}")
 
         form = FamilyConfigurationForm(request.POST, instance=config)
-        print(f"[DEBUG PERIOD] [configuration_view] Form is_valid: {form.is_valid()}")
-        if not form.is_valid():
-            print(f"[DEBUG PERIOD] [configuration_view] Form errors: {form.errors}")
+        form_valid = form.is_valid()
+        if debug_enabled:
+            print(f"[DEBUG PERIOD] [configuration_view] Form is_valid: {form_valid}")
+            if not form_valid:
+                print(f"[DEBUG PERIOD] [configuration_view] Form errors: {form.errors}")
 
-        if form.is_valid():
+        if form_valid:
             new_config = form.cleaned_data
 
             # Only admin can change period configuration
@@ -455,14 +480,16 @@ def configuration_view(request):
             # Check if this is a confirmed period change (from modal)
             period_change_confirmed = request.POST.get('confirm_period_change') == 'true'
 
-            print(f"[DEBUG PERIOD] [configuration_view] Form valid, checking changes:")
-            print(f"[DEBUG PERIOD]   old_config period_type: {old_config['period_type']}")
-            print(f"[DEBUG PERIOD]   new_config period_type: {new_config['period_type']}")
-            print(f"[DEBUG PERIOD]   config_changed: {config_changed}")
-            print(f"[DEBUG PERIOD]   period_change_confirmed: {period_change_confirmed}")
+            if debug_enabled:
+                print(f"[DEBUG PERIOD] [configuration_view] Form valid, checking changes:")
+                print(f"[DEBUG PERIOD]   old_config period_type: {old_config['period_type']}")
+                print(f"[DEBUG PERIOD]   new_config period_type: {new_config['period_type']}")
+                print(f"[DEBUG PERIOD]   config_changed: {config_changed}")
+                print(f"[DEBUG PERIOD]   period_change_confirmed: {period_change_confirmed}")
 
             if config_changed:
-                print(f"[DEBUG PERIOD] [configuration_view] Config changed, calling check_period_change_impact")
+                if debug_enabled:
+                    print(f"[DEBUG PERIOD] [configuration_view] Config changed, calling check_period_change_impact")
 
                 # Call check_period_change_impact with correct parameters
                 # CRITICAL: Pass old values from old_config captured at view start
@@ -477,7 +504,8 @@ def configuration_view(request):
                     old_base_date=old_config['base_date']
                 )
 
-                print(f"[DEBUG PERIOD] [configuration_view] Impact result: requires_close={impact['requires_close']}")
+                if debug_enabled:
+                    print(f"[DEBUG PERIOD] [configuration_view] Impact result: requires_close={impact['requires_close']}")
 
                 if impact['requires_close']:
                     # STEP 1: If NOT confirmed yet, return modal data as JSON
@@ -626,6 +654,8 @@ def configuration_view(request):
                             'balances': updated_balances
                         }
                     )
+                from ..utils.metrics_cache import bump_family_version
+                bump_family_version(family.id)
             
             # Nota: O código original tinha uma lógica complexa de atualização de Money
             # A lógica acima (atualizando _currency) é como o django-money *deveria* funcionar
@@ -689,6 +719,15 @@ def configuration_view(request):
             ).order_by('currency', 'name')
         )
 
+    allowed_tabs = ['configuration', 'members']
+    if current_member.role in ('ADMIN', 'PARENT'):
+        allowed_tabs.append('amazon')
+    if current_member.role == 'ADMIN':
+        allowed_tabs.extend(['backup', 'updates'])
+    active_tab = request.GET.get('tab', 'configuration')
+    if active_tab not in allowed_tabs:
+        active_tab = 'configuration'
+
     context = {
         'form': form,
         'family': family,
@@ -706,7 +745,7 @@ def configuration_view(request):
         'available_periods': available_periods,
         'current_period_label': current_period_label,
         'is_current_period': is_current_period,
-        'tab': request.GET.get('tab', 'configuration'),
+        'tab': active_tab,
         'VERSION': VERSION,
         'app_version': VERSION,
     }
@@ -758,7 +797,7 @@ def bank_reconciliation_view(request):
         family=family,
         period_start_date=start_date,
         amount_currency=active_currency
-    ).order_by('member', '-date')
+    ).select_related('member__user').order_by('member', '-date')
     
     # These transaction querysets are still needed for the detailed mode filtering by member.
     # Sum ALL transactions for FlowGroups in this period, regardless of transaction date
@@ -805,47 +844,35 @@ def bank_reconciliation_view(request):
             'has_warning': has_warning,
         }
     else:
-        # Modo 'detailed'
+        # Modo 'detailed' — 3 grouped SQL queries instead of 3N per-member queries
+        inc_by_member = {
+            row['member_id']: money_to_decimal(row['total'])
+            for row in income_transactions.values('member_id').annotate(total=Sum('amount'))
+        }
+        exp_by_member = {
+            row['member_id']: money_to_decimal(row['total'])
+            for row in expense_transactions.values('member_id').annotate(total=Sum('amount'))
+        }
+        bank_by_member = {
+            row['member_id']: money_to_decimal(row['total'])
+            for row in bank_balances.values('member_id').annotate(total=Sum('amount'))
+        }
+
         members_data = []
         for member in family_members:
             # Ignorar usuários Admin e Child no modo detalhado
             if member.role in ['ADMIN', 'CHILD']:
                 continue
 
-            mem_inc = income_transactions.filter(member=member).aggregate(total=Sum('amount'))['total']
-            mem_exp = expense_transactions.filter(member=member).aggregate(total=Sum('amount'))['total']
-
-            # Convert Money objects to Decimal
-            if mem_inc is None:
-                member_income = Decimal('0.00')
-            elif hasattr(mem_inc, 'amount'):
-                member_income = Decimal(str(mem_inc.amount))
-            else:
-                member_income = Decimal(str(mem_inc))
-
-            if mem_exp is None:
-                member_expenses = Decimal('0.00')
-            elif hasattr(mem_exp, 'amount'):
-                member_expenses = Decimal(str(mem_exp.amount))
-            else:
-                member_expenses = Decimal(str(mem_exp))
-            
+            member_income = inc_by_member.get(member.id, Decimal('0.00'))
+            member_expenses = exp_by_member.get(member.id, Decimal('0.00'))
             member_calculated_balance = member_income - member_expenses
-            
-            mem_bank = bank_balances.filter(member=member).aggregate(total=Sum('amount'))['total']
+            member_bank_balance = bank_by_member.get(member.id, Decimal('0.00'))
 
-            # Convert Money object to Decimal
-            if mem_bank is None:
-                member_bank_balance = Decimal('0.00')
-            elif hasattr(mem_bank, 'amount'):
-                member_bank_balance = Decimal(str(mem_bank.amount))
-            else:
-                member_bank_balance = Decimal(str(mem_bank))
-            
             member_discrepancy = member_bank_balance - member_calculated_balance
             member_discrepancy_percentage, member_has_warning = compute_discrepancy_percentage(
                 member_discrepancy, member_calculated_balance, tolerance)
-            
+
             members_data.append({
                 'member': member,
                 'income': member_income.quantize(Decimal('0.01'), rounding=ROUND_DOWN),
@@ -1276,8 +1303,12 @@ def edit_flow_group_view(request, group_id):
             else:
                 card_edit_default_date = closing_date.isoformat()
 
-        bill_all = get_card_bill_transactions(group, start_date)
-        next_all = get_card_next_bill_transactions(group, start_date)
+        from ..utils.credit_card_utils import _get_cycle_pool_transactions, get_card_cycle_start
+        card_cycle_start = get_card_cycle_start(family)
+        card_pool_txs = _get_cycle_pool_transactions(group, cycle_start=card_cycle_start)
+
+        bill_all = get_card_bill_transactions(group, start_date, pool_txs=card_pool_txs, cycle_start=card_cycle_start)
+        next_all = get_card_next_bill_transactions(group, start_date, pool_txs=card_pool_txs, cycle_start=card_cycle_start)
         current_direct_txs = sorted(
             [t for t in bill_all if t.flow_group.linked_card_id is None],
             key=lambda t: (t.order, -t.date.toordinal(), t.id),
@@ -1298,15 +1329,11 @@ def edit_flow_group_view(request, group_id):
             Decimal('0.00'),
         )
     else:
-        transactions = transactions_qs
-        total_est = transactions.aggregate(
-            total=Sum('amount')
-        )['total'] or Decimal('0.00')
-        total_real = transactions.filter(realized=True).aggregate(
-            total=Sum('amount')
-        )['total'] or Decimal('0.00')
-        total_estimated = money_to_decimal(total_est)
-        total_realized = money_to_decimal(total_real)
+        card_pool_txs = None
+        card_cycle_start = None
+        transactions = list(transactions_qs)
+        total_estimated = sum((money_to_decimal(t.amount) for t in transactions), Decimal('0.00'))
+        total_realized = sum((money_to_decimal(t.amount) for t in transactions if t.realized), Decimal('0.00'))
 
     if is_card_view:
         if bill_all is not None:
@@ -1366,7 +1393,9 @@ def edit_flow_group_view(request, group_id):
             )
             _append_linked(next_transactions, 'next')
 
-        for sec in get_card_legacy_migration_sections(group, start_date):
+        for sec in get_card_legacy_migration_sections(
+            group, start_date, pool_txs=card_pool_txs, cycle_start=card_cycle_start
+        ):
             legacy_migration_sections.append({
                 'bill_month': sec['bill_month'],
                 'bill_label': sec['bill_label'],
@@ -1385,7 +1414,9 @@ def edit_flow_group_view(request, group_id):
     card_cycle = None
     if is_card_view:
         from ..utils.credit_card_utils import build_card_cycle_context
-        card_cycle = build_card_cycle_context(group, family, start_date)
+        card_cycle = build_card_cycle_context(
+            group, family, start_date, pool_txs=card_pool_txs, cycle_start=card_cycle_start
+        )
 
     is_bill_locked = is_card_bill_locked(group, family, start_date, card_cycle=card_cycle)
 
@@ -1738,24 +1769,35 @@ def investments_view(request):
     start_date, end_date, _unused = get_current_period_dates(family, query_period)
     active_currency = get_active_currency(request, family)
 
-    investments = Investment.objects.filter(family=family).order_by('name')
+    from collections import defaultdict
+    from ..models import InvestmentAvailableBalance
+    investments = list(Investment.objects.filter(family=family).order_by('name'))
+    totals_by_currency = defaultdict(lambda: Decimal('0.00'))
+    all_inv_currencies = set()
     for investment in investments:
         investment.plugin_label = str(investment.plugin.name) if investment.plugin else investment.plugin_code
         investment.currency_symbol = get_currency_symbol(investment.currency)
+        if investment.currency:
+            all_inv_currencies.add(investment.currency)
+            totals_by_currency[investment.currency] += money_to_decimal(investment.balance)
+
+    available_by_currency = {
+        rec.currency: rec.amount
+        for rec in InvestmentAvailableBalance.objects.filter(family=family)
+    }
 
     # Summary cards: one pair per currency with investments, active silo
     # first (v1.8.1). Available = stored editable balance; Total = sum of
     # the silo's investment records.
-    silo_currencies = sorted(set(
-        investments.values_list('currency', flat=True).exclude(currency='')))
+    silo_currencies = sorted(all_inv_currencies)
     ordered_silos = [active_currency] + [
         code for code in silo_currencies if code != active_currency]
     silo_summaries = [
         {
             'currency': code,
             'symbol': get_currency_symbol(code),
-            'available_balance': get_available_investment_balance(family, code),
-            'total_invested': get_total_invested(family, code),
+            'available_balance': available_by_currency.get(code, Decimal('0.00')),
+            'total_invested': totals_by_currency[code].quantize(Decimal('0.01'), rounding=ROUND_DOWN),
         }
         for code in ordered_silos
     ]
@@ -1763,9 +1805,7 @@ def investments_view(request):
     currency_symbols = {
         code: get_currency_symbol(code) for code in get_family_currencies(family)
     }
-    for code in investments.values_list('currency', flat=True).distinct():
-        # Custom (International) records may use currencies outside the
-        # family chips; expose their symbols so cards render properly.
+    for code in all_inv_currencies:
         currency_symbols.setdefault(code, get_currency_symbol(code))
     plugins_json = json.dumps([
         {

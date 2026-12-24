@@ -1,0 +1,49 @@
+/* Cross-Document View Transitions (Progressive Enhancement) */
+@view-transition {
+    navigation: auto;
+}
+
+#mobile-sidebar {
+    view-transition-name: app-sidebar;
+}
+
+#app-header {
+    view-transition-name: app-header;
+}
+
+#app-main {
+    view-transition-name: app-main;
+}
+
+::view-transition-old(app-main) {
+    animation: 140ms cubic-bezier(0.4, 0, 1, 1) both sm-vt-fade-out;
+}
+
+::view-transition-new(app-main) {
+    animation: 200ms cubic-bezier(0, 0, 0.2, 1) both sm-vt-fade-in;
+}
+
+::view-transition-old(app-sidebar),
+::view-transition-new(app-sidebar),
+::view-transition-old(app-header),
+::view-transition-new(app-header) {
+    animation: none;
+}
+
+@keyframes sm-vt-fade-out {
+    from { opacity: 1; }
+    to   { opacity: 0; }
+}
+
+@keyframes sm-vt-fade-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    ::view-transition-group(*),
+    ::view-transition-old(*),
+    ::view-transition-new(*) {
+        animation: none !important;
+    }
+}

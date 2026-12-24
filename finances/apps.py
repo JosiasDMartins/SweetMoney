@@ -13,11 +13,15 @@ class FinancesConfig(AppConfig):
         This method is called when Django starts.
 
         Handles:
-        1. Database initialization (PostgreSQL or SQLite)
-        2. Automatic migration from SQLite to PostgreSQL if needed
-        3. Running migrations if database is empty
+        1. Metrics epoch cache signal registration (runs in all processes)
+        2. Database initialization (PostgreSQL or SQLite)
+        3. Automatic migration from SQLite to PostgreSQL if needed
+        4. Running migrations if database is empty
         """
-        # Only run in main process (not in reloader)
+        from finances.utils.metrics_cache import register_metrics_cache_signals
+        register_metrics_cache_signals()
+
+        # Only run DB startup initialization in main process (not in reloader)
         import os
         if os.environ.get('RUN_MAIN') != 'true' and os.environ.get('WERKZEUG_RUN_MAIN') != 'true':
             return

@@ -685,15 +685,15 @@ window.BankReconciliationRealtime = {
         // Column 1: Description
         html += `
             <td class="px-4 py-3">
-                <span class="cell-description-display text-sm text-[#0d171b] dark:text-white">${escapeHtml(data.description)}</span>
-                <input type="text" class="cell-description-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="${escapeHtml(data.description)}">
+                <span class="cell-description-display block truncate text-sm text-[#0d171b] dark:text-white" title="${escapeHtml(data.description)}">${escapeHtml(data.description)}</span>
+                <input type="text" size="1" class="cell-description-edit hidden inline-edit-input dark:text-white" value="${escapeHtml(data.description)}">
             </td>`;
 
         // Column 2: Date
         html += `
             <td class="px-4 py-3">
-                <span class="cell-date-display text-sm text-gray-600 dark:text-gray-400">${dateDisplay}</span>
-                <input type="date" class="cell-date-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white" value="${data.date}">
+                <span class="cell-date-display block whitespace-nowrap text-sm text-gray-600 dark:text-gray-400">${dateDisplay}</span>
+                <input type="date" class="cell-date-edit hidden inline-edit-input dark:bg-gray-800 dark:text-white" value="${data.date}">
             </td>`;
 
         // Column 3 (only in detailed mode): User
@@ -702,8 +702,8 @@ window.BankReconciliationRealtime = {
             const memberId = data.member_id || '';
             html += `
             <td class="px-4 py-3">
-                <span class="cell-member-display text-sm text-gray-600 dark:text-gray-400" data-member-id="${memberId}">${escapeHtml(memberName)}</span>
-                <select class="cell-member-edit hidden w-full px-2 py-1 text-sm border rounded dark:bg-gray-700 dark:text-white">
+                <span class="cell-member-display block truncate text-sm text-gray-600 dark:text-gray-400" data-member-id="${memberId}" title="${escapeHtml(memberName)}">${escapeHtml(memberName)}</span>
+                <select class="cell-member-edit hidden inline-edit-select dark:bg-gray-800 dark:text-white">
                     <option value="${memberId}" selected>${escapeHtml(memberName)}</option>
                 </select>
             </td>`;
@@ -715,8 +715,8 @@ window.BankReconciliationRealtime = {
             : data.amount;
         html += `
             <td class="px-4 py-3 text-right">
-                <span class="cell-amount-display text-sm text-green-600 dark:text-green-500 font-semibold">${formattedAmount}</span>
-                <input type="text" inputmode="decimal" class="cell-amount-edit hidden w-full px-2 py-1 text-sm border rounded text-right dark:bg-gray-700 dark:text-white" value="${formattedAmountForEdit}">
+                <span class="cell-amount-display block whitespace-nowrap text-sm text-green-600 dark:text-green-500 font-semibold">${formattedAmount}</span>
+                <input type="text" inputmode="decimal" size="1" class="cell-amount-edit hidden inline-edit-input text-right dark:text-white" value="${formattedAmountForEdit}">
             </td>`;
 
         // Column (4 or 5): Actions

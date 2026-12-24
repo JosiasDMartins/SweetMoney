@@ -300,13 +300,66 @@ def amazon_test_connection_ajax(request, connection_id):
 @login_required
 @require_POST
 def amazon_sync_now_ajax(request, connection_id):
+    import sys
+    from django.conf import settings
+    from django.core.cache import cache
+
     family, _member, err = _require_adult_ajax(request)
     if err:
         return err
     conn = get_object_or_404(AmazonConnection, id=connection_id, family=family)
+
+    # Offload slow HTTP/Playwright Amazon scraping to Celery when Redis broker is active
+    use_async = (
+        getattr(settings, 'REDIS_AVAILABLE', False)
+        and not getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False)
+        and 'test' not in sys.argv
+    )
+    if use_async:
+        from finances.tasks import sync_amazon_connection_task
+        task = sync_amazon_connection_task.delay(conn.id, request.user.id)
+        cache.set(f'amazon_sync_task_owner:{task.id}', (family.id, conn.id), timeout=600)
+        return JsonResponse({
+            'status': 'QUEUED',
+            'task_id': task.id,
+            'connection': _serialize_connection(conn),
+        }, status=202)
+
     result = sync_amazon_connection(conn, actor_user=request.user)
     result['connection'] = _serialize_connection(conn)
     return JsonResponse(result)
+
+
+@login_required
+def amazon_sync_status_ajax(request, task_id):
+    from celery.result import AsyncResult
+    from django.core.cache import cache
+
+    family, _member, err = _require_adult_ajax(request)
+    if err:
+        return err
+
+    owner = cache.get(f'amazon_sync_task_owner:{task_id}')
+    if not owner or owner[0] != family.id:
+        return JsonResponse({'error': _('Sync task not found.')}, status=404)
+
+    conn_id = owner[1]
+    res = AsyncResult(task_id)
+    if not res.ready():
+        return JsonResponse({'status': 'PENDING', 'task_id': task_id})
+
+    conn = AmazonConnection.objects.filter(id=conn_id, family=family).first()
+    if res.failed():
+        return JsonResponse({
+            'status': 'ERROR',
+            'error': str(res.result),
+            'connection': _serialize_connection(conn) if conn else None,
+        }, status=500)
+
+    payload = res.result if isinstance(res.result, dict) else {'status': 'OK'}
+    if conn:
+        payload['connection'] = _serialize_connection(conn)
+    return JsonResponse(payload)
 
 
 @login_required

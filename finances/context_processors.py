@@ -9,9 +9,10 @@ from .models import Notification
 logger = logging.getLogger(__name__)
 
 #Files version
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 
 _UNSET = object()
+_CURRENCY_CHOICES_JSON = None
 
 
 def _get_request_member(request):
@@ -155,20 +156,16 @@ def notifications_processor(request):
 
         logger.debug(f"notifications_processor: Loading notifications for {member.user.username} (ID: {member.id})")
 
-        # Search for unrecognized notifications
-        unread_list = list(
-            Notification.objects.filter(
-                member=member,
-                is_acknowledged=False
-            ).select_related('transaction', 'flow_group').order_by('-created_at')[:99]
-        )
-
-        count = len(unread_list)
+        # base.html only renders the badge count; the dropdown list lazy-loads via AJAX.
+        count = Notification.objects.filter(
+            member=member,
+            is_acknowledged=False
+        ).count()
         logger.debug(f"notifications_processor: User {request.user.username} has {count} unread notifications")
 
         return {
             'unread_notifications_count': min(count, 99),
-            'unread_notifications': unread_list
+            'unread_notifications': []
         }
 
     except Exception as e:
@@ -218,7 +215,12 @@ def currency_menu(request):
             return {}
 
         family = member.family
-        codes = get_family_currencies(family)
+        cached_codes = getattr(request, '_cached_family_currencies', None)
+        if cached_codes is not None and cached_codes[0] == family.id:
+            codes = cached_codes[1]
+        else:
+            codes = get_family_currencies(family)
+            request._cached_family_currencies = (family.id, codes)
         # v1.8.1: viewing a past period of a removed currency resolves to
         # that currency for display only; never persist it in the session.
         query_period = request.GET.get('period')
@@ -230,15 +232,18 @@ def currency_menu(request):
         if active in codes and request.session.get('currency') != active:
             set_session_currency(request, active)
 
-        from .forms import CURRENCY_CHOICES
+        global _CURRENCY_CHOICES_JSON
+        if _CURRENCY_CHOICES_JSON is None:
+            from .forms import CURRENCY_CHOICES
+            _CURRENCY_CHOICES_JSON = json.dumps(
+                [{'code': code, 'label': label} for code, label in CURRENCY_CHOICES]
+            )
         return {
             'family_currencies': codes,
             'family_currencies_json': json.dumps(codes),
             'default_currency': codes[0] if codes else '',
             'active_currency': active,
-            'currency_choices_json': json.dumps(
-                [{'code': code, 'label': label} for code, label in CURRENCY_CHOICES]
-            ),
+            'currency_choices_json': _CURRENCY_CHOICES_JSON,
         }
     except Exception:
         logger.exception("currency_menu context processor failed")

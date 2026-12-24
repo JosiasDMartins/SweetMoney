@@ -9,6 +9,17 @@ from finances.websocket_sanitizer import sanitize_broadcast_data
 logger = logging.getLogger(__name__)
 
 
+def _to_json_safe(value):
+    """Recursively normalize non-JSON-native types (Decimal, date, datetime) without double JSON encode/decode."""
+    if isinstance(value, dict):
+        return {k: _to_json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_json_safe(v) for v in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 class WebSocketBroadcaster:
     """Helper class for broadcasting messages to WebSocket clients"""
 
@@ -43,10 +54,8 @@ class WebSocketBroadcaster:
                 'username': actor_user.username
             }
 
-        # Convert Decimal to float for JSON serialization
-        message = json.loads(
-            json.dumps(message, default=str)
-        )
+        # Normalize non-JSON-native values (e.g. Decimal/date) directly in Python
+        message = _to_json_safe(message)
 
         # SECURITY: Sanitize all user-generated content to prevent XSS
         message = sanitize_broadcast_data(message)
@@ -217,17 +226,15 @@ class WebSocketBroadcaster:
     def _flowgroup_payload(flowgroup):
         """Build the shared FlowGroup broadcast payload."""
         from decimal import Decimal
-        from django.db.models import Sum
+        from django.db.models import Sum, Q
+        from .views.views_utils import money_to_decimal
 
-        estimated_total = Decimal('0.00')
-        realized_total = Decimal('0.00')
-
-        transactions = flowgroup.transactions.all()
-        for transaction in transactions:
-            amount = transaction.amount.amount
-            estimated_total += amount
-            if transaction.realized:
-                realized_total += amount
+        agg = flowgroup.transactions.aggregate(
+            estimated=Sum('amount'),
+            realized=Sum('amount', filter=Q(realized=True)),
+        )
+        estimated_total = money_to_decimal(agg['estimated'])
+        realized_total = money_to_decimal(agg['realized'])
 
         assigned_members = list(flowgroup.assigned_members.values_list('id', flat=True))
         assigned_children = list(flowgroup.assigned_children.values_list('id', flat=True))
@@ -371,27 +378,28 @@ class WebSocketBroadcaster:
         )
 
     @staticmethod
-    def broadcast_bank_balance_updated(bank_balance, actor_user):
+    def broadcast_bank_balance_updated(bank_balance, actor_user, total_bank_balance=None):
         """Broadcast bank balance update"""
         from django.db.models import Sum
         from .models import BankBalance
         from decimal import Decimal
 
-        # Calculate total bank balance for the period (same currency silo)
-        tot_bank = BankBalance.objects.filter(
-            family=bank_balance.family,
-            period_start_date=bank_balance.period_start_date,
-            amount_currency=bank_balance.amount_currency
-        ).aggregate(total=Sum('amount'))['total']
-
-        # Handle Money object or None
         # Imported lazily: views.* imports websocket_utils at module level,
         # so a module-level import here creates a circular import whenever
         # websocket_utils is the first `finances` module loaded (e.g. by the
         # investment deposit/withdraw helpers).
         from .views.views_utils import money_to_decimal
 
-        total_bank_balance = money_to_decimal(tot_bank)
+        if total_bank_balance is None:
+            # Calculate total bank balance for the period (same currency silo)
+            tot_bank = BankBalance.objects.filter(
+                family=bank_balance.family,
+                period_start_date=bank_balance.period_start_date,
+                amount_currency=bank_balance.amount_currency
+            ).aggregate(total=Sum('amount'))['total']
+            total_bank_balance = money_to_decimal(tot_bank)
+        else:
+            total_bank_balance = money_to_decimal(total_bank_balance)
 
         WebSocketBroadcaster.broadcast_to_family(
             family_id=bank_balance.family.id,
@@ -505,12 +513,12 @@ class WebSocketBroadcaster:
         and total. Single source of truth for shoplist_created /
         shoplist_updated broadcasts.
         """
+        from django.db.models import Count, Sum
         from .views.views_utils import get_currency_symbol, money_to_decimal
 
-        item_count = shop_list.items.count()
-        total_amount = sum(
-            money_to_decimal(item.amount) for item in shop_list.items.all()
-        )
+        agg = shop_list.items.aggregate(cnt=Count('id'), total=Sum('amount'))
+        item_count = agg['cnt'] or 0
+        total_amount = money_to_decimal(agg['total'])
         config = getattr(shop_list.family, 'configuration', None)
         currency_code = shop_list.currency or (
             config.base_currency if config else 'USD')
@@ -534,6 +542,7 @@ class WebSocketBroadcaster:
         can update counts/totals without a refetch.
         """
         from urllib.parse import urlparse
+        from django.db.models import Count, Sum
         from .views.views_utils import money_to_decimal
 
         link_domain = ''
@@ -542,10 +551,9 @@ class WebSocketBroadcaster:
             link_domain = parsed.netloc
 
         shop_list = item.shop_list
-        item_count = shop_list.items.count()
-        total_amount = sum(
-            money_to_decimal(i.amount) for i in shop_list.items.all()
-        )
+        agg = shop_list.items.aggregate(cnt=Count('id'), total=Sum('amount'))
+        item_count = agg['cnt'] or 0
+        total_amount = money_to_decimal(agg['total'])
         config = getattr(shop_list.family, 'configuration', None)
         currency_code = shop_list.currency or (
             config.base_currency if config else 'USD')
@@ -611,12 +619,12 @@ class WebSocketBroadcaster:
         Carries the post-delete list aggregates so the lists dashboard can
         update counts/totals.
         """
+        from django.db.models import Count, Sum
         from .views.views_utils import get_currency_symbol, money_to_decimal
 
-        item_count = shop_list.items.count()
-        total_amount = sum(
-            money_to_decimal(i.amount) for i in shop_list.items.all()
-        )
+        agg = shop_list.items.aggregate(cnt=Count('id'), total=Sum('amount'))
+        item_count = agg['cnt'] or 0
+        total_amount = money_to_decimal(agg['total'])
         config = getattr(shop_list.family, 'configuration', None)
         currency_code = shop_list.currency or (
             config.base_currency if config else 'USD')

@@ -509,26 +509,63 @@
                             loadAmazonData();
                         });
                 } else if (action === 'sync') {
+                    const showSyncResult = (status, body) => {
+                        if (body.status === 'OK' && body.summary) {
+                            const s = body.summary;
+                            window.GenericModal.alert(
+                                'Sync OK — Imported: ' + (s.imported || 0) +
+                                ', Queued: ' + (s.queued_last_closed || 0) +
+                                ', Conflicts: ' + (s.conflicts || 0) +
+                                ', Refunded: ' + (s.refunded || 0) +
+                                ', Unmapped: ' + (s.unmatched || 0)
+                            );
+                        } else {
+                            window.GenericModal.alert(httpErrorMessage(status, body));
+                        }
+                    };
+
+                    const pollSyncTask = (taskId, attemptsLeft) => {
+                        if (attemptsLeft <= 0) {
+                            window.GenericModal.alert(i18n.errorNetwork || 'Sync timed out. Please refresh to check status.');
+                            setBusy(connId, '');
+                            loadAmazonData();
+                            return;
+                        }
+                        setTimeout(() => {
+                            fetch('/api/amazon/sync-status/' + encodeURIComponent(taskId) + '/', {
+                                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                            })
+                                .then(r => r.json().then(b => ({ status: r.status, body: b })))
+                                .then(({ status, body }) => {
+                                    if (body && body.status === 'PENDING') {
+                                        pollSyncTask(taskId, attemptsLeft - 1);
+                                        return;
+                                    }
+                                    showSyncResult(status, body || {});
+                                    setBusy(connId, '');
+                                    loadAmazonData();
+                                })
+                                .catch(() => {
+                                    window.GenericModal.alert(i18n.errorNetwork || 'Network error. Please try again.');
+                                    setBusy(connId, '');
+                                    loadAmazonData();
+                                });
+                        }, 2000);
+                    };
+
                     setBusy(connId, i18n.syncingNow || 'Syncing orders from Amazon...');
                     postJson(cfg.urlSyncBase.replace('/0/', '/' + connId + '/'), {})
                         .then(({ status, body }) => {
-                            if (body.status === 'OK' && body.summary) {
-                                const s = body.summary;
-                                window.GenericModal.alert(
-                                    'Sync OK — Imported: ' + (s.imported || 0) +
-                                    ', Queued: ' + (s.queued_last_closed || 0) +
-                                    ', Conflicts: ' + (s.conflicts || 0) +
-                                    ', Refunded: ' + (s.refunded || 0) +
-                                    ', Unmapped: ' + (s.unmatched || 0)
-                                );
-                            } else {
-                                window.GenericModal.alert(httpErrorMessage(status, body));
+                            if (body && body.status === 'QUEUED' && body.task_id) {
+                                pollSyncTask(body.task_id, 45);
+                                return;
                             }
+                            showSyncResult(status, body || {});
+                            setBusy(connId, '');
+                            loadAmazonData();
                         })
                         .catch(() => {
                             window.GenericModal.alert(i18n.errorNetwork || 'Network error. Please try again.');
-                        })
-                        .finally(() => {
                             setBusy(connId, '');
                             loadAmazonData();
                         });

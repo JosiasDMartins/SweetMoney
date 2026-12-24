@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 @shared_task(
     bind=True,
+    ignore_result=True,
     autoretry_for=(Exception,),
     retry_kwargs={'max_retries': 3, 'countdown': 60},
     retry_backoff=True,
@@ -125,6 +126,7 @@ def send_daily_notification_emails(self):
 
 @shared_task(
     bind=True,
+    ignore_result=True,
     autoretry_for=(Exception,),
     retry_kwargs={'max_retries': 2, 'countdown': 30},
 )
@@ -167,6 +169,7 @@ def send_overdue_email_resend(self):
 
 @shared_task(
     bind=True,
+    ignore_result=True,
     autoretry_for=(Exception,),
     retry_kwargs={'max_retries': 2, 'countdown': 30},
 )
@@ -202,6 +205,7 @@ def create_overdue_notifications_task(self, family_id, member_id):
 
 @shared_task(
     bind=True,
+    ignore_result=True,
     autoretry_for=(Exception,),
     retry_kwargs={'max_retries': 2, 'countdown': 30},
 )
@@ -306,7 +310,27 @@ def sync_amazon_connection_task(self, connection_id, triggered_by_user_id=None):
         cache.delete(lock_key)
 
 
-@shared_task(bind=True)
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    autoretry_for=(Exception,),
+    retry_kwargs={'max_retries': 2, 'countdown': 30},
+)
+def send_notification_email_task(self, member_id, notification_id):
+    """Send a single notification email asynchronously off Daphne's request thread."""
+    from finances.models import FamilyMember, Notification
+    from finances.utils.notifications_utils import send_notification_email
+
+    try:
+        member = FamilyMember.objects.select_related('user').get(id=member_id)
+        notif = Notification.objects.get(id=notification_id)
+    except (FamilyMember.DoesNotExist, Notification.DoesNotExist):
+        logger.debug("[CELERY] Skipping email task: member=%s or notif=%s missing", member_id, notification_id)
+        return False
+    return send_notification_email(member, notif)
+
+
+@shared_task(bind=True, ignore_result=True)
 def sync_all_amazon_connections_task(self):
     """Periodic task syncing all active auto-sync Amazon connections (v1.9.0)."""
     from finances.models import AmazonConnection

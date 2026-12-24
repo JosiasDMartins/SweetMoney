@@ -13,6 +13,7 @@ class WebSocketManager {
         this.connectionStatusCallbacks = [];
         this.isIntentionallyClosed = false;
         this.pingInterval = null;
+        this.registerNotificationHandlers();
     }
 
     connect() {
@@ -31,7 +32,6 @@ class WebSocketManager {
         try {
             this.socket = new WebSocket(wsUrl);
             this.setupEventHandlers();
-            this.registerNotificationHandlers();
         } catch (error) {
             console.error('[WebSocket] Connection error:', error);
             this.scheduleReconnect();
@@ -125,10 +125,13 @@ class WebSocketManager {
         }
 
         this.reconnectAttempts++;
-        const delay = Math.min(
+        const baseDelay = Math.min(
             this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1),
             this.maxReconnectDelay
         );
+        // Add +-25% jitter to prevent synchronized reconnect storms
+        const jitter = baseDelay * (0.75 + Math.random() * 0.5);
+        const delay = Math.round(jitter);
 
         console.log(`[WebSocket] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
 

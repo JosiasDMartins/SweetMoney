@@ -60,6 +60,7 @@ console.log('[Dashboard] Configuration loaded:', window.DASHBOARD_CONFIG);
 
 // Initialize dashboard components
 initUtilities();
+initCompactDateInputs();
 initCharts();
 initDragAndDrop();
 initEventHandlers();
@@ -260,6 +261,9 @@ function initPieChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            animation: {
+                duration: 220
+            },
             plugins: {
                 legend: {
                     display: false
@@ -377,6 +381,9 @@ function initBarChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            animation: {
+                duration: 220
+            },
             scales: {
                 y: {
                     stacked: true,
@@ -1042,6 +1049,7 @@ window.toggleEditMode = function(rowId, startEdit) {
             if (fullDate) {
                 dateInput.value = fullDate;
             }
+            syncCompactDateDisplay(dateInput);
         }
 
         row.querySelector('.cell-description-edit input').focus();
@@ -2009,6 +2017,27 @@ function initMobileIncomeFeatures() {
     });
 }
 
+// Sync compact dd/mm date picker pill label (desktop + mobile)
+function syncCompactDateDisplay(input) {
+    if (!input || !input.value) return;
+    const parts = input.value.split('-');
+    if (parts.length === 3) {
+        input.setAttribute('data-display-value', `${parts[2]}/${parts[1]}`);
+    }
+}
+
+function initCompactDateInputs() {
+    document.querySelectorAll('.compact-date-input').forEach(syncCompactDateDisplay);
+    if (!window._compactDateChangeBound) {
+        window._compactDateChangeBound = true;
+        document.addEventListener('change', function (e) {
+            if (e.target && e.target.classList && e.target.classList.contains('compact-date-input')) {
+                syncCompactDateDisplay(e.target);
+            }
+        });
+    }
+}
+
 // Initialize mobile features on page load
 document.addEventListener('DOMContentLoaded', function() {
     initMobileIncomeFeatures();
@@ -2233,5 +2262,4 @@ document.addEventListener('realtime:balance:updated', function(event) {
 // Inicializar quando DOM carregar
 document.addEventListener('DOMContentLoaded', function() {
     initDashboard();
-    initDragAndDrop();
 });

@@ -1,10 +1,16 @@
 /**
  * Dashboard Main Script
  * External JavaScript file (CSP compliant - no inline scripts)
- * Version: 20260130-1 - Stacked bar chart with investments, trend line excludes current period
+ * Version: 20260216-001 - Added debouncing and concurrency protection
  */
 
 'use strict';
+
+// Flags to prevent concurrent API calls and loops
+window.isUpdatingBalance = false;
+window.isUpdatingSummary = false;
+window.balanceUpdateTimeout = null;
+window.summaryUpdateTimeout = null;
 
 function initDashboard() {
 // Read configuration from data attributes
@@ -54,6 +60,7 @@ console.log('[Dashboard] Configuration loaded:', window.DASHBOARD_CONFIG);
 
 // Initialize dashboard components
 initUtilities();
+initCompactDateInputs();
 initCharts();
 initDragAndDrop();
 initEventHandlers();
@@ -97,8 +104,8 @@ function initInputMasks() {
                  // Just need to add thousand separators
             }
             
-            // Use getRawValue to sanitize first (treat as if it has current separators)
-            let raw = getRawValue(value, thousandSeparator, decimalSeparator);
+            // Use parseLocaleNumber to sanitize first (treat as if it has current separators)
+            let raw = parseLocaleNumber(value, thousandSeparator, decimalSeparator);
             
             // Then re-apply mask
             input.value = formatAmountForInput(raw, thousandSeparator, decimalSeparator);
@@ -254,6 +261,9 @@ function initPieChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            animation: {
+                duration: 220
+            },
             plugins: {
                 legend: {
                     display: false
@@ -371,6 +381,9 @@ function initBarChart() {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            animation: {
+                duration: 220
+            },
             scales: {
                 y: {
                     stacked: true,
@@ -533,7 +546,7 @@ function updateMetrics(commitmentFromBackend) {
 // Cache last commitment value for calls without explicit backend value (e.g. highest expense only updates)
 var _lastCommitment = 0;
 
-// Money mask functions - using utils.js (applyMoneyMask, getRawValue)
+// Money mask functions - using utils.js (applyMoneyMask, parseLocaleNumber)
 
 // Note: Duplicate DOMContentLoaded listener removed
 // Chart initialization is handled in initDashboard() -> initCharts()
@@ -543,6 +556,14 @@ var _lastCommitment = 0;
 // === END CHARTS ===
 
 function updateBalanceSheet() {
+    // Prevent concurrent calls
+    if (window.isUpdatingBalance) {
+        console.log('[Dashboard] Balance update already in progress, skipping');
+        return;
+    }
+
+    window.isUpdatingBalance = true;
+
     // Fetch updated balance from backend
     const urlParams = new URLSearchParams(window.location.search);
     const period = urlParams.get('period') || '';
@@ -558,15 +579,17 @@ function updateBalanceSheet() {
     .then(data => {
         if (data.status === 'success') {
             const balance = data.balance;
-            const symbol = balance.currency_symbol || '$';
+            // formatCurrency prepends the symbol, so pass the real symbol directly
+            // (do NOT prepend it manually — that would duplicate it)
+            const symbol = balance.currency_symbol || window.DASHBOARD_CONFIG.currencySymbol || '$';
 
             // Update income
-            document.getElementById('balance-estimated-income').textContent = symbol + ' ' + formatCurrency(parseFloat(balance.estimated_income), '', thousandSeparator, decimalSeparator);
-            document.getElementById('balance-realized-income').textContent = symbol + ' ' + formatCurrency(parseFloat(balance.realized_income), '', thousandSeparator, decimalSeparator);
+            document.getElementById('balance-estimated-income').textContent = formatCurrency(parseFloat(balance.estimated_income), symbol, thousandSeparator, decimalSeparator);
+            document.getElementById('balance-realized-income').textContent = formatCurrency(parseFloat(balance.realized_income), symbol, thousandSeparator, decimalSeparator);
 
             // Update expense
-            document.getElementById('balance-estimated-expense').textContent = symbol + ' ' + formatCurrency(parseFloat(balance.estimated_expense), '', thousandSeparator, decimalSeparator);
-            document.getElementById('balance-realized-expense').textContent = symbol + ' ' + formatCurrency(parseFloat(balance.realized_expense), '', thousandSeparator, decimalSeparator);
+            document.getElementById('balance-estimated-expense').textContent = formatCurrency(parseFloat(balance.estimated_expense), symbol, thousandSeparator, decimalSeparator);
+            document.getElementById('balance-realized-expense').textContent = formatCurrency(parseFloat(balance.realized_expense), symbol, thousandSeparator, decimalSeparator);
 
             // Update investment (hidden, used for commitment calculation)
             const invElem = document.getElementById('balance-realized-investment');
@@ -581,8 +604,8 @@ function updateBalanceSheet() {
             const estResultCell = document.getElementById('balance-estimated-result');
             const realResultCell = document.getElementById('balance-realized-result');
 
-            estResultCell.textContent = symbol + ' ' + formatCurrency(estimatedResult, '', thousandSeparator, decimalSeparator);
-            realResultCell.textContent = symbol + ' ' + formatCurrency(realizedResult, '', thousandSeparator, decimalSeparator);
+            estResultCell.textContent = formatCurrency(estimatedResult, symbol, thousandSeparator, decimalSeparator);
+            realResultCell.textContent = formatCurrency(realizedResult, symbol, thousandSeparator, decimalSeparator);
 
             // Update colors
             if (estimatedResult >= 0) {
@@ -605,6 +628,9 @@ function updateBalanceSheet() {
     })
     .catch(error => {
         console.error('Fetch Error:', error);
+    })
+    .finally(() => {
+        window.isUpdatingBalance = false;
     });
 }
 
@@ -664,8 +690,9 @@ window.toggleIncomeRealized = function(rowId) {
     // Find the input in the edit cell
     const amountInput = row.querySelector('input[data-field="amount"]');
     // If input exists, use its value (masked), otherwise fallback to data-amount
-    const amountText = amountInput 
-        ? getRawValue(amountInput.value, thousandSeparator, decimalSeparator)
+    // Send locale-formatted value directly - backend handles parsing via normalize_decimal_input
+    const amountText = amountInput
+        ? amountInput.value
         : row.getAttribute('data-amount');
     const isFixed = row.getAttribute('data-is-fixed') === 'true';
 
@@ -699,9 +726,9 @@ window.toggleIncomeRealized = function(rowId) {
 
             // Update data attributes
             row.setAttribute('data-realized', data.realized ? 'true' : 'false');
-            // Only use getRawValue if amount contains comma (locale format)
+            // Only use parseLocaleNumber if amount contains comma (locale format)
             const amountStr = String(data.amount);
-            const normalizedAmount = amountStr.includes(',') ? getRawValue(amountStr, thousandSeparator, decimalSeparator) : amountStr;
+            const normalizedAmount = amountStr.includes(',') ? parseLocaleNumber(amountStr, thousandSeparator, decimalSeparator) : amountStr;
             row.setAttribute('data-amount', normalizedAmount);
 
             // Update amount display with currency symbol
@@ -762,13 +789,14 @@ window.saveIncomeItem = function(rowId) {
     const toggleNew = row.querySelector('.income-realized-toggle-new');
     const realizedValue = toggleNew.classList.contains('bg-green-500');
 
-    const amountValue = getRawValue(row.querySelector('input[data-field="amount"]').value, thousandSeparator, decimalSeparator);
+    // Send locale-formatted value directly - backend handles parsing via normalize_decimal_input
+    const amountValue = row.querySelector('input[data-field="amount"]').value;
 
     const data = {
         'flow_group_id': incomeFlowGroupId,
         'transaction_id': null,
         'description': row.querySelector('input[data-field="description"]').value,
-        'amount': amountValue,  // Send raw value, backend handles locale
+        'amount': amountValue,
         'date': row.querySelector('input[data-field="date"]').value,
         'realized': realizedValue,
         'is_child_manual': memberRoleForPeriod === 'CHILD',  // Flag for child manual income
@@ -791,14 +819,20 @@ window.saveIncomeItem = function(rowId) {
     .then(response => response.json())
     .then(data => {
         if (data.status === 'success') {
-            // FIXED: Don't manually add the row here - WebSocket will handle it
-            // This prevents duplicate items (one from manual add + one from WebSocket broadcast)
+            // Render the actor's own row immediately from the AJAX response
+            // (issue #41). addTransaction/updateBalanceSheet dedupe by row id,
+            // so the later WebSocket broadcast of the same transaction is
+            // harmless: it hits the 'already exists' path and just refreshes
+            // the row. When the WebSocket is unavailable, the row still
+            // appears because it is added here.
+            if (data.transaction && window.DashboardRealtime && window.DashboardRealtime.addTransaction) {
+                window.DashboardRealtime.addTransaction(data.transaction);
+            }
 
-            // Just hide and reset the template row
+            // Hide and reset the template row
             cancelNewIncomeRow('new-income-template');
 
-            // Update balance sheet (WebSocket will update after adding the row)
-            // We do a small delay to ensure WebSocket has processed first
+            // Refresh the balance sheet totals from the server
             setTimeout(() => {
                 updateBalanceSheet();
             }, 100);
@@ -1015,6 +1049,7 @@ window.toggleEditMode = function(rowId, startEdit) {
             if (fullDate) {
                 dateInput.value = fullDate;
             }
+            syncCompactDateDisplay(dateInput);
         }
 
         row.querySelector('.cell-description-edit input').focus();
@@ -1065,13 +1100,14 @@ window.saveItem = function(rowId) {
     const realizedStatus = row.getAttribute('data-realized') === 'true';
 
     const amountInput = row.querySelector('input[data-field="amount"]');
-    const amountText = getRawValue(amountInput.value, thousandSeparator, decimalSeparator);
+    // Send locale-formatted value directly - backend handles both standard and locale format
+    const amountText = amountInput.value;
 
     const data = {
         'flow_group_id': incomeFlowGroupId,
         'transaction_id': transactionId,
         'description': row.querySelector('input[data-field="description"]').value,
-        'amount': amountText,  // Send raw value in standard format
+        'amount': amountText,
         'date': row.querySelector('input[data-field="date"]').value,
         'realized': realizedStatus,
     };
@@ -1094,15 +1130,18 @@ window.saveItem = function(rowId) {
     .then(data => {
         if (data.status === 'success') {
             // Update row data
-            // Only use getRawValue if amount contains comma (locale format)
+            // Only use parseLocaleNumber if amount contains comma (locale format)
             const amountStr = String(data.amount);
-            const normalizedAmount = amountStr.includes(',') ? getRawValue(amountStr, thousandSeparator, decimalSeparator) : amountStr;
+            const normalizedAmount = amountStr.includes(',') ? parseLocaleNumber(amountStr, thousandSeparator, decimalSeparator) : amountStr;
             row.setAttribute('data-amount', normalizedAmount);
             row.querySelector('.cell-description-display').textContent = data.description;
-            // Use currency_symbol from backend response
-            const currencySymbol = data.currency_symbol || 'window.DASHBOARD_CONFIG.currencySymbol';
-            row.querySelector('.cell-amount-display').textContent = currencySymbol + ' ' + formatCurrency(data.amount, '', thousandSeparator, decimalSeparator);
-            row.querySelector('.cell-date-display').textContent = new Date(data.date).toLocaleDateString('en-GB', {day: '2-digit', month: '2-digit'});
+            // Use currency_symbol from backend response; formatCurrency prepends the symbol
+            // (do NOT prepend it manually — that would duplicate it)
+            const currencySymbol = data.currency_symbol || window.DASHBOARD_CONFIG.currencySymbol || '$';
+            row.querySelector('.cell-amount-display').textContent = formatCurrency(data.amount, currencySymbol, thousandSeparator, decimalSeparator);
+            row.querySelector('.cell-date-display').textContent = new Intl.DateTimeFormat(undefined, {
+                day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
+            }).format(new Date(data.date + 'T00:00:00'));
 
             // Update inputs
             row.querySelector('input[data-field="description"]').value = data.description;
@@ -1978,6 +2017,27 @@ function initMobileIncomeFeatures() {
     });
 }
 
+// Sync compact dd/mm date picker pill label (desktop + mobile)
+function syncCompactDateDisplay(input) {
+    if (!input || !input.value) return;
+    const parts = input.value.split('-');
+    if (parts.length === 3) {
+        input.setAttribute('data-display-value', `${parts[2]}/${parts[1]}`);
+    }
+}
+
+function initCompactDateInputs() {
+    document.querySelectorAll('.compact-date-input').forEach(syncCompactDateDisplay);
+    if (!window._compactDateChangeBound) {
+        window._compactDateChangeBound = true;
+        document.addEventListener('change', function (e) {
+            if (e.target && e.target.classList && e.target.classList.contains('compact-date-input')) {
+                syncCompactDateDisplay(e.target);
+            }
+        });
+    }
+}
+
 // Initialize mobile features on page load
 document.addEventListener('DOMContentLoaded', function() {
     initMobileIncomeFeatures();
@@ -2029,17 +2089,26 @@ function initMobileKeyboardHandling() {
  * Fetches fresh YTD Income, Savings, and Investments values from server
  */
 function updateSummary() {
+    // Prevent concurrent calls
+    if (window.isUpdatingSummary) {
+        console.log('[Dashboard YTD] Summary update already in progress, skipping');
+        return;
+    }
+
+    window.isUpdatingSummary = true;
     console.log('[Dashboard YTD] updateSummary() called - fetching YTD metrics from server');
 
     const config = document.getElementById('dashboard-config');
     if (!config) {
         console.error('[Dashboard YTD] Configuration element not found!');
+        window.isUpdatingSummary = false;
         return;
     }
 
     const ytdMetricsUrl = config.dataset.urlYtdMetrics;
     if (!ytdMetricsUrl) {
         console.error('[Dashboard YTD] YTD metrics URL not found in config!');
+        window.isUpdatingSummary = false;
         return;
     }
 
@@ -2070,17 +2139,22 @@ function updateSummary() {
             const metrics = data.ytd_metrics;
             console.log('[Dashboard YTD] YTD metrics received:', metrics);
 
-            // Format values with thousand separators
+            // Format values with thousand separators using locale config.
+            // formatCurrency prepends the symbol, so use the backend symbol as
+            // the single source of truth (do NOT prepend it manually — that
+            // would duplicate it).
+            const cfg = window.DASHBOARD_CONFIG || {};
+            const thSep = cfg.thousandSeparator || window.thousandSeparator || ',';
+            const dcSep = cfg.decimalSeparator || window.decimalSeparator || '.';
+            const curSym = metrics.currency_symbol || cfg.currencySymbol || window.currencySymbol || '$';
             const formatValue = (value) => {
-                const num = parseFloat(value);
-                if (isNaN(num)) return value;
-                return num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                return formatCurrency(value, curSym, thSep, dcSep);
             };
 
             // Update YTD Income
             const ytdIncomeEl = document.getElementById('ytd-income-value');
             if (ytdIncomeEl) {
-                ytdIncomeEl.textContent = `${metrics.currency_symbol} ${formatValue(metrics.ytd_income)}`;
+                ytdIncomeEl.textContent = formatValue(metrics.ytd_income);
                 console.log('[Dashboard YTD] Updated YTD Income to:', ytdIncomeEl.textContent);
             } else {
                 console.warn('[Dashboard YTD] ytd-income-value element not found');
@@ -2089,7 +2163,7 @@ function updateSummary() {
             // Update YTD Savings (with color logic)
             const ytdSavingsEl = document.getElementById('ytd-savings-value');
             if (ytdSavingsEl) {
-                ytdSavingsEl.textContent = `${metrics.currency_symbol} ${formatValue(metrics.ytd_savings)}`;
+                ytdSavingsEl.textContent = formatValue(metrics.ytd_savings);
 
                 // Update color based on positive/negative
                 const savingsValue = parseFloat(metrics.ytd_savings);
@@ -2111,10 +2185,14 @@ function updateSummary() {
     })
     .catch(error => {
         console.error('[Dashboard YTD] Error fetching YTD metrics:', error);
+    })
+    .finally(() => {
+        window.isUpdatingSummary = false;
     });
 }
 
 // Listen for income transaction events to update YTD metrics
+// Debounced to prevent rapid successive calls
 document.addEventListener('realtime:transaction:created', function(event) {
     console.log('[Dashboard YTD] Transaction created event received:', event.detail);
     const data = event.detail.data;
@@ -2122,8 +2200,14 @@ document.addEventListener('realtime:transaction:created', function(event) {
     console.log('[Dashboard YTD] is_income flag:', data.is_income);
     // Only update if it's an income transaction
     if (data.is_income) {
-        console.log('[Dashboard YTD] Income created, calling updateSummary()');
-        updateSummary();
+        console.log('[Dashboard YTD] Income created, scheduling updateSummary()');
+        // Clear any pending timeout and schedule a new one (debounce)
+        if (window.summaryUpdateTimeout) {
+            clearTimeout(window.summaryUpdateTimeout);
+        }
+        window.summaryUpdateTimeout = setTimeout(() => {
+            updateSummary();
+        }, 500); // Wait 500ms before updating
     } else {
         console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
     }
@@ -2136,8 +2220,14 @@ document.addEventListener('realtime:transaction:updated', function(event) {
     console.log('[Dashboard YTD] is_income flag:', data.is_income);
     // Only update if it's an income transaction
     if (data.is_income) {
-        console.log('[Dashboard YTD] Income updated, calling updateSummary()');
-        updateSummary();
+        console.log('[Dashboard YTD] Income updated, scheduling updateSummary()');
+        // Clear any pending timeout and schedule a new one (debounce)
+        if (window.summaryUpdateTimeout) {
+            clearTimeout(window.summaryUpdateTimeout);
+        }
+        window.summaryUpdateTimeout = setTimeout(() => {
+            updateSummary();
+        }, 500); // Wait 500ms before updating
     } else {
         console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
     }
@@ -2150,8 +2240,14 @@ document.addEventListener('realtime:transaction:deleted', function(event) {
     console.log('[Dashboard YTD] is_income flag:', data.is_income);
     // Only update if it's an income transaction
     if (data.is_income) {
-        console.log('[Dashboard YTD] Income deleted, calling updateSummary()');
-        updateSummary();
+        console.log('[Dashboard YTD] Income deleted, scheduling updateSummary()');
+        // Clear any pending timeout and schedule a new one (debounce)
+        if (window.summaryUpdateTimeout) {
+            clearTimeout(window.summaryUpdateTimeout);
+        }
+        window.summaryUpdateTimeout = setTimeout(() => {
+            updateSummary();
+        }, 500); // Wait 500ms before updating
     } else {
         console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
     }
@@ -2166,5 +2262,4 @@ document.addEventListener('realtime:balance:updated', function(event) {
 // Inicializar quando DOM carregar
 document.addEventListener('DOMContentLoaded', function() {
     initDashboard();
-    initDragAndDrop();
 });

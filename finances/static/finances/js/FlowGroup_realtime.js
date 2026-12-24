@@ -222,26 +222,26 @@
                     </button>
                 </td>
                 <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white">
-                    <span class="cell-description-display">${data.description}</span>
+                    <div class="cell-description-display truncate">${data.description}</div>
                     <div class="cell-description-edit hidden">
-                        <input type="text" value="${data.description}" data-field="description" maxlength="35" size="35" class="border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
+                        <input type="text" value="${data.description}" data-field="description" maxlength="35" size="1" class="inline-edit-input">
                     </div>
                 </td>
                 <td class="px-6 py-4 text-sm text-gray-500">
-                    <div class="cell-date-display">
+                    <div class="cell-date-display whitespace-nowrap">
                         <span class="date-full">${formattedDate}</span>
                         <span class="date-short">${shortDate}</span>
                     </div>
                     <div class="cell-date-edit hidden">
-                        <input type="date" value="${formattedDate}" data-field="date" class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-sm p-1 date-input-field">
+                        <input type="date" value="${formattedDate}" data-field="date" class="inline-edit-input dark:text-white dark:bg-gray-800 date-input-field">
                     </div>
                 </td>
                 <td class="px-6 py-4 text-sm text-gray-500">
-                    <div class="cell-member-display" data-member-id="${memberId}">
+                    <div class="cell-member-display truncate" data-member-id="${memberId}">
                         ${memberName}
                     </div>
-                    <div class="cell-member-edit hidden py-2">
-                        <select data-field="member_id" class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:ring-0 focus:border-primary text-sm p-1">
+                    <div class="cell-member-edit hidden">
+                        <select data-field="member_id" class="inline-edit-select dark:text-white dark:bg-gray-800">
                             <option value="${memberId}" selected>${memberName}</option>
                         </select>
                     </div>
@@ -268,8 +268,8 @@
                     </div>
                 </td>
                 <td class="px-6 py-4 text-right text-primary">
-                    <div class="cell-budget-display amount-cell-with-actions">
-                        ${formattedAmount.replace(currencySymbol + ' ', '')}
+                    <div class="cell-budget-display amount-cell-with-actions whitespace-nowrap">
+                        ${formattedAmount}
                         <div class="mobile-actions-btns">
                             <button type="button" data-action="edit" data-row-id="item-${data.id}" class="mobile-action-btn edit-btn">
                                 <span class="material-symbols-outlined">edit</span>
@@ -280,15 +280,15 @@
                         </div>
                     </div>
                     <div class="cell-budget-edit hidden">
-                        <input type="text" inputmode="decimal" value="${rawAmount}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                        <input type="text" inputmode="decimal" size="1" value="${rawAmount}" data-field="amount" class="inline-edit-input text-right">
                     </div>
                 </td>
                 <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
-                    <div class="actions-display">
+                    <div class="actions-display flex items-center justify-center gap-1">
                         <button type="button" data-action="edit" data-row-id="item-${data.id}" class="p-1 text-slate-500 hover:text-primary"><span class="material-symbols-outlined text-lg">edit</span></button>
                         <button type="button" data-action="delete" data-row-id="item-${data.id}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">delete</span></button>
                     </div>
-                    <div class="actions-edit hidden space-x-2">
+                    <div class="actions-edit hidden flex items-center justify-center gap-1">
                         <button type="button" data-action="save" data-row-id="item-${data.id}" class="p-1 text-primary hover:text-primary/80"><span class="material-symbols-outlined text-lg">check</span></button>
                         <button type="button" data-action="cancel" data-row-id="item-${data.id}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
                     </div>

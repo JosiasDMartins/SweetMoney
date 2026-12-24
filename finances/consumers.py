@@ -25,7 +25,8 @@ class UpdateConsumer(AsyncWebsocketConsumer):
 
         restore_lock_file = Path(settings.BASE_DIR) / '.restore_lock'
         if restore_lock_file.exists():
-            print(f"[WebSocket] Rejecting connection: Database restore in progress.")
+            if settings.DEBUG:
+                print("[WebSocket] Rejecting connection: Database restore in progress.")
             await self.close()
             return
 
@@ -37,13 +38,14 @@ class UpdateConsumer(AsyncWebsocketConsumer):
             await self.close()
             return
 
-        # Rate limiting check
-        allowed, retry_after = WebSocketRateLimiter.check_connection_rate(self.user.id)
+        # Rate limiting check (async cache API so Redis never blocks event loop)
+        allowed, retry_after = await WebSocketRateLimiter.acheck_connection_rate(self.user.id)
         if not allowed:
-            print(
-                f"[WebSocket] Rate limit exceeded for user {self.user.username}. "
-                f"Retry after {retry_after}s"
-            )
+            if settings.DEBUG:
+                print(
+                    f"[WebSocket] Rate limit exceeded for user {self.user.username}. "
+                    f"Retry after {retry_after}s"
+                )
             SecurityLogger.log_connection_rejected('rate_limit_exceeded', self.user.id)
             await self.close(code=4029)  # Custom close code for rate limiting
             return
@@ -54,7 +56,8 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         except Exception as e:
             # Database might be in the middle of restore operation
             # Close connection and let client retry later
-            print(f"[WebSocket] Error getting family ID (DB might be restoring): {e}")
+            if settings.DEBUG:
+                print(f"[WebSocket] Error getting family ID (DB might be restoring): {e}")
             await self.close()
             return
 
@@ -76,8 +79,8 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         # Accept the connection
         await self.accept()
 
-        # Register connection for monitoring
-        WebSocketConnectionMonitor.register_connection(self.user.id, self.channel_name)
+        # Register connection for monitoring (async cache API)
+        await WebSocketConnectionMonitor.aregister_connection(self.user.id, self.channel_name)
 
         # Get client IP from scope
         client_ip = 'unknown'
@@ -87,11 +90,12 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         # Log successful connection
         SecurityLogger.log_connection_attempt(self.user.id, self.user.username, client_ip)
 
-        # Log connection for debugging
-        print(f"[WebSocket] User {self.user.username} connected to family {self.family_id}")
+        if settings.DEBUG:
+            print(f"[WebSocket] User {self.user.username} connected to family {self.family_id}")
 
     async def disconnect(self, close_code):
         """Handle WebSocket disconnection"""
+        from django.conf import settings
         if hasattr(self, 'family_group_name'):
             await self.channel_layer.group_discard(
                 self.family_group_name,
@@ -100,20 +104,16 @@ class UpdateConsumer(AsyncWebsocketConsumer):
 
             # Unregister connection from monitoring and log disconnection
             if hasattr(self, 'user') and self.user.is_authenticated:
-                # Get connection info for duration
-                from finances.websocket_security import WebSocketConnectionMonitor as Monitor
-                conn_info = Monitor.get_connection_info(self.user.id, self.channel_name)
+                conn_info = await WebSocketConnectionMonitor.aget_connection_info(self.user.id, self.channel_name)
                 duration = None
                 if conn_info and 'connected_at' in conn_info:
                     duration = time.time() - conn_info['connected_at']
 
-                # Log disconnection
                 SecurityLogger.log_disconnection(self.user.id, self.user.username, close_code, duration)
+                await WebSocketConnectionMonitor.aunregister_connection(self.user.id, self.channel_name)
 
-                # Unregister from monitoring
-                WebSocketConnectionMonitor.unregister_connection(self.user.id, self.channel_name)
-
-            print(f"[WebSocket] User {self.user.username} disconnected (code: {close_code})")
+            if settings.DEBUG:
+                print(f"[WebSocket] User {self.user.username} disconnected (code: {close_code})")
 
     async def receive(self, text_data):
         """
@@ -125,9 +125,8 @@ class UpdateConsumer(AsyncWebsocketConsumer):
             message_type = data.get('type')
 
             if message_type == 'ping':
-                # Update heartbeat timestamp
                 if hasattr(self, 'user') and self.user.is_authenticated:
-                    WebSocketConnectionMonitor.update_heartbeat(self.user.id, self.channel_name)
+                    await WebSocketConnectionMonitor.aupdate_heartbeat(self.user.id, self.channel_name)
 
                 # Respond to ping for connection health check
                 await self.send(text_data=json.dumps({

@@ -142,6 +142,54 @@ SweetMoney - Family Finance Management
         return False
 
 
+def dispatch_notification_email(member, notification):
+    """
+    Dispatches notification email sending without blocking HTTP responses.
+    - In tests: runs synchronously so mocks/assertions work deterministically.
+    - With Redis + Celery (non-eager): enqueues Celery task on transaction commit.
+    - Local dev without Redis: spawns a daemon thread on transaction commit.
+    """
+    import sys
+    import threading
+    from django.db import close_old_connections
+
+    is_testing = (
+        getattr(settings, 'TESTING', False)
+        or 'test' in sys.argv
+        or getattr(settings, 'CELERY_TASK_ALWAYS_EAGER', False)
+    )
+    if is_testing:
+        return send_notification_email(member, notification)
+
+    member_id = member.id
+    notification_id = notification.id
+
+    def _enqueue():
+        if getattr(settings, 'REDIS_AVAILABLE', False):
+            try:
+                from ..tasks import send_notification_email_task
+                send_notification_email_task.delay(member_id, notification_id)
+                return
+            except Exception:
+                pass
+
+        def _worker():
+            close_old_connections()
+            try:
+                from ..models import FamilyMember, Notification
+                m = FamilyMember.objects.select_related('user').filter(id=member_id).first()
+                n = Notification.objects.filter(id=notification_id).first()
+                if m and n:
+                    send_notification_email(m, n)
+            finally:
+                close_old_connections()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    transaction.on_commit(_enqueue)
+    return True
+
+
 def create_overdue_notifications(family, member):
     """
     Creates notifications for overdue transactions AND upcoming due dates.
@@ -152,7 +200,7 @@ def create_overdue_notifications(family, member):
     This ensures users only receive notifications for transactions in FlowGroups
     they can actually see and access.
     """
-    from ..models import Transaction, Notification, FlowGroup
+    from ..models import Transaction, Notification, FlowGroupAccess
     import datetime as dt
     from django.db.models import Q
 
@@ -160,8 +208,6 @@ def create_overdue_notifications(family, member):
     days_before = member.email_notify_overdue_days_before
 
     # Calculate warning threshold date
-    # If days_before = 3 and today = Feb 12, warning_date = Feb 15
-    # Notifications will be created on Feb 12 for transactions due Feb 15
     warning_date = today + dt.timedelta(days=days_before) if days_before > 0 else today
 
     debug_enabled = getattr(settings, 'DEBUG', False)
@@ -172,84 +218,96 @@ def create_overdue_notifications(family, member):
         print(f"[DEBUG OVERDUE] Days before setting: {days_before}")
         print(f"[DEBUG OVERDUE] Warning date: {warning_date}")
 
-    # Find transactions that are EITHER:
-    # 1. Already overdue (date < today) AND unralized
-    # 2. Due within warning period (date == warning_date) AND unralized
-    transactions_to_check = Transaction.objects.filter(
-        flow_group__family=family,
-        realized=False,
-    ).filter(
-        Q(date__lt=today) | Q(date=warning_date)
-    ).select_related('flow_group', 'member')
+    # Prefetch M2Ms and owner to avoid N+1 queries inside check_member_access_to_flow_group
+    transactions_to_check = list(
+        Transaction.objects.filter(
+            flow_group__family=family,
+            realized=False,
+        ).filter(
+            Q(date__lt=today) | Q(date=warning_date)
+        ).select_related('flow_group', 'flow_group__owner', 'member')
+        .prefetch_related('flow_group__assigned_members', 'flow_group__assigned_children')
+    )
 
     if debug_enabled:
-        print(f"[DEBUG OVERDUE] Transactions to check: {transactions_to_check.count()}")
+        print(f"[DEBUG OVERDUE] Transactions to check: {len(transactions_to_check)}")
+
+    explicit_access_ids = None
+    if member.role == 'CHILD':
+        explicit_access_ids = set(
+            FlowGroupAccess.objects.filter(member=member).values_list('flow_group_id', flat=True)
+        )
+
+    # Pre-load existing overdue/warning notifications for this member in a single query
+    all_overdue_notifs = list(
+        Notification.objects.filter(
+            member=member,
+            notification_type__in=['OVERDUE', 'OVERDUE_WARNING']
+        ).select_related('transaction')
+    )
+    existing_notif_keys = {
+        (n.notification_type, n.transaction_id) for n in all_overdue_notifs if n.transaction_id
+    }
 
     notifications_created = 0
+    from finances.websocket_utils import WebSocketBroadcaster
 
-    for transaction in transactions_to_check:
-        # CRITICAL: Check if member has access to this FlowGroup before creating notification
-        # Only notify users who have ACCESS to the FlowGroup containing the transaction
-        has_access = check_member_access_to_flow_group(member, transaction.flow_group, transaction)
+    for tx in transactions_to_check:
+        has_access = check_member_access_to_flow_group(
+            member, tx.flow_group, tx, explicit_access_ids=explicit_access_ids
+        )
 
         if debug_enabled:
-            print(f"[DEBUG OVERDUE] Transaction {transaction.id} ({transaction.description}): Member {member.user.username} has access: {has_access}")
+            print(f"[DEBUG OVERDUE] Transaction {tx.id} ({tx.description}): Member {member.user.username} has access: {has_access}")
 
         if not has_access:
-            # Member does not have access to this FlowGroup - skip notification
             continue
 
-        if transaction.date < today:
-            # Already overdue
-            days_overdue = (today - transaction.date).days
+        if tx.date < today:
+            days_overdue = (today - tx.date).days
             if days_overdue == 1:
                 message = _("Transaction '%(description)s' is %(days)d day overdue") % {
-                    'description': transaction.description,
+                    'description': tx.description,
                     'days': days_overdue
                 }
             else:
                 message = _("Transaction '%(description)s' is %(days)d days overdue") % {
-                    'description': transaction.description,
+                    'description': tx.description,
                     'days': days_overdue
                 }
             notification_type = 'OVERDUE'
-        elif transaction.date == warning_date and days_before > 0:
-            # Upcoming warning
+        elif tx.date == warning_date and days_before > 0:
             message = _("Transaction '%(description)s' is due in %(days)d day(s)") % {
-                'description': transaction.description,
+                'description': tx.description,
                 'days': days_before
             }
-            notification_type = 'OVERDUE_WARNING'  # NEW TYPE for upcoming warnings
+            notification_type = 'OVERDUE_WARNING'
         else:
             continue
 
-        # URL for FlowGroup
-        target_url = reverse('edit_flow_group', kwargs={'group_id': transaction.flow_group.id}) + f"?period={transaction.flow_group.period_start_date.strftime('%Y-%m-%d')}"
+        if (notification_type, tx.id) in existing_notif_keys:
+            continue
+
+        target_url = reverse('edit_flow_group', kwargs={'group_id': tx.flow_group.id}) + f"?period={tx.flow_group.period_start_date.strftime('%Y-%m-%d')}"
 
         if debug_enabled:
             print(f"[DEBUG OVERDUE] Creating notification: {notification_type} - {message}")
 
-        # Use get_or_create to prevent race conditions - ensures only ONE notification per transaction
-        # Include notification_type in uniqueness check to allow both OVERDUE and OVERDUE_WARNING
         notif, created = Notification.objects.get_or_create(
             family=family,
             member=member,
             notification_type=notification_type,
-            transaction=transaction,
+            transaction=tx,
             defaults={
-                'flow_group': transaction.flow_group,
+                'flow_group': tx.flow_group,
                 'message': message,
                 'target_url': target_url
             }
         )
 
-        # Only send email and broadcast if this is a new notification
         if created:
-            # Send email notification
+            existing_notif_keys.add((notification_type, tx.id))
             send_notification_email(member, notif)
-
-            # Broadcast notification via WebSocket
-            from finances.websocket_utils import WebSocketBroadcaster
             WebSocketBroadcaster.broadcast_to_family(
                 family_id=family.id,
                 message_type='notification_created',
@@ -263,49 +321,31 @@ def create_overdue_notifications(family, member):
             )
             notifications_created += 1
 
-    # Remove notifications for transactions that are NO LONGER overdue
-    # This includes: realized transactions, future dates, or transactions that no longer exist
-    all_overdue_notifs = Notification.objects.filter(
-        member=member,
-        notification_type__in=['OVERDUE', 'OVERDUE_WARNING']
-    ).select_related('transaction')
-
+    # Remove stale notifications in a single bulk delete
+    to_remove = []
     for notif in all_overdue_notifs:
-        # Check if transaction still exists and is actually overdue
-        transaction = notif.transaction
-        if not transaction:
-            # Transaction was deleted - remove notification
-            notif_id = notif.id
-            notif.delete()
-            from finances.websocket_utils import WebSocketBroadcaster
-            WebSocketBroadcaster.broadcast_to_family(
-                family_id=family.id,
-                message_type='notification_removed',
-                data={
-                    'notification_id': notif_id,
-                    'type': notif.notification_type,
-                    'transaction_id': None
-                }
-            )
-            continue
+        tx = notif.transaction
+        if not tx:
+            to_remove.append((notif.id, notif.notification_type, None))
+        elif tx.realized or tx.date >= today:
+            to_remove.append((notif.id, notif.notification_type, tx.id))
 
-        # Transaction exists - check if it's still overdue
-        if transaction.realized or transaction.date >= today:
-            # Transaction is no longer overdue - remove ALL notifications (acknowledged or not)
-            notif_id = notif.id
-            notif.delete()
-            from finances.websocket_utils import WebSocketBroadcaster
+    if to_remove:
+        Notification.objects.filter(id__in=[item[0] for item in to_remove]).delete()
+        for notif_id, notif_type, tx_id in to_remove:
             WebSocketBroadcaster.broadcast_to_family(
                 family_id=family.id,
                 message_type='notification_removed',
                 data={
                     'notification_id': notif_id,
-                    'type': notif.notification_type,
-                    'transaction_id': transaction.id
+                    'type': notif_type,
+                    'transaction_id': tx_id
                 }
             )
 
     return notifications_created
+
+
 def create_overbudget_notifications(family, member, flow_group_to_check=None):
     """
     Cria notificações para FlowGroups que excederam o orçamento.
@@ -322,8 +362,9 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
     member: FamilyMember object
     flow_group_to_check: Optional - se fornecido, verifica apenas este FlowGroup
     """
-    from ..models import FlowGroup, Notification
+    from ..models import FlowGroup, Notification, FlowGroupAccess
     from ..utils.credit_card_utils import uses_cycle_model
+    from ..utils.period_utils import get_current_period_dates
     from django.db.models import Sum, Q
     import logging
     logger = logging.getLogger(__name__)
@@ -338,41 +379,70 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
 
     # Se fornecido flow_group_to_check, verifica apenas aquele FlowGroup
     if flow_group_to_check:
-        # Verifica se é do tipo correto
         if not (flow_group_to_check.group_type == 'EXPENSE_MAIN' or flow_group_to_check.group_type == 'EXPENSE_SECONDARY'):
             if debug_enabled:
                 print(f"[DEBUG OVERBUDGET] FlowGroup is not expense type, skipping")
             return 0
 
-        expense_groups = [flow_group_to_check]
+        expense_groups = list(
+            FlowGroup.objects.filter(id=flow_group_to_check.id)
+            .select_related('owner')
+            .prefetch_related('assigned_members', 'assigned_children')
+            .annotate(total_spent=Sum('transactions__amount'))
+        )
     else:
-        # Filter only Expense Flow Groups (EXPENSE MAIN and EXPENSE SECONDARY)
-        # IMPORTANT: Filtered by member access - only notify users who can see the FlowGroup
-        expense_groups = FlowGroup.objects.filter(
-            family=family
-        ).filter(
-            Q(group_type='EXPENSE_MAIN') | Q(group_type='EXPENSE_SECONDARY')
+        # Scope to current period so historical periods aren't rescanned daily
+        current_start_date, _end_date, _label = get_current_period_dates(family)
+        expense_groups = list(
+            FlowGroup.objects.filter(
+                family=family,
+                period_start_date=current_start_date,
+                group_type__in=['EXPENSE_MAIN', 'EXPENSE_SECONDARY'],
+            )
+            .select_related('owner')
+            .prefetch_related('assigned_members', 'assigned_children')
+            .annotate(total_spent=Sum('transactions__amount'))
         )
 
     if debug_enabled:
         print(f"[DEBUG OVERBUDGET] Found {len(expense_groups)} expense groups to check")
 
+    explicit_access_ids = None
+    if member.role == 'CHILD':
+        explicit_access_ids = set(
+            FlowGroupAccess.objects.filter(member=member).values_list('flow_group_id', flat=True)
+        )
+
+    # Pre-load existing OVERBUDGET notifications for this member & candidate groups
+    group_ids = [fg.id for fg in expense_groups]
+    existing_notifs_by_group = {}
+    if group_ids:
+        for n in Notification.objects.filter(
+            member=member,
+            flow_group_id__in=group_ids,
+            notification_type='OVERBUDGET',
+        ):
+            existing_notifs_by_group.setdefault(n.flow_group_id, []).append(n)
+
     notifications_created = 0
+    to_remove = []
+    from finances.websocket_utils import WebSocketBroadcaster
 
     for flow_group in expense_groups:
         if debug_enabled:
             print(f"[DEBUG OVERBUDGET] Checking group: {flow_group.name} (ID: {flow_group.id}, type: {flow_group.group_type})")
 
-        # CRITICAL: Check if member has access to this FlowGroup before creating notification
-        # Only notify users who have ACCESS to the FlowGroup
-        has_access = check_member_access_to_flow_group(member, flow_group)
+        has_access = check_member_access_to_flow_group(
+            member, flow_group, explicit_access_ids=explicit_access_ids
+        )
 
         if debug_enabled:
             print(f"[DEBUG OVERBUDGET] Member {member.user.username} has access: {has_access}")
 
         if not has_access:
-            # Member does not have access to this FlowGroup - skip notification
             continue
+
+        group_existing = existing_notifs_by_group.get(flow_group.id, [])
 
         # Starting in v1.8.1, cycle-mode credit card containers have no budget.
         is_cycle_card_container = bool(
@@ -381,52 +451,28 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
             and uses_cycle_model(family, flow_group.period_start_date)
         )
         if is_cycle_card_container:
-            deleted_notifications = Notification.objects.filter(
-                member=member,
-                flow_group=flow_group,
-                notification_type='OVERBUDGET'
-            )
-            if deleted_notifications.exists():
-                notification_ids = list(deleted_notifications.values_list('id', flat=True))
-                deleted_notifications.delete()
-                from finances.websocket_utils import WebSocketBroadcaster
-                for notif_id in notification_ids:
-                    WebSocketBroadcaster.broadcast_to_family(
-                        family_id=family.id,
-                        message_type='notification_removed',
-                        data={
-                            'notification_id': notif_id,
-                            'type': 'OVERBUDGET',
-                            'flow_group_id': flow_group.id
-                        }
-                    )
+            for n in group_existing:
+                to_remove.append((n.id, flow_group.id))
             continue
 
-        # Calculate total amount spent
-        # IMPORTANT: Sum works directly with MoneyField in django-money
-        transaction_total = flow_group.transactions.aggregate(
-            total=Sum('amount')
-        )['total'] or Decimal('0')
-
-        # Extract the amount value from Money object and convert to Decimal
-        transaction_total = money_to_decimal(transaction_total)
-
-        # Extract budgeted amount and convert to Decimal
+        transaction_total = money_to_decimal(flow_group.total_spent or Decimal('0'))
         budgeted = money_to_decimal(flow_group.budgeted_amount)
 
         if debug_enabled:
-            print(f"[DEBUG OVERBUDGET]   Realized total: {transaction_total }")
+            print(f"[DEBUG OVERBUDGET]   Realized total: {transaction_total}")
             print(f"[DEBUG OVERBUDGET]   Budgeted amount: {budgeted}")
-            print(f"[DEBUG OVERBUDGET]   Is over budget? {transaction_total  > budgeted}")
+            print(f"[DEBUG OVERBUDGET]   Is over budget? {transaction_total > budgeted}")
 
-        # Verifica se está acima do orçamento
-        if transaction_total  > budgeted:
+        if transaction_total > budgeted:
+            if group_existing:
+                logger.debug(f"[OVERBUDGET] Notification already existed: {flow_group.name}")
+                continue
+
             over_amount = (transaction_total - budgeted).quantize(Decimal('0.01'))
             message = _("%(name)s is over budget by %(amount)s") % {
                 'name': flow_group.name,
                 'amount': over_amount
             }
-
             target_url = reverse('edit_flow_group', kwargs={'group_id': flow_group.id}) + f"?period={flow_group.period_start_date.strftime('%Y-%m-%d')}"
 
             if debug_enabled:
@@ -434,7 +480,6 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
                 print(f"[DEBUG OVERBUDGET]   Message: {message}")
                 print(f"[DEBUG OVERBUDGET]   Target URL: {target_url}")
 
-            # Use get_or_create to prevent race conditions - ensures only ONE notification per FlowGroup
             notif, created = Notification.objects.get_or_create(
                 family=family,
                 member=member,
@@ -446,17 +491,9 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
                 }
             )
 
-            # Only send email and broadcast if this is a new notification
             if created:
                 logger.info(f"[OVERBUDGET] Created notification for {member.user.username}: {flow_group.name} over by {over_amount}")
-
-                # Send email notification
                 send_notification_email(member, notif)
-
-                # Broadcast notification via WebSocket
-                if debug_enabled:
-                    print(f"[DEBUG OVERBUDGET] Broadcasting notification_created via WebSocket")
-                from finances.websocket_utils import WebSocketBroadcaster
                 WebSocketBroadcaster.broadcast_to_family(
                     family_id=family.id,
                     message_type='notification_created',
@@ -469,37 +506,25 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
                         'flow_group_id': flow_group.id
                     }
                 )
-                if debug_enabled:
-                    print(f"[DEBUG OVERBUDGET] Broadcast sent successfully")
                 notifications_created += 1
             else:
                 logger.debug(f"[OVERBUDGET] Notification already existed (race condition avoided): {flow_group.name}")
         else:
-            # Budget is back to normal - remove ALL overbudget notifications (acknowledged or not)
-            # This ensures new notifications can be created if overbudget occurs again
-            deleted_notifications = Notification.objects.filter(
-                member=member,
-                flow_group=flow_group,
-                notification_type='OVERBUDGET'
+            for n in group_existing:
+                to_remove.append((n.id, flow_group.id))
+
+    if to_remove:
+        Notification.objects.filter(id__in=[item[0] for item in to_remove]).delete()
+        for notif_id, fg_id in to_remove:
+            WebSocketBroadcaster.broadcast_to_family(
+                family_id=family.id,
+                message_type='notification_removed',
+                data={
+                    'notification_id': notif_id,
+                    'type': 'OVERBUDGET',
+                    'flow_group_id': fg_id
+                }
             )
-
-            if deleted_notifications.exists():
-                # Get notification IDs before deleting
-                notification_ids = list(deleted_notifications.values_list('id', flat=True))
-                deleted_notifications.delete()
-
-                # Broadcast removal for each deleted notification
-                from finances.websocket_utils import WebSocketBroadcaster
-                for notif_id in notification_ids:
-                    WebSocketBroadcaster.broadcast_to_family(
-                        family_id=family.id,
-                        message_type='notification_removed',
-                        data={
-                            'notification_id': notif_id,
-                            'type': 'OVERBUDGET',
-                            'flow_group_id': flow_group.id
-                        }
-                    )
 
     return notifications_created
 
@@ -628,8 +653,8 @@ def create_new_transaction_notification(transaction, exclude_member=None, is_edi
 
         # Only send email and broadcast if this is a NEW notification
         if created:
-            # Send email notification
-            send_notification_email(member, notif)
+            # Dispatch email notification asynchronously (Celery / daemon thread)
+            dispatch_notification_email(member, notif)
 
             # Broadcast notification via WebSocket
             from finances.websocket_utils import WebSocketBroadcaster
@@ -654,7 +679,7 @@ def create_new_transaction_notification(transaction, exclude_member=None, is_edi
 
 
 
-def check_member_access_to_flow_group(member, flow_group, transaction=None):
+def check_member_access_to_flow_group(member, flow_group, transaction=None, explicit_access_ids=None):
     """
     Checks if a member has access to a FlowGroup.
     Considers child transactions.
@@ -664,6 +689,7 @@ def check_member_access_to_flow_group(member, flow_group, transaction=None):
     member: FamilyMember instance
     flow_group: FlowGroup instance
     transaction: Transaction instance (optional, for special cases)
+    explicit_access_ids: Optional pre-fetched set of flow_group IDs with explicit FlowGroupAccess
 
     Returns:
     bool: True if the member has access
@@ -685,11 +711,13 @@ def check_member_access_to_flow_group(member, flow_group, transaction=None):
         if debug_enabled:
             print(f"[DEBUG ACCESS]   -> Access GRANTED (ADMIN)")
         return True
-    
+
+    prefetched = getattr(flow_group, '_prefetched_objects_cache', {})
+
     # PARENT verifica vários critérios
     if member.role == 'PARENT':
         # Dono do FlowGroup
-        if flow_group.owner == member.user:
+        if flow_group.owner_id == member.user_id:
             if debug_enabled:
                 print(f"[DEBUG ACCESS]   -> Access GRANTED (owner)")
             return True
@@ -707,7 +735,11 @@ def check_member_access_to_flow_group(member, flow_group, transaction=None):
             return True
 
         # Membro explicitamente atribuído
-        if flow_group.assigned_members.filter(id=member.id).exists():
+        if 'assigned_members' in prefetched:
+            is_assigned = any(m.id == member.id for m in prefetched['assigned_members'])
+        else:
+            is_assigned = flow_group.assigned_members.filter(id=member.id).exists()
+        if is_assigned:
             if debug_enabled:
                 print(f"[DEBUG ACCESS]   -> Access GRANTED (assigned member)")
             return True
@@ -717,17 +749,26 @@ def check_member_access_to_flow_group(member, flow_group, transaction=None):
             if debug_enabled:
                 print(f"[DEBUG ACCESS]   -> Access GRANTED (child transaction)")
             return True
-    
+
     # CHILD verifica critérios específicos
     if member.role == 'CHILD':
         # Kids group onde foi atribuído
-        if flow_group.is_kids_group and flow_group.assigned_children.filter(id=member.id).exists():
-            if debug_enabled:
-                print(f"[DEBUG ACCESS]   -> Access GRANTED (assigned to kids group)")
-            return True
+        if flow_group.is_kids_group:
+            if 'assigned_children' in prefetched:
+                is_assigned_child = any(c.id == member.id for c in prefetched['assigned_children'])
+            else:
+                is_assigned_child = flow_group.assigned_children.filter(id=member.id).exists()
+            if is_assigned_child:
+                if debug_enabled:
+                    print(f"[DEBUG ACCESS]   -> Access GRANTED (assigned to kids group)")
+                return True
 
         # Acesso explícito via FlowGroupAccess
-        if FlowGroupAccess.objects.filter(member=member, flow_group=flow_group).exists():
+        if explicit_access_ids is not None:
+            has_explicit = flow_group.id in explicit_access_ids
+        else:
+            has_explicit = FlowGroupAccess.objects.filter(member=member, flow_group=flow_group).exists()
+        if has_explicit:
             if debug_enabled:
                 print(f"[DEBUG ACCESS]   -> Access GRANTED (explicit access)")
             return True

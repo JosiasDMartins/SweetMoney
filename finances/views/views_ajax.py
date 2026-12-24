@@ -73,32 +73,36 @@ def reorder_flow_items_ajax(request):
             return JsonResponse({'error': _('No items data provided.')}, status=400)
 
         payload_ids = [d.get('id') for d in items_data if d.get('id')]
-        group_ids = set(
+        tx_rows = list(
             Transaction.objects.filter(
                 id__in=payload_ids,
                 flow_group__family=family
-            ).values_list('flow_group_id', flat=True)
+            ).select_related('flow_group')
         )
+        group_ids = {t.flow_group_id for t in tx_rows}
         if len(group_ids) > 1:
             return JsonResponse(
                 {'error': _('All items must belong to the same Flow Group.')},
                 status=400
             )
 
-        for item_data in items_data:
-            item_id = item_data.get('id')
-            new_order = item_data.get('order')
-            
-            if item_id and new_order is not None:
-                transaction = Transaction.objects.filter(
-                    id=item_id,
-                    flow_group__family=family
-                ).first()
-                
-                if transaction:
-                    if can_access_flow_group(transaction.flow_group, current_member):
-                        transaction.order = new_order
-                        transaction.save(update_fields=['order'])
+        if tx_rows and can_access_flow_group(tx_rows[0].flow_group, current_member):
+            txs_by_id = {t.id: t for t in tx_rows}
+            to_update = []
+            for item_data in items_data:
+                item_id = item_data.get('id')
+                new_order = item_data.get('order')
+                if item_id and new_order is not None:
+                    try:
+                        tid = int(item_id)
+                    except (TypeError, ValueError):
+                        continue
+                    tx = txs_by_id.get(tid)
+                    if tx is not None and tx.order != new_order:
+                        tx.order = new_order
+                        to_update.append(tx)
+            if to_update:
+                Transaction.objects.bulk_update(to_update, ['order'])
 
         # v1.8.1 (T18): broadcast the new order so other clients re-sort
         # their rows without a reload. Deferred to on_commit: this view is
@@ -183,7 +187,10 @@ def save_flow_item_ajax(request):
         recurrence_total_raw = data.get('recurrence_total', None)
         recurrence_current_raw = data.get('recurrence_current', None)
         
-        print(f"[DEBUG] save_flow_item_ajax called - transaction_id: {transaction_id}, type: {type(transaction_id)}")
+        from django.conf import settings as django_settings
+        _dbg = getattr(django_settings, 'DEBUG', False)
+        if _dbg:
+            print(f"[DEBUG] save_flow_item_ajax called - transaction_id: {transaction_id}, type: {type(transaction_id)}")
         
         if not all([flow_group_id, description, amount_str, date_str]):
             return JsonResponse({'error': _('Missing required fields.')}, status=400)
@@ -197,7 +204,8 @@ def save_flow_item_ajax(request):
             # Frontend sends locale-formatted values (e.g., "1.234,56" for PT-BR, "1,234.56" for EN)
             # normalize_decimal_input handles locale-aware parsing
             amount = normalize_decimal_input(amount_str)
-            print(f"[DEBUG] Amount normalized: {amount} from input: '{amount_str}'")
+            if _dbg:
+                print(f"[DEBUG] Amount normalized: {amount} from input: '{amount_str}'")
         except (ValueError, decimal.InvalidOperation, InvalidOperation) as e:
             return JsonResponse({'error': _('Invalid amount format: %(amount)s') % {'amount': amount_str}}, status=400)
             
@@ -210,9 +218,11 @@ def save_flow_item_ajax(request):
         is_new = False
         if not transaction_id or transaction_id == '0' or transaction_id == 'NEW' or transaction_id is None:
             is_new = True
-            print(f"[DEBUG] New transaction detected")
+            if _dbg:
+                print(f"[DEBUG] New transaction detected")
         else:
-            print(f"[DEBUG] Updating existing transaction: {transaction_id}")
+            if _dbg:
+                print(f"[DEBUG] Updating existing transaction: {transaction_id}")
             
         old_flow_group = None
         old_date = None
@@ -275,7 +285,8 @@ def save_flow_item_ajax(request):
             money_obj = Money(amount, currency)
         else:
             money_obj = Money(abs(amount), currency)
-        print(f"[DEBUG] Creating Money object - Decimal: {amount}, Currency: {currency}, Money.amount: {money_obj.amount}, is_credit_card: {flow_group.is_credit_card}")
+        if _dbg:
+            print(f"[DEBUG] Creating Money object - Decimal: {amount}, Currency: {currency}, Money.amount: {money_obj.amount}, is_credit_card: {flow_group.is_credit_card}")
         transaction.amount = money_obj
         transaction.date = date
         transaction.realized = realized
@@ -405,8 +416,9 @@ def save_flow_item_ajax(request):
                         groups_to_sync.add(copy_for_bill)
         for sync_group in groups_to_sync:
             _sync_card_bill_after_item_change(family, sync_group)
-        print(f"[DEBUG] Transaction saved with ID: {transaction.id}")
-        print(f"[DEBUG] After save - transaction.amount.amount: {transaction.amount.amount}")
+        if _dbg:
+            print(f"[DEBUG] Transaction saved with ID: {transaction.id}")
+            print(f"[DEBUG] After save - transaction.amount.amount: {transaction.amount.amount}")
 
         # Real-time WebSocket broadcast
         try:
@@ -440,10 +452,11 @@ def save_flow_item_ajax(request):
             traceback.print_exc()
 
         # Criar notificação SEMPRE (para novas transações e edições)
-        print(f"[DEBUG] Attempting to create notification for transaction {transaction.id}")
-        print(f"[DEBUG] Current member: {current_member.user.username} (ID: {current_member.id})")
-        print(f"[DEBUG] FlowGroup: {flow_group.name} (ID: {flow_group.id})")
-        print(f"[DEBUG] Is new transaction: {is_new}, Is edit: {not is_new}")
+        if _dbg:
+            print(f"[DEBUG] Attempting to create notification for transaction {transaction.id}")
+            print(f"[DEBUG] Current member: {current_member.user.username} (ID: {current_member.id})")
+            print(f"[DEBUG] FlowGroup: {flow_group.name} (ID: {flow_group.id})")
+            print(f"[DEBUG] Is new transaction: {is_new}, Is edit: {not is_new}")
 
         try:
             # Wrap notification creation in a nested atomic block with savepoint.
@@ -455,7 +468,8 @@ def save_flow_item_ajax(request):
                     exclude_member=current_member,
                     is_edit=(not is_new)  # True se é edição, False se é nova
                 )
-                print(f"[DEBUG] New transaction notification created: {notif_count}")
+                if _dbg:
+                    print(f"[DEBUG] New transaction notification created: {notif_count}")
 
                 # ❌ REMOVED: Overdue and overbudget checks
                 # These should ONLY run via the scheduler at midnight, not on every transaction save.
@@ -1255,11 +1269,13 @@ def list_credit_cards_ajax(request):
 
         from ..utils.credit_card_utils import (
             get_card_bill_total, get_card_mode, get_card_next_bill_total,
+            get_card_cycle_start, _get_cycle_pool_transactions,
         )
 
         card_mode = get_card_mode(family, start_date)
         include_totals = request.GET.get('include_totals') == '1'
         serialized = []
+        shared_cycle_start = get_card_cycle_start(family) if include_totals else None
         if include_totals:
             from ..utils.credit_card_utils import (
                 is_card_bill_overdue, build_card_cycle_context
@@ -1277,8 +1293,9 @@ def list_credit_cards_ajax(request):
         for card in cards:
             card_data = _serialize_credit_card(card)
             if include_totals:
-                bill_total = get_card_bill_total(card, start_date)
-                next_total = get_card_next_bill_total(card, start_date)
+                pool_txs = _get_cycle_pool_transactions(card, cycle_start=shared_cycle_start)
+                bill_total = get_card_bill_total(card, start_date, pool_txs=pool_txs, cycle_start=shared_cycle_start)
+                next_total = get_card_next_bill_total(card, start_date, pool_txs=pool_txs, cycle_start=shared_cycle_start)
                 card_data['bill_total'] = str(bill_total)
                 card_data['next_bill_total'] = str(next_total) if next_total is not None else None
                 card_data['bill_overdue'] = is_card_bill_overdue(card, start_date)
@@ -1290,7 +1307,7 @@ def list_credit_cards_ajax(request):
                     budgeted = money_to_decimal(card.budgeted_amount)
                     card_data['over_budget'] = bool(budgeted) and bill_total > budgeted
                     card_data['budgeted_amount'] = str(budgeted)
-                card_data.update(build_card_cycle_context(card, family, start_date))
+                card_data.update(build_card_cycle_context(card, family, start_date, pool_txs=pool_txs, cycle_start=shared_cycle_start))
             serialized.append(card_data)
 
         return JsonResponse({
@@ -1323,17 +1340,27 @@ def reorder_flow_groups_ajax(request):
         if not groups_data:
             return JsonResponse({'error': _('No groups data provided.')}, status=400)
         
+        affected_ids = [g.get('id') for g in groups_data if g.get('id')]
+        groups_by_id = {
+            g.id: g for g in FlowGroup.objects.filter(id__in=affected_ids, family=family)
+            .prefetch_related('assigned_members', 'assigned_children')
+        }
+        to_update = []
         for group_data in groups_data:
             group_id = group_data.get('id')
             new_order = group_data.get('order')
-
             if group_id and new_order is not None:
-                flow_group = FlowGroup.objects.filter(id=group_id, family=family).first()
-
-                if flow_group:
-                    if can_access_flow_group(flow_group, current_member):
+                try:
+                    gid = int(group_id)
+                except (TypeError, ValueError):
+                    continue
+                flow_group = groups_by_id.get(gid)
+                if flow_group and can_access_flow_group(flow_group, current_member):
+                    if flow_group.order != new_order:
                         flow_group.order = new_order
-                        flow_group.save(update_fields=['order'])
+                        to_update.append(flow_group)
+        if to_update:
+            FlowGroup.objects.bulk_update(to_update, ['order'])
 
         # Real-time WebSocket broadcast for reorder.
         # v1.8.1 (T17): rebuild the payload from the DB so it carries the
@@ -1369,6 +1396,7 @@ def reorder_flow_groups_ajax(request):
 
 @login_required
 @require_POST
+@db_transaction.atomic
 def reorder_income_items_ajax(request):
     """AJAX: Reorders Income items on the dashboard."""
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
@@ -1385,39 +1413,48 @@ def reorder_income_items_ajax(request):
         if not items_data:
             return JsonResponse({'error': _('No items data provided.')}, status=400)
 
+        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+        items_by_id = {
+            t.id: t for t in Transaction.objects.filter(
+                id__in=affected_ids,
+                flow_group__family=family,
+                flow_group__group_type='INCOME'
+            ).select_related('member__user', 'flow_group')
+        }
+        to_update = []
         for item_data in items_data:
             item_id = item_data.get('id')
             new_order = item_data.get('order')
 
             if item_id and new_order is not None:
-                income_item = Transaction.objects.filter(
-                    id=item_id,
+                try:
+                    tid = int(item_id)
+                except (TypeError, ValueError):
+                    continue
+                income_item = items_by_id.get(tid)
+                if income_item:
+                    can_reorder = (
+                        current_member.role == 'ADMIN'
+                        or (income_item.member and income_item.member.user_id == request.user.id)
+                    )
+                    if can_reorder and income_item.order != new_order:
+                        income_item.order = new_order
+                        to_update.append(income_item)
+
+        if to_update:
+            Transaction.objects.bulk_update(to_update, ['order'])
+
+        def _broadcast_income_items_reordered():
+            reordered_items = list(
+                Transaction.objects.filter(
+                    id__in=affected_ids,
                     flow_group__family=family,
                     flow_group__group_type='INCOME'
-                ).first()
-
-                if income_item:
-                    # Check permissions - income items don't have owner, check via member
-                    if income_item.member and (income_item.member.user == request.user or current_member.role == 'ADMIN'):
-                        income_item.order = new_order
-                        income_item.save(update_fields=['order'])
-                    elif current_member.role == 'ADMIN':
-                        # Allow admin to reorder any income
-                        income_item.order = new_order
-                        income_item.save(update_fields=['order'])
-
-        # v1.8.1 (T18): broadcast the new income order so other clients
-        # re-sort the income widget without a reload. This view is not
-        # atomic (each save auto-commits), so a direct broadcast after the
-        # loop is already post-commit.
-        affected_ids = [d.get('id') for d in items_data if d.get('id')]
-        reordered_items = Transaction.objects.filter(
-            id__in=affected_ids,
-            flow_group__family=family,
-            flow_group__group_type='INCOME'
-        ).order_by('order')
-        if reordered_items.exists():
-            first = reordered_items.first()
+                ).select_related('flow_group').order_by('order')
+            )
+            if not reordered_items:
+                return
+            first = reordered_items[0]
             broadcast_data = {
                 # Transaction carries no currency of its own: the silo lives
                 # on the FlowGroup (empty for the default currency).
@@ -1436,6 +1473,8 @@ def reorder_income_items_ajax(request):
                 )
             except Exception as e:
                 print(f"[WebSocket] Broadcast error on income items reorder: {e}")
+
+        db_transaction.on_commit(_broadcast_income_items_reordered)
 
         return JsonResponse({'status': 'success'})
 
@@ -1659,17 +1698,6 @@ def save_bank_balance_ajax(request):
                 period_start_date=period_start_date
             )
 
-        # Real-time WebSocket broadcast
-        try:
-            db_transaction.on_commit(
-                lambda: WebSocketBroadcaster.broadcast_bank_balance_updated(
-                    bank_balance=bank_balance,
-                    actor_user=request.user
-                )
-            )
-        except Exception as e:
-            print(f"[WebSocket] Broadcast error: {e}")
-
         # Calculate new total after save (active currency silo only)
         tot_bank = BankBalance.objects.filter(
             family=family,
@@ -1678,6 +1706,18 @@ def save_bank_balance_ajax(request):
         ).aggregate(total=Sum('amount'))['total']
 
         total_bank_balance = money_to_decimal(tot_bank)
+
+        # Real-time WebSocket broadcast (reuse already-computed total)
+        try:
+            db_transaction.on_commit(
+                lambda: WebSocketBroadcaster.broadcast_bank_balance_updated(
+                    bank_balance=bank_balance,
+                    actor_user=request.user,
+                    total_bank_balance=total_bank_balance,
+                )
+            )
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error: {e}")
 
         amount_value = str(bank_balance.amount.amount)
         
@@ -2305,13 +2345,15 @@ def toggle_flowgroup_recurring_ajax(request):
 
                 # Unmark all fixed transactions
                 fixed_transactions.update(is_fixed=False)
+                from ..utils.metrics_cache import bump_family_version
+                bump_family_version(family.id)
                 print(f"[FlowGroup] Unmarked {fixed_count} fixed transactions when disabling recurring")
 
                 # Broadcast WebSocket update for each unmarked transaction
                 for transaction in transactions_to_update:
                     try:
-                        # Refresh from DB to get updated is_fixed value
-                        transaction.refresh_from_db()
+                        # Update in-memory state instead of issuing N refresh_from_db queries
+                        transaction.is_fixed = False
                         WebSocketBroadcaster.broadcast_transaction_updated(
                             transaction=transaction,
                             actor_user=request.user
@@ -2543,34 +2585,35 @@ def get_bank_reconciliation_summary_ajax(request):
                 'has_warning': has_warning,
             }
         else:
-            income_transactions = Transaction.objects.filter(
-                flow_group__family=family,
-                flow_group__period_start_date=start_date,
-                flow_group__group_type=FLOW_TYPE_INCOME,
-                realized=True
-            ).filter(fcq_trans)
-            expense_transactions = Transaction.objects.filter(
-                flow_group__family=family,
-                flow_group__period_start_date=start_date,
-                flow_group__group_type__in=['EXPENSE_MAIN', 'EXPENSE_SECONDARY'],
-                realized=True
-            ).exclude(flow_group__is_investment=True).filter(fcq_trans)
+            income_by_member = {
+                row['member_id']: money_to_decimal(row['total'])
+                for row in Transaction.objects.filter(
+                    flow_group__family=family,
+                    flow_group__period_start_date=start_date,
+                    flow_group__group_type=FLOW_TYPE_INCOME,
+                    realized=True
+                ).filter(fcq_trans).values('member_id').annotate(total=Sum('amount'))
+            }
+            expenses_by_member = {
+                row['member_id']: money_to_decimal(row['total'])
+                for row in Transaction.objects.filter(
+                    flow_group__family=family,
+                    flow_group__period_start_date=start_date,
+                    flow_group__group_type__in=['EXPENSE_MAIN', 'EXPENSE_SECONDARY'],
+                    realized=True
+                ).exclude(flow_group__is_investment=True).filter(fcq_trans).values('member_id').annotate(total=Sum('amount'))
+            }
+            bank_by_member = {
+                row['member_id']: money_to_decimal(row['total'])
+                for row in bank_balances.values('member_id').annotate(total=Sum('amount'))
+            }
 
             members_data = []
             for member in family_members:
-                mem_inc = income_transactions.filter(member=member).aggregate(total=Sum('amount'))['total']
-                mem_exp = expense_transactions.filter(member=member).aggregate(total=Sum('amount'))['total']
-
-                # Handle Money object or None for income
-                member_income = money_to_decimal(mem_inc)
-
-                # Handle Money object or None for expenses
-                member_expenses = money_to_decimal(mem_exp)
-
+                member_income = income_by_member.get(member.id, Decimal('0.00'))
+                member_expenses = expenses_by_member.get(member.id, Decimal('0.00'))
                 member_calculated_balance = member_income - member_expenses
-
-                mem_bank = bank_balances.filter(member=member).aggregate(total=Sum('amount'))['total']
-                member_bank_balance = money_to_decimal(mem_bank)
+                member_bank_balance = bank_by_member.get(member.id, Decimal('0.00'))
 
                 member_discrepancy = member_bank_balance - member_calculated_balance
                 member_discrepancy_percentage, member_has_warning = compute_discrepancy_percentage(
@@ -2589,13 +2632,8 @@ def get_bank_reconciliation_summary_ajax(request):
                         if member_discrepancy_percentage is not None else None),
                     'has_warning': member_has_warning,
                 })
-            
-            # Calculate total bank balance (all accounts, regardless of member)
-            tot_bank_all = bank_balances.aggregate(total=Sum('amount'))['total']
-            if tot_bank_all is None:
-                total_bank_balance_detailed = Decimal('0.00')
-            else:
-                total_bank_balance_detailed = money_to_decimal(tot_bank_all)
+
+            total_bank_balance_detailed = sum(bank_by_member.values(), Decimal('0.00'))
 
             reconciliation_data = {
                 'mode': 'detailed',
@@ -2842,24 +2880,29 @@ def reorder_shop_list_items_ajax(request):
         if not items_data:
             return JsonResponse({'error': _('No items data provided.')}, status=400)
 
+        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+        items_by_id = {
+            i.id: i for i in ShopListItem.objects.filter(
+                id__in=affected_ids,
+                shop_list__family=family
+            ).select_related('shop_list')
+        }
+        to_update = []
         for item_data in items_data:
             item_id = item_data.get('id')
             new_order = item_data.get('order')
-
             if item_id and new_order is not None:
-                item = ShopListItem.objects.filter(
-                    id=item_id,
-                    shop_list__family=family
-                ).first()
-
+                try:
+                    iid = int(item_id)
+                except (TypeError, ValueError):
+                    continue
+                item = items_by_id.get(iid)
                 if item and can_access_shop_list(item.shop_list, current_member):
-                    item.order = new_order
-                    item.save(update_fields=['order'])
-
-        # v1.8.1 (T23): broadcast the new order per affected list, so other
-        # clients re-sort their rows without a reload. Deferred to
-        # on_commit: this view is atomic.
-        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+                    if item.order != new_order:
+                        item.order = new_order
+                        to_update.append(item)
+        if to_update:
+            ShopListItem.objects.bulk_update(to_update, ['order'])
 
         def _broadcast_shoplist_items_reordered():
             items_by_list = {}
@@ -3389,10 +3432,12 @@ def list_investments_ajax(request):
     try:
         from ..utils.currency_utils import get_active_currency
         active_currency = get_active_currency(request, family)
-        investments = Investment.objects.filter(family=family).order_by('name')
+        investments = list(Investment.objects.filter(family=family).order_by('name'))
         payload = [WebSocketBroadcaster.investment_payload(i) for i in investments]
-        from ..views.views_utils import get_total_invested
-        total = get_total_invested(family, active_currency)
+        total = sum(
+            (money_to_decimal(i.balance) for i in investments if i.currency == active_currency),
+            Decimal('0.00'),
+        ).quantize(Decimal('0.01'))
         return JsonResponse({
             'status': 'success',
             'investments': payload,

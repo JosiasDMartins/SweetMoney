@@ -4,7 +4,7 @@
 {% load i18n %}
 
 {% block content %}
-<main class="p-6 md:p-10 lg:p-12">
+<div class="p-6 md:p-10 lg:p-12">
     <div class="max-w-4xl mx-auto">
         <a href="{% url 'investments' %}{% if selected_period %}?period={{ selected_period }}{% endif %}"
            class="inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline mb-4">
@@ -97,5 +97,5 @@
         </div>
         {% endif %}
     </div>
-</main>
+</div>
 {% endblock %}

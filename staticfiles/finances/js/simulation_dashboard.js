@@ -190,6 +190,9 @@
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                animation: {
+                    duration: 220
+                },
                 plugins: {
                     legend: {
                         position: 'right',
@@ -302,14 +305,14 @@
             + '<td class="px-2 py-3 text-center sim-drag-handle-income">'
             + '<span class="material-symbols-outlined text-gray-400 dark:text-gray-500 text-base cursor-grab active:cursor-grabbing">drag_indicator</span></td>'
             + '<td class="py-3 px-3 text-sm text-[#0d171b] dark:text-white">'
-            + '<div class="sim-cell-desc-display"><span>' + esc(tx.description) + '</span>' + badgeHtml + '</div>'
-            + '<div class="sim-cell-desc-edit hidden"><input type="text" data-sim-field="description" value="' + esc(tx.description) + '" class="w-full border-b border-primary bg-transparent text-xs p-1 focus:outline-none"></div></td>'
+            + '<div class="sim-cell-desc-display truncate" title="' + esc(tx.description) + '"><span>' + esc(tx.description) + '</span>' + badgeHtml + '</div>'
+            + '<div class="sim-cell-desc-edit hidden"><input type="text" size="1" data-sim-field="description" value="' + esc(tx.description) + '" class="inline-edit-input inline-edit-input-xs"></div></td>'
             + '<td class="py-3 px-2 text-xs text-gray-500 dark:text-gray-400 text-center">'
-            + '<div class="sim-cell-date-display">' + esc(tx.date_short) + '</div>'
-            + '<div class="sim-cell-date-edit hidden"><input type="date" data-sim-field="date" value="' + esc(tx.date) + '" class="w-full border-b border-primary bg-transparent dark:text-white text-xs p-1 focus:outline-none"></div></td>'
+            + '<div class="sim-cell-date-display whitespace-nowrap">' + esc(tx.date_short) + '</div>'
+            + '<div class="sim-cell-date-edit hidden compact-date-wrap"><input type="date" data-sim-field="date" value="' + esc(tx.date) + '" data-display-value="' + esc(tx.date_short) + '" class="compact-date-input"></div></td>'
             + '<td class="py-3 px-3 text-sm text-right ' + amountColor + ' sim-amount-cell">'
-            + '<div class="sim-cell-amount-display">' + esc(sym()) + ' ' + esc(formatMoney(tx.amount)) + '</div>'
-            + '<div class="sim-cell-amount-edit hidden"><input type="text" inputmode="decimal" data-sim-field="amount" value="' + esc(formatMoney(tx.amount)) + '" class="w-24 border-b border-primary bg-transparent text-xs text-right p-1 focus:outline-none"></div></td>'
+            + '<div class="sim-cell-amount-display whitespace-nowrap">' + esc(sym()) + ' ' + esc(formatMoney(tx.amount)) + '</div>'
+            + '<div class="sim-cell-amount-edit hidden"><input type="text" inputmode="decimal" size="1" data-sim-field="amount" value="' + esc(formatMoney(tx.amount)) + '" class="inline-edit-input inline-edit-input-xs text-right"></div></td>'
             + '<td class="py-3 px-2 text-center">'
             + '<button type="button" data-sim-action="toggle-income-realized" data-tx-id="' + tx.id + '" class="sim-realized-toggle relative inline-block w-9 h-5 transition duration-200 rounded-full cursor-pointer ' + toggleBg + '">'
             + '<span class="absolute left-0.5 top-0.5 inline-block w-4 h-4 transition-transform duration-200 transform bg-white rounded-full ' + knobPos + '"></span></button></td>'
@@ -824,6 +827,20 @@
                 showModal('sim-delete-modal');
             } else if (action === 'submit-delete') {
                 submitDelete();
+            }
+        });
+
+        function syncCompactDate(input) {
+            if (!input || !input.value) return;
+            var parts = input.value.split('-');
+            if (parts.length === 3) {
+                input.setAttribute('data-display-value', parts[2] + '/' + parts[1]);
+            }
+        }
+        document.querySelectorAll('.compact-date-input').forEach(syncCompactDate);
+        document.addEventListener('change', function (event) {
+            if (event.target && event.target.classList && event.target.classList.contains('compact-date-input')) {
+                syncCompactDate(event.target);
             }
         });
 

@@ -2254,7 +2254,8 @@ class PerformanceFixesTest(TestCase):
         self.assertTrue(all(p['has_data'] for p in periods))
 
         # Bulk history query count stays flat regardless of period count
-        with self.assertNumQueries(7):
+        # (down from 7 to 6 after reading prefetched family.configuration)
+        with self.assertNumQueries(6):
             history = get_periods_history(family, starts[-1], currency='USD')
         self.assertEqual(len(history['labels']), 5)
         self.assertEqual(history['values'], [400.0, 400.0, 400.0, 400.0, 400.0])
@@ -2409,8 +2410,9 @@ class PerformanceFixesTest(TestCase):
             date=ps, realized=True, member=member,
         )
 
-        # 1 card_cycle_start + 1 Transaction agg + 1 CC payment scan + 1 FlowGroup agg = 4 queries
-        with self.assertNumQueries(4):
+        # 1 Transaction agg + 1 CC payment scan + 1 FlowGroup agg = 3 queries
+        # (down from 4 after reading prefetched family.configuration)
+        with self.assertNumQueries(3):
             ytd = get_year_to_date_metrics(family, pe, member, currency='USD')
         self.assertEqual(ytd['ytd_income'], '3000.00')
         self.assertEqual(ytd['ytd_investments'], '500.00')
@@ -3514,3 +3516,292 @@ class WhatsNewTest(TestCase):
 
 
 
+
+
+class PerformanceImprovementsTests(TestCase):
+    """Tests for v1.9.1 performance optimizations."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        from finances.context_processors import VERSION
+        from finances.models import EXPENSE_MAIN, SystemVersion
+        cache.clear()
+        SystemVersion.set_version(VERSION)
+        self.family = Family.objects.create(name='Perf Family')
+        FamilyConfiguration.objects.create(
+            family=self.family,
+            period_type='M',
+            starting_day=1,
+            base_currency='USD',
+            card_cycle_start=None,
+        )
+        self.user = User.objects.create_user(username='perfadmin', email='perf@example.com', password='pw')
+        self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='ADMIN')
+        self.period_start = date(2026, 12, 1)
+        self.group = FlowGroup.objects.create(
+            name='Perf Group',
+            family=self.family,
+            owner=self.user,
+            group_type=EXPENSE_MAIN,
+            period_start_date=self.period_start,
+            budgeted_amount=Money(Decimal('500.00'), 'USD'),
+            currency='USD',
+            order=0,
+        )
+        self.group2 = FlowGroup.objects.create(
+            name='Perf Group 2',
+            family=self.family,
+            owner=self.user,
+            group_type=EXPENSE_MAIN,
+            period_start_date=self.period_start,
+            budgeted_amount=Money(Decimal('300.00'), 'USD'),
+            currency='USD',
+            order=1,
+        )
+
+    def test_notifications_processor_is_count_only(self):
+        from django.test import RequestFactory
+        from finances.context_processors import notifications_processor
+        from finances.models import Notification
+
+        Notification.objects.create(
+            family=self.family,
+            member=self.member,
+            notification_type='OVERDUE',
+            flow_group=self.group,
+            message='Unread 1',
+        )
+        Notification.objects.create(
+            family=self.family,
+            member=self.member,
+            notification_type='OVERBUDGET',
+            flow_group=self.group,
+            message='Unread 2',
+        )
+        Notification.objects.create(
+            family=self.family,
+            member=self.member,
+            notification_type='NEW_TRANSACTION',
+            flow_group=self.group,
+            message='Acked',
+            is_acknowledged=True,
+        )
+
+        req = RequestFactory().get('/')
+        req.user = self.user
+        ctx = notifications_processor(req)
+        self.assertEqual(ctx['unread_notifications_count'], 2)
+        self.assertEqual(ctx['unread_notifications'], [])
+
+    def test_metrics_cache_version_bump_and_signal(self):
+        from django.test import override_settings
+        from finances.utils.metrics_cache import (
+            bump_family_version,
+            get_family_cache_version,
+        )
+
+        v1 = get_family_cache_version(self.family.id)
+        self.assertEqual(v1, 1)
+        bump_family_version(self.family.id)
+        v2 = get_family_cache_version(self.family.id)
+        self.assertEqual(v2, 2)
+
+        with override_settings(DISABLE_METRICS_CACHE=False):
+            with self.captureOnCommitCallbacks(execute=True):
+                tx = Transaction.objects.create(
+                    description='Signal Item',
+                    amount=Money(Decimal('25.00'), 'USD'),
+                    date=self.period_start,
+                    flow_group=self.group,
+                    member=self.member,
+                )
+            v3 = get_family_cache_version(self.family.id)
+            self.assertGreater(v3, v2)
+
+            with self.captureOnCommitCallbacks(execute=True):
+                tx.delete()
+            v4 = get_family_cache_version(self.family.id)
+            self.assertGreater(v4, v3)
+
+    def test_setup_middleware_does_not_sleep_without_restore_marker(self):
+        from unittest.mock import patch
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+        from finances import middleware as mw_mod
+
+        mw_mod._sqlite_restore_pending = False
+        mw = mw_mod.SetupRequiredMiddleware(lambda req: HttpResponse('OK'))
+        req = RequestFactory().get('/login/')
+
+        with patch.object(mw_mod.time, 'sleep') as mock_sleep:
+            resp = mw(req)
+        self.assertEqual(resp.status_code, 200)
+        mock_sleep.assert_not_called()
+
+        mw_mod.mark_sqlite_restored()
+        self.assertTrue(mw_mod._sqlite_restore_pending)
+        with patch.object(mw_mod.time, 'sleep'):
+            with patch.object(mw_mod.connection, 'close'):
+                resp = mw(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(mw_mod._sqlite_restore_pending)
+
+    def test_async_websocket_rate_limiter_and_monitor(self):
+        from asgiref.sync import async_to_sync
+        from finances.websocket_security import WebSocketConnectionMonitor, WebSocketRateLimiter
+
+        allowed, retry_after = async_to_sync(WebSocketRateLimiter.acheck_connection_rate)(
+            self.user.id, max_attempts=2, window_seconds=60
+        )
+        self.assertTrue(allowed)
+        self.assertIsNone(retry_after)
+
+        allowed2, retry_after2 = async_to_sync(WebSocketRateLimiter.acheck_connection_rate)(
+            self.user.id, max_attempts=2, window_seconds=60
+        )
+        self.assertTrue(allowed2)
+        self.assertIsNone(retry_after2)
+
+        allowed3, retry_after3 = async_to_sync(WebSocketRateLimiter.acheck_connection_rate)(
+            self.user.id, max_attempts=2, window_seconds=60
+        )
+        self.assertFalse(allowed3)
+        self.assertIsInstance(retry_after3, int)
+
+        async_to_sync(WebSocketRateLimiter.areset_user_limit)(self.user.id)
+
+        async_to_sync(WebSocketConnectionMonitor.aregister_connection)(self.user.id, 'chan-1')
+        info = async_to_sync(WebSocketConnectionMonitor.aget_connection_info)(self.user.id, 'chan-1')
+        self.assertIsNotNone(info)
+        healthy, _reason = async_to_sync(WebSocketConnectionMonitor.acheck_connection_health)(self.user.id, 'chan-1')
+        self.assertTrue(healthy)
+        async_to_sync(WebSocketConnectionMonitor.aunregister_connection)(self.user.id, 'chan-1')
+        self.assertIsNone(async_to_sync(WebSocketConnectionMonitor.aget_connection_info)(self.user.id, 'chan-1'))
+
+    def test_bulk_update_reorder_endpoints(self):
+        import json
+
+        tx1 = Transaction.objects.create(
+            description='Item 1',
+            amount=Money(Decimal('10.00'), 'USD'),
+            date=self.period_start,
+            flow_group=self.group,
+            member=self.member,
+            order=0,
+        )
+        tx2 = Transaction.objects.create(
+            description='Item 2',
+            amount=Money(Decimal('20.00'), 'USD'),
+            date=self.period_start,
+            flow_group=self.group,
+            member=self.member,
+            order=1,
+        )
+
+        self.client.force_login(self.user)
+        resp = self.client.post(
+            reverse('reorder_flow_items_ajax'),
+            data=json.dumps({'items': [{'id': tx1.id, 'order': 1}, {'id': tx2.id, 'order': 0}]}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp.status_code, 200)
+        tx1.refresh_from_db()
+        tx2.refresh_from_db()
+        self.assertEqual(tx1.order, 1)
+        self.assertEqual(tx2.order, 0)
+
+        resp_g = self.client.post(
+            reverse('reorder_flow_groups_ajax'),
+            data=json.dumps({'groups': [{'id': self.group.id, 'order': 1}, {'id': self.group2.id, 'order': 0}]}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(resp_g.status_code, 200)
+        self.group.refresh_from_db()
+        self.group2.refresh_from_db()
+        self.assertEqual(self.group.order, 1)
+        self.assertEqual(self.group2.order, 0)
+
+    def test_need_container_update_v191(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from finances.github_utils import requires_container_update
+
+        ncu_path = Path(__file__).resolve().parent.parent / 'need_container_update.txt'
+        content = ncu_path.read_text(encoding='utf-8').strip()
+        self.assertEqual(content, 'v1.9.1')
+
+        with patch('finances.github_utils.get_min_container_version_from_github', return_value='1.9.1'):
+            self.assertTrue(requires_container_update('1.9.0', '1.9.1'))
+            self.assertFalse(requires_container_update('1.9.1', '1.9.1'))
+            self.assertFalse(requires_container_update('1.9.2', '1.9.2'))
+
+    def test_multi_worker_daphne_nginx_config_and_update_monitor(self):
+        import importlib.util
+        import subprocess
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+
+        root = Path(__file__).resolve().parent.parent
+        build_scripts = root / 'extras' / 'docker_build' / 'build_scripts'
+
+        # Verify LF line endings (no CRLF) on container scripts and configs
+        for rel in [
+            root / 'need_container_update.txt',
+            build_scripts / 'entrypoint.sh',
+            build_scripts / 'nginx.conf',
+            build_scripts / 'supervisord.conf',
+            build_scripts / 'Dockerfile',
+            build_scripts / 'update_monitor.py',
+            root / 'extras' / 'docker_build' / 'build_docker.sh',
+        ]:
+            raw = rel.read_bytes()
+            self.assertNotIn(b'\r\n', raw, f'CRLF found in {rel.name}')
+
+        nginx_conf = (build_scripts / 'nginx.conf').read_text(encoding='utf-8')
+        self.assertIn('listen 8000;', nginx_conf)
+        self.assertIn('include /etc/nginx/conf.d/daphne_upstream.conf;', nginx_conf)
+        self.assertIn('gzip_static on;', nginx_conf)
+        self.assertIn('location /ws/', nginx_conf)
+        self.assertIn('proxy_set_header X-Forwarded-Proto $forwarded_proto;', nginx_conf)
+        self.assertIn('client_max_body_size 100M;', nginx_conf)
+
+        sup_conf = (build_scripts / 'supervisord.conf').read_text(encoding='utf-8')
+        self.assertIn('numprocs=%(ENV_DAPHNE_WORKERS)s', sup_conf)
+        self.assertIn('--bind 127.0.0.1 --port 80%(process_num)02d', sup_conf)
+        self.assertIn('[program:nginx]', sup_conf)
+        self.assertIn('[program:celery]', sup_conf)
+
+        dockerfile = (build_scripts / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertIn('DAPHNE_WORKERS=2', dockerfile)
+        self.assertIn('nginx', dockerfile)
+        self.assertIn('nginx -t', dockerfile)
+
+        entrypoint = (build_scripts / 'entrypoint.sh').read_text(encoding='utf-8')
+        self.assertIn('DAPHNE_WORKERS="${DAPHNE_WORKERS:-2}"', entrypoint)
+        self.assertIn('daphne_upstream.conf', entrypoint)
+        self.assertIn('export DAPHNE_WORKERS', entrypoint)
+
+        build_sh = (root / 'extras' / 'docker_build' / 'build_docker.sh').read_text(encoding='utf-8')
+        self.assertIn('nginx.conf', build_sh)
+
+        # Verify update_monitor runs collectstatic, restarts daphne:* and celery
+        um_path = build_scripts / 'update_monitor.py'
+        spec = importlib.util.spec_from_file_location('update_monitor_under_test', um_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ok_proc = MagicMock(returncode=0, stdout='ok', stderr='')
+        with patch.object(mod.subprocess, 'run', return_value=ok_proc) as mock_run:
+            restarted = mod.process_flags(['reload.flag'])
+        self.assertTrue(restarted)
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertEqual(
+            cmds,
+            [
+                ['python', 'manage.py', 'collectstatic', '--noinput'],
+                ['supervisorctl', 'restart', 'daphne:*'],
+                ['supervisorctl', 'restart', 'celery'],
+            ],
+        )

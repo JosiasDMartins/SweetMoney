@@ -32,43 +32,10 @@ function getTodayInUserTimezone() {
     }
 }
 
-// ===== 1. DARK MODE INITIALIZATION =====
-// NOTE: Initial dark mode setup is now handled by dark_mode_init.js (loaded in <head>)
-// This prevents FOUC (Flash of Unstyled Content) on page load
-// The toggle functionality below only handles user interactions after page load
-
-// ===== 2. DPI SCALING ADJUSTMENT (MUST RUN IMMEDIATELY) =====
-(function () {
-    'use strict';
-
-    // Detect and adjust for Windows DPI scaling
-    function adjustForDPIScaling() {
-        const dpr = window.devicePixelRatio || 1;
-        const screenWidth = window.screen.width * dpr;
-
-        // If DPI scaling is detected (devicePixelRatio > 1) on a FullHD or smaller screen
-        // Apply a slight zoom reduction to prevent UI elements from being cut off
-        if (dpr >= 1.5 && screenWidth <= 1920) {
-            // Calculate optimal zoom level
-            const optimalZoom = Math.max(0.85, 1 / (dpr * 0.85));
-            document.documentElement.style.zoom = optimalZoom;
-
-            console.log('[DPI Adjust] Detected DPI scaling:', dpr, '| Applying zoom:', optimalZoom);
-        }
-    }
-
-    // Run on page load
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', adjustForDPIScaling);
-    } else {
-        adjustForDPIScaling();
-    }
-
-    // Re-adjust on window resize
-    window.addEventListener('resize', function () {
-        adjustForDPIScaling();
-    });
-})();
+// ===== 1. DARK MODE & DPI SCALING INITIALIZATION =====
+// NOTE: Initial dark mode and DPI scaling are handled by dark_mode_init.js (loaded in <head>)
+// This prevents FOUC (Flash of Unstyled Content) and post-paint zoom snaps on page load.
+// The toggle functionality below only handles user interactions after page load.
 
 // ===== WAIT FOR DOM BEFORE CONTINUING =====
 document.addEventListener('DOMContentLoaded', function () {
@@ -523,6 +490,7 @@ function initializeDarkModeToggle() {
         themeToggle.addEventListener('click', () => {
             htmlElement.classList.toggle('dark');
             const newTheme = htmlElement.classList.contains('dark') ? 'dark' : 'light';
+            htmlElement.style.colorScheme = newTheme;
             localStorage.setItem('theme', newTheme);
             setIcons();
         });
@@ -546,14 +514,13 @@ function initializePWA() {
                     console.log('[PWA] Service Worker registered successfully:', registration.scope);
                     console.log('[PWA] Server version: ' + SERVER_VERSION);
 
-                    // Check for service worker updates periodically.
-                    // New versions are applied AUTOMATICALLY: the SW calls skipWaiting() +
-                    // clients.claim(), and the controllerchange listener below reloads the page.
-                    // HTML pages and versioned JS (?v=...) are never cached, so a reinstall is
-                    // NOT required to see new features — the installed app self-updates.
+                    // Check for service worker updates every 30 minutes (skip background tabs).
+                    // Browsers also automatically check for SW updates on navigation.
                     setInterval(() => {
-                        registration.update();
-                    }, 60000); // Check every minute
+                        if (!document.hidden) {
+                            registration.update();
+                        }
+                    }, 1800000);
                 })
                 .catch((error) => {
                     console.error('[PWA] Service Worker registration failed:', error);

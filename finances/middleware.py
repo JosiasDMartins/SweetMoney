@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 _MIDDLEWARE_CACHE_TTL = 60.0
 _users_exist_cache = {'value': False, 'expires_at': 0.0}
 _db_version_cache = {'set': False, 'value': None, 'expires_at': 0.0}
+_sqlite_restore_pending = False
 
 
 def _middleware_cache_enabled():
@@ -37,6 +38,28 @@ def invalidate_middleware_caches():
     _db_version_cache['set'] = False
     _db_version_cache['value'] = None
     _db_version_cache['expires_at'] = 0.0
+
+
+def mark_sqlite_restored():
+    """Signal middleware to reopen DB connections once after an explicit restore."""
+    global _sqlite_restore_pending
+    _sqlite_restore_pending = True
+    invalidate_middleware_caches()
+
+
+def get_cached_db_version():
+    """Return SystemVersion.get_current_version() backed by the 60s middleware TTL cache."""
+    from finances.models import SystemVersion
+    cache_enabled = _middleware_cache_enabled()
+    now = time.monotonic()
+    if cache_enabled and _db_version_cache['set'] and now < _db_version_cache['expires_at']:
+        return _db_version_cache['value']
+    db_version = SystemVersion.get_current_version()
+    if cache_enabled and db_version:
+        _db_version_cache['set'] = True
+        _db_version_cache['value'] = db_version
+        _db_version_cache['expires_at'] = now + _MIDDLEWARE_CACHE_TTL
+    return db_version
 
 
 def handle_corrupted_database():
@@ -144,8 +167,20 @@ class SetupRequiredMiddleware:
     
     def __init__(self, get_response):
         self.get_response = get_response
-    
+        self._exempt_paths = None
+
+    def _get_exempt_paths(self):
+        if self._exempt_paths is None:
+            try:
+                self._exempt_paths = frozenset([reverse('initial_setup'), reverse('restore_backup')])
+            except (Resolver404, ImproperlyConfigured) as e:
+                logger.debug(f"URL reverse failed in middleware: {e}")
+                return frozenset(['/setup/', '/restore-backup/'])
+        return self._exempt_paths
+
     def __call__(self, request):
+        global _sqlite_restore_pending
+
         # Get current path
         current_path = request.path
 
@@ -163,55 +198,31 @@ class SetupRequiredMiddleware:
             return self.get_response(request)
 
         # Always allow setup page itself and restore-backup API
-        try:
-            setup_url = reverse('initial_setup')
-            restore_backup_url = reverse('restore_backup')
-            if current_path == setup_url or current_path == restore_backup_url:
-                return self.get_response(request)
-        except (Resolver404, ImproperlyConfigured) as e:
-            # Fallback to direct path check if URL reverse fails
-            logger.debug(f"URL reverse failed in middleware: {e}")
-            if current_path in ['/setup/', '/restore-backup/']:
-                return self.get_response(request)
-        
+        if current_path in self._get_exempt_paths():
+            return self.get_response(request)
+
         # Check if database is accessible and if users exist
         try:
-            # CRITICAL: Check if SQLite database was recently modified (e.g., restored from backup)
-            # If so, close all connections to force Django to reconnect to the new database
             db_config = settings.DATABASES['default']
             is_sqlite = 'sqlite3' in db_config.get('ENGINE', '')
             db_path = Path(db_config['NAME']) if is_sqlite else None
 
-            db_recently_modified = False
-            if is_sqlite and db_path.exists():
-                from datetime import datetime, timedelta
-                db_modified_time = datetime.fromtimestamp(db_path.stat().st_mtime)
-                time_since_modification = datetime.now() - db_modified_time
+            # Reconnect DB connections ONLY after an explicit restore_backup() marker
+            # (replaces the old mtime < 10s check that slept 1s + ran gc.collect() on every SQLite write).
+            db_restored = False
+            if is_sqlite and _sqlite_restore_pending:
+                _sqlite_restore_pending = False
+                db_restored = True
+                invalidate_middleware_caches()
+                from django.db import connections
+                logger.info("[MIDDLEWARE] Explicit SQLite restore pending - closing connections to reconnect")
+                for conn in connections.all():
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
-                # If DB was modified in the last 10 seconds, close all connections FIRST
-                # This ensures we reconnect to the new database
-                if time_since_modification < timedelta(seconds=10):
-                    db_recently_modified = True
-                    invalidate_middleware_caches()
-                    from django.db import connections
-                    logger.info(f"[MIDDLEWARE] DB modified {time_since_modification.total_seconds():.2f}s ago - closing {len(connections.all())} connections BEFORE querying")
-                    for conn in connections.all():
-                        try:
-                            conn.close()
-                        except Exception:
-                            pass
-
-                    # Force garbage collection to release references
-                    import gc
-                    gc.collect()
-
-                    # CRITICAL: Wait for a moment to allow the OS to release file
-                    # handles and for Django to be ready to create a new connection.
-                    time.sleep(1)
-
-                    logger.info(f"[MIDDLEWARE] All connections closed, will reconnect to new DB")
-
-            cache_enabled = _middleware_cache_enabled() and not db_recently_modified
+            cache_enabled = _middleware_cache_enabled() and not db_restored
             now = time.monotonic()
             if cache_enabled and _users_exist_cache['value'] and now < _users_exist_cache['expires_at']:
                 users_exist = True
@@ -224,7 +235,7 @@ class SetupRequiredMiddleware:
                 if cache_enabled and users_exist:
                     _users_exist_cache['value'] = True
                     _users_exist_cache['expires_at'] = now + _MIDDLEWARE_CACHE_TTL
-                logger.info(f"[MIDDLEWARE] Path: {current_path}, DB exists: {db_path.exists() if db_path else True}, Users exist: {users_exist}")
+                logger.debug(f"[MIDDLEWARE] Path: {current_path}, DB exists: {db_path.exists() if db_path else True}, Users exist: {users_exist}")
 
             if not users_exist:
                 # No users exist - redirect to setup

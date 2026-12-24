@@ -2,6 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+    html {
+        background-color: #F8FAFC;
+    }
+    html.dark {
+        color-scheme: dark;
+        background-color: #0F172A;
+    }
+}
+
 /* Sidebar multi-currency submenu (v1.8.0, issue #44 comment 230):
    slides out of the Dashboard pill on expand and collapses back up. */
 @keyframes currencySlideDown {
@@ -26,6 +36,17 @@
     }
 }
 
+@keyframes mainFallbackFadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
 @layer components {
     .currency-submenu {
         display: none;
@@ -42,9 +63,137 @@
         animation: currencySlideUp 150ms ease-in forwards;
     }
 
+    /* Shared inline-edit inputs & selects (zero layout shift under table-fixed) */
+    .inline-edit-input,
+    .inline-edit-select {
+        @apply w-full min-w-0 max-w-full box-border border-0 border-b border-primary bg-transparent focus:outline-none focus:ring-0 px-0 py-0 h-5 leading-5 text-sm;
+    }
+
+    .inline-edit-input-xs {
+        @apply h-4 leading-4 text-xs;
+    }
+
+    .inline-edit-select {
+        @apply pr-5 bg-right;
+    }
+
+    /* Compact dd/mm date picker pill for narrow Income columns (desktop + mobile) */
+    .compact-date-wrap {
+        position: relative;
+    }
+
+    .compact-date-input {
+        position: relative;
+        width: 100%;
+        height: 1.5rem;
+        cursor: pointer;
+        text-align: center;
+        padding: 0;
+        border-radius: 0.375rem;
+        background-color: rgba(59, 130, 246, 0.1);
+        border: 1px solid rgba(59, 130, 246, 0.3);
+        color: transparent;
+        font-size: 0;
+    }
+
+    .dark .compact-date-input {
+        background-color: rgba(59, 130, 246, 0.15);
+        border-color: rgba(59, 130, 246, 0.4);
+    }
+
+    .compact-date-input::-webkit-calendar-picker-indicator {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        opacity: 0;
+        cursor: pointer;
+    }
+
+    .compact-date-input::before {
+        content: attr(data-display-value);
+        color: #2563eb;
+        font-size: 0.75rem;
+        font-weight: 500;
+        line-height: 1.5rem;
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        white-space: nowrap;
+    }
+
+    .dark .compact-date-input::before {
+        color: #60a5fa;
+    }
+
+    /* Responsive column widths locked via <colgroup> */
+    .col-fg-date   { width: 124px; }
+    .col-fg-member { width: 130px; }
+    .col-fg-amount { width: 135px; }
+    .col-sl-link   { width: 22%; }
+    .col-sl-amount { width: 135px; }
+
+    @media (max-width: 768px) {
+        col.mobile-hide-column {
+            display: none !important;
+            width: 0 !important;
+        }
+        .col-fg-date   { width: 64px; }
+        .col-fg-member { width: 84px; }
+        .col-fg-amount { width: 96px; }
+        .col-sl-link   { width: 24%; }
+        .col-sl-amount { width: 96px; }
+    }
+
+    /* SSR locked credit-card bill row rules (prevents post-paint flicker) */
+    .row-bill-locked .realized-toggle,
+    .row-bill-locked .fixed-toggle-btn {
+        opacity: 0.4;
+        cursor: not-allowed;
+        pointer-events: none;
+    }
+
+    .row-bill-locked [data-action] {
+        display: none;
+    }
+
+    /* Top navigation progress bar */
+    #nav-progress-bar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        height: 2px;
+        width: 0;
+        background-color: #13a4ec;
+        z-index: 9999;
+        opacity: 0;
+        pointer-events: none;
+        transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease;
+    }
+
+    #nav-progress-bar.is-loading {
+        opacity: 1;
+        width: 72%;
+    }
+
+    #nav-progress-bar.is-finishing {
+        opacity: 1;
+        width: 100%;
+        transition: width 120ms ease-out, opacity 160ms ease 80ms;
+    }
+
+    .main-fade-in {
+        animation: mainFallbackFadeIn 160ms ease-out both;
+    }
+
     @media (prefers-reduced-motion: reduce) {
         .currency-submenu.currency-submenu-open,
-        .currency-submenu.currency-submenu-closing {
+        .currency-submenu.currency-submenu-closing,
+        .main-fade-in {
             animation: none;
         }
     }

@@ -7,7 +7,7 @@
     <meta charset="utf-8" />
     <!-- PHASE 3 CSP Compliance: Dark mode init moved to external file -->
     <!-- NOTE: NO defer - dark mode init must run immediately to prevent FOUC -->
-    <script src="{% static 'finances/js/dark_mode_init.js' %}?v=20251230-001"></script>
+    <script src="{% static 'finances/js/dark_mode_init.js' %}?v=20261223-001"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
     <meta name="service-worker-url" content="{% url 'service_worker' %}" />
     <title>{% block title %}{% trans "SweetMoney | Family Financial Flow" %}{% endblock title %}</title>
@@ -30,8 +30,13 @@
     <link rel="icon" type="image/png" sizes="512x512"
         href="{% static 'finances/images/favicons/android-chrome-512x512.png' %}">
 
-    <link href="{% static 'finances/css/tailwind.css' %}?v=20261222-002" rel="stylesheet" />
-    <link href="{% static 'finances/css/fonts.css' %}" rel="stylesheet" />
+    <link rel="preload" href="{% static 'finances/fonts/MaterialSymbolsOutlined.woff2' %}" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="{% static 'finances/fonts/Manrope-400.ttf' %}" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="{% static 'finances/fonts/Manrope-600.ttf' %}" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="{% static 'finances/fonts/Manrope-700.ttf' %}" as="font" type="font/ttf" crossorigin />
+    <link href="{% static 'finances/css/tailwind.css' %}?v=20261223-001" rel="stylesheet" />
+    <link href="{% static 'finances/css/fonts.css' %}?v=20261223-001" rel="stylesheet" />
+    <link href="{% static 'finances/css/transitions.css' %}?v=20261223-001" rel="stylesheet" />
 
     <style>
         /* Auto-adjust for Windows DPI scaling */
@@ -68,7 +73,6 @@
         @media (max-width: 1366px) {
 
             .btn,
-            button,
             input[type="submit"] {
                 font-size: 0.875rem;
                 padding: 0.5rem 0.75rem;
@@ -120,7 +124,7 @@
             <div class="flex items-center justify-between">
                 <a href="{% url 'dashboard' %}{% if selected_period %}?period={{ selected_period }}{% endif %}"
                     class="flex items-center gap-2">
-                    <img src="{% static 'finances/images/logo.png' %}" alt="SweetMoney" class="h-16 w-auto"
+                    <img src="{% static 'finances/images/logo.png' %}" alt="SweetMoney" width="195" height="64" class="h-16 w-auto"
                         data-hide-on-error="true" data-show-fallback="true">
                     <div class="flex items-center gap-2" style="display: none;" data-logo-fallback>
                         <span class="material-symbols-outlined text-3xl text-primary">savings</span>
@@ -267,7 +271,7 @@
         </aside>
 
         <div class="flex-1 flex flex-col overflow-hidden">
-            <header
+            <header id="app-header"
                 class="flex items-center justify-between p-4 bg-white dark:bg-gray-800 border-b dark:border-gray-700 w-full">
 
                 <button data-action="open-sidebar" class="md:hidden text-gray-600 dark:text-gray-400">
@@ -383,7 +387,7 @@
                 </div>
             </header>
 
-            <main class="flex-1 overflow-x-hidden overflow-y-auto bg-background-light dark:bg-background-dark">
+            <main id="app-main" class="flex-1 overflow-x-hidden overflow-y-auto bg-background-light dark:bg-background-dark">
                 {% if messages %}
                 <div class="p-4">
                     {% for message in messages %}
@@ -423,7 +427,9 @@
     </div>
     {% endif %}
 
+    {% if user.is_authenticated and not is_child %}
     {% include 'finances/update_modal.html' %}
+    {% endif %}
 
     <div id="createPeriodModal"
         class="hidden fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center">
@@ -660,12 +666,12 @@
 
 
     <!-- PWA Install Manager -->
-    <script src="{% static 'finances/js/pwa-install.js' %}"></script>
+    <script src="{% static 'finances/js/pwa-install.js' %}" defer></script>
 
     <!-- WebSocket Real-time Updates -->
     {% if user.is_authenticated %}
-    <script src="{% static 'finances/js/websocket_manager.js' %}?v=20261106-1"></script>
-    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20261202-001"></script>
+    <script src="{% static 'finances/js/websocket_manager.js' %}?v=20261223-002" defer></script>
+    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20261223-002" defer></script>
     {% endif %}
 
     <!-- Common Utilities - Must load before other scripts -->
@@ -678,9 +684,9 @@
     <script src="{% static 'finances/js/event_delegation.js' %}?v=20261220-001" defer></script>
 
     <!-- PHASE 3 CSP Compliance: All inline scripts moved to external base.js -->
-    <!-- This file handles: Dark mode, DPI scaling, Periods, Admin warning, PWA, WebSocket, UI Components -->
-    <!-- NOTE: NO defer - dark mode init must run immediately to prevent FOUC -->
-    <script src="{% static 'finances/js/base.js' %}?v=20261202-001"></script>
+    <!-- Initial dark mode and DPI scaling run synchronously in <head> via dark_mode_init.js -->
+    <script src="{% static 'finances/js/base.js' %}?v=20261223-002" defer></script>
+    <script src="{% static 'finances/js/nav_transitions.js' %}?v=20261223-001" defer></script>
 
     {% if user.is_authenticated %}
     <!-- Multi-currency sidebar menu (v1.8.0) -->

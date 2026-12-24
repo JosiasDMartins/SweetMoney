@@ -346,13 +346,15 @@
 
             // TD 2: Description
             const td2 = createEl('td', 'py-3 px-3 text-sm text-[#0d171b] dark:text-white');
-            const descDisplay = createEl('div', 'cell-description-display');
+            const descDisplay = createEl('div', 'cell-description-display truncate');
             descDisplay.textContent = data.description;  // SAFE
+            descDisplay.title = data.description;
             const descEdit = createEl('div', 'cell-description-edit hidden');
             const descInput = document.createElement('input');
             descInput.type = 'text';
             descInput.dataset.field = 'description';
-            descInput.className = 'w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-xs p-1';
+            descInput.size = 1;
+            descInput.className = 'inline-edit-input inline-edit-input-xs';
             descInput.value = data.description;  // SAFE
             descEdit.appendChild(descInput);
             td2.appendChild(descDisplay);
@@ -360,28 +362,30 @@
 
             // TD 3: Date
             const td3 = createEl('td', 'py-3 px-2 text-xs text-gray-500 dark:text-gray-400 text-center');
-            const dateDisplayDiv = createEl('div', 'cell-date-display');
+            const dateDisplayDiv = createEl('div', 'cell-date-display whitespace-nowrap');
             dateDisplayDiv.textContent = dateDisplay;  // SAFE
-            const dateEdit = createEl('div', 'cell-date-edit hidden');
+            const dateEdit = createEl('div', 'cell-date-edit hidden compact-date-wrap');
             const dateInput = document.createElement('input');
             dateInput.type = 'date';
             dateInput.dataset.field = 'date';
-            dateInput.className = 'w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-xs p-1 date-input-field-income';
+            dateInput.className = 'compact-date-input date-input-field-income';
             dateInput.value = data.date;  // SAFE
+            dateInput.setAttribute('data-display-value', dateDisplay);
             dateEdit.appendChild(dateInput);
             td3.appendChild(dateDisplayDiv);
             td3.appendChild(dateEdit);
 
             // TD 4: Amount + Mobile Actions
             const td4 = createEl('td', `py-3 px-3 text-sm text-right ${data.realized ? 'text-green-600 dark:text-green-500' : 'text-gray-400 dark:text-gray-500'} amount-cell-with-actions`);
-            const amountDisplay = createEl('div', 'cell-amount-display');
+            const amountDisplay = createEl('div', 'cell-amount-display whitespace-nowrap');
             amountDisplay.textContent = formattedAmount;  // SAFE
             const amountEdit = createEl('div', 'cell-amount-edit hidden');
             const amountInput = document.createElement('input');
             amountInput.type = 'text';
             amountInput.inputMode = 'decimal';
+            amountInput.size = 1;
             amountInput.dataset.field = 'amount';
-            amountInput.className = 'w-20 border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-xs text-right p-1';
+            amountInput.className = 'inline-edit-input inline-edit-input-xs text-right';
             // Format amount for locale (e.g., 107.18 -> 107,18 in pt-BR)
             amountInput.value = typeof formatAmountForInput === 'function'
                 ? formatAmountForInput(data.amount, window.thousandSeparator, window.decimalSeparator)

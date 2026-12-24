@@ -2,7 +2,7 @@
  * Base Template JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Dark mode toggle, DPI scaling, Period management, Admin warning, Modals, PWA, WebSocket init, UI Components
- * Version: 20260622-001 - Remove obsolete PWA "outdated WebApp" reinstall popup (app self-updates via SW)
+ * Version: 20261202-001 - T17/T18: handle flowgroup/item/income reorder broadcasts
  */
 
 // ===== 0. TIMEZONE HELPERS =====
@@ -32,43 +32,10 @@ function getTodayInUserTimezone() {
     }
 }
 
-// ===== 1. DARK MODE INITIALIZATION =====
-// NOTE: Initial dark mode setup is now handled by dark_mode_init.js (loaded in <head>)
-// This prevents FOUC (Flash of Unstyled Content) on page load
-// The toggle functionality below only handles user interactions after page load
-
-// ===== 2. DPI SCALING ADJUSTMENT (MUST RUN IMMEDIATELY) =====
-(function () {
-    'use strict';
-
-    // Detect and adjust for Windows DPI scaling
-    function adjustForDPIScaling() {
-        const dpr = window.devicePixelRatio || 1;
-        const screenWidth = window.screen.width * dpr;
-
-        // If DPI scaling is detected (devicePixelRatio > 1) on a FullHD or smaller screen
-        // Apply a slight zoom reduction to prevent UI elements from being cut off
-        if (dpr >= 1.5 && screenWidth <= 1920) {
-            // Calculate optimal zoom level
-            const optimalZoom = Math.max(0.85, 1 / (dpr * 0.85));
-            document.documentElement.style.zoom = optimalZoom;
-
-            console.log('[DPI Adjust] Detected DPI scaling:', dpr, '| Applying zoom:', optimalZoom);
-        }
-    }
-
-    // Run on page load
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', adjustForDPIScaling);
-    } else {
-        adjustForDPIScaling();
-    }
-
-    // Re-adjust on window resize
-    window.addEventListener('resize', function () {
-        adjustForDPIScaling();
-    });
-})();
+// ===== 1. DARK MODE & DPI SCALING INITIALIZATION =====
+// NOTE: Initial dark mode and DPI scaling are handled by dark_mode_init.js (loaded in <head>)
+// This prevents FOUC (Flash of Unstyled Content) and post-paint zoom snaps on page load.
+// The toggle functionality below only handles user interactions after page load.
 
 // ===== WAIT FOR DOM BEFORE CONTINUING =====
 document.addEventListener('DOMContentLoaded', function () {
@@ -523,6 +490,7 @@ function initializeDarkModeToggle() {
         themeToggle.addEventListener('click', () => {
             htmlElement.classList.toggle('dark');
             const newTheme = htmlElement.classList.contains('dark') ? 'dark' : 'light';
+            htmlElement.style.colorScheme = newTheme;
             localStorage.setItem('theme', newTheme);
             setIcons();
         });
@@ -546,14 +514,13 @@ function initializePWA() {
                     console.log('[PWA] Service Worker registered successfully:', registration.scope);
                     console.log('[PWA] Server version: ' + SERVER_VERSION);
 
-                    // Check for service worker updates periodically.
-                    // New versions are applied AUTOMATICALLY: the SW calls skipWaiting() +
-                    // clients.claim(), and the controllerchange listener below reloads the page.
-                    // HTML pages and versioned JS (?v=...) are never cached, so a reinstall is
-                    // NOT required to see new features — the installed app self-updates.
+                    // Check for service worker updates every 30 minutes (skip background tabs).
+                    // Browsers also automatically check for SW updates on navigation.
                     setInterval(() => {
-                        registration.update();
-                    }, 60000); // Check every minute
+                        if (!document.hidden) {
+                            registration.update();
+                        }
+                    }, 1800000);
                 })
                 .catch((error) => {
                     console.error('[PWA] Service Worker registration failed:', error);
@@ -620,13 +587,102 @@ function initializeWebSocket() {
 
     // Register message handlers for real-time updates
     // Note: wsManager.registerHandler only adds if not already present or replaces
+
+    // Multi-currency (v1.8.0): ignore broadcasts belonging to another currency
+    // silo so a foreign-currency save never mutates the active dashboard.
+    function broadcastMatchesActiveCurrency(data) {
+        const cfg = document.getElementById('base-config');
+        if (!cfg) return true;
+        const active = cfg.dataset.activeCurrency || '';
+        if (!active) return true;
+        const d = (data && data.data) || {};
+        let silo = d.group_currency;
+        if (silo === undefined || silo === null || silo === '') {
+            silo = (d.flow_group && d.flow_group.currency) ? d.flow_group.currency : d.currency;
+        }
+        if (!silo) silo = cfg.dataset.defaultCurrency || '';
+        return silo === active;
+    }
+
+    // v1.8.1 (T19): re-fetch the period list and re-render the base
+    // period dropdown in place (used after a remote period_created).
+    // Markup mirrors the server-rendered items in base.html.
+    function refreshPeriodDropdown() {
+        const cfg = document.getElementById('base-config');
+        const menu = document.getElementById('period-dropdown-menu');
+        const url = cfg?.dataset?.urlGetPeriods;
+        if (!menu || !url) return;
+
+        fetch(url, {
+            method: 'GET',
+            headers: {
+                'X-Requested-With': 'XMLHttpRequest',
+                'Accept': 'application/json'
+            }
+        })
+        .then(function (response) { return response.json(); })
+        .then(function (payload) {
+            const periods = (payload && payload.periods) || [];
+            const list = document.createElement('div');
+            list.className = 'py-1';
+
+            if (periods.length === 0) {
+                const empty = document.createElement('div');
+                empty.className = 'px-4 py-2 text-sm text-gray-500';
+                empty.textContent = cfg?.dataset?.i18nNoPeriods || 'No periods available';
+                list.appendChild(empty);
+            }
+
+            periods.forEach(function (period) {
+                const link = document.createElement('a');
+                link.href = '?period=' + encodeURIComponent(period.value || '');
+                link.className = 'block px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 ' +
+                    (period.is_current
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-gray-700 dark:text-gray-300');
+
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between';
+
+                const label = document.createElement('span');
+                label.textContent = period.label || period.value || '';
+                row.appendChild(label);
+
+                if (period.is_current) {
+                    const dot = document.createElement('span');
+                    dot.className = 'text-primary';
+                    dot.textContent = '●';
+                    row.appendChild(dot);
+                } else if (period.has_data) {
+                    const dot = document.createElement('span');
+                    dot.className = 'text-xs text-gray-400';
+                    dot.textContent = '•';
+                    row.appendChild(dot);
+                }
+
+                link.appendChild(row);
+                list.appendChild(link);
+            });
+
+            // Replace the dropdown contents in place
+            menu.innerHTML = '';
+            menu.appendChild(list);
+            console.log('[WebSocket] Period dropdown refreshed:', periods.length, 'periods');
+        })
+        .catch(function (error) {
+            console.warn('[WebSocket] Could not refresh period dropdown:', error);
+        });
+    }
+
     window.wsManager.registerHandler('transaction_created', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleTransactionCreated(data);
         }
     });
 
     window.wsManager.registerHandler('transaction_updated', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleTransactionUpdated(data);
         }
@@ -639,18 +695,21 @@ function initializeWebSocket() {
     });
 
     window.wsManager.registerHandler('flowgroup_updated', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleFlowGroupUpdated(data);
         }
     });
 
     window.wsManager.registerHandler('balance_updated', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleBalanceUpdated(data);
         }
     });
 
     window.wsManager.registerHandler('bank_balance_updated', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleBankBalanceUpdated(data);
         }
@@ -669,6 +728,7 @@ function initializeWebSocket() {
     });
 
     window.wsManager.registerHandler('flowgroup_created', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleFlowGroupCreated(data);
         }
@@ -677,6 +737,35 @@ function initializeWebSocket() {
     window.wsManager.registerHandler('flowgroup_deleted', function (data) {
         if (typeof window.RealtimeUI !== 'undefined') {
             window.RealtimeUI.handleFlowGroupDeleted(data);
+        }
+    });
+
+    // v1.8.1 (T17): FlowGroup reorder broadcast was emitted by the server
+    // but never handled client-side (handleFlowGroupReordered existed as
+    // dead code). Route it through RealtimeUI so the dashboard re-sorts
+    // its group rows without a reload. No own-action skip here on purpose:
+    // applying it again is idempotent and re-syncs data-order attributes
+    // the local drag-and-drop never updates.
+    window.wsManager.registerHandler('flowgroup_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleFlowGroupReordered(data);
+        }
+    });
+
+    // v1.8.1 (T18): items reordered inside a FlowGroup page.
+    window.wsManager.registerHandler('flowgroup_items_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleFlowItemsReordered(data);
+        }
+    });
+
+    // v1.8.1 (T18): income items reordered on the dashboard.
+    window.wsManager.registerHandler('income_items_reordered', function (data) {
+        if (!broadcastMatchesActiveCurrency(data)) return;
+        if (typeof window.RealtimeUI !== 'undefined') {
+            window.RealtimeUI.handleIncomeItemsReordered(data);
         }
     });
 
@@ -714,6 +803,52 @@ function initializeWebSocket() {
                 alert(data.data.message || 'This period has been deleted.');
                 window.location.href = '/';
             }
+        }
+    });
+
+    // v1.8.1 (T19): a period was created by someone else — refresh the
+    // base period dropdown so the new period appears without a reload.
+    // No currency-silo guard here on purpose: the period list is
+    // family-wide and must update regardless of the viewer's active silo.
+    window.wsManager.registerHandler('period_created', function (data) {
+        console.log('[WebSocket] Period created:', data);
+
+        const currentUserId = document.getElementById('base-config')?.dataset?.userId;
+        const actorId = data.actor?.id;
+        const isOwnAction = actorId && currentUserId && String(actorId) === String(currentUserId);
+        if (isOwnAction) {
+            // The creating client reloads the page through its own flow
+            // (createPeriodForm submit handler).
+            console.log('[WebSocket] Skipping period_created: own action');
+            return;
+        }
+        refreshPeriodDropdown();
+    });
+
+    // v1.8.1 (T20): someone imported the previous period's data into the
+    // current period. Clients viewing that period (silo-aware) reload so
+    // the imported groups appear without manual action.
+    window.wsManager.registerHandler('period_data_imported', function (data) {
+        console.log('[WebSocket] Period data imported:', data);
+
+        if (!broadcastMatchesActiveCurrency(data)) return;
+
+        const currentUserId = document.getElementById('base-config')?.dataset?.userId;
+        const actorId = data.actor?.id;
+        const isOwnAction = actorId && currentUserId && String(actorId) === String(currentUserId);
+        if (isOwnAction) {
+            console.log('[WebSocket] Skipping period_data_imported: own action');
+            return;
+        }
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const viewedPeriod = urlParams.get('period');
+        // Copy always targets the current period: clients without an
+        // explicit ?period= are viewing it on the dashboard.
+        const viewingTargetPeriod = (viewedPeriod === data.data.period_start) || !viewedPeriod;
+        if (viewingTargetPeriod) {
+            console.log('[WebSocket] Reloading: viewing the imported period');
+            window.location.reload();
         }
     });
 

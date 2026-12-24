@@ -1,9 +1,45 @@
 /**
  * Real-time Updates for Dashboard
  * Handles WebSocket broadcasts to update the income transactions list
+ * Version: 20261209-001 - Handle credit_card_bill_paid WebSocket events
+ * Previous: 20261202-001 - T17: flowgroup_reordered handled via RealtimeUI (dead listener removed)
  */
 (function() {
     'use strict';
+
+    /**
+     * Issue #44 (comment 322): keep the credit-card next-bill line of an
+     * expense-table row in sync with flowgroup broadcasts. Creates the line
+     * for card groups when the payload carries a value, removes it when the
+     * split no longer applies (null payload), leaves other groups untouched.
+     */
+    function updateGroupNextBill(realizedCell, flowgroupData, formatCurrency) {
+        if (!flowgroupData.is_credit_card) {
+            return;
+        }
+
+        const nextTotal = flowgroupData.next_bill_total;
+        let billEl = realizedCell.querySelector('.group-next-bill');
+
+        if (nextTotal === null || nextTotal === undefined || nextTotal === '') {
+            if (billEl) {
+                billEl.remove();
+            }
+            return;
+        }
+
+        if (!billEl) {
+            billEl = document.createElement('div');
+            billEl.className = 'group-next-bill text-xs font-normal text-gray-500 dark:text-gray-400 mt-1';
+            const tbody = document.getElementById('expense-groups-tbody');
+            billEl.textContent = (tbody && tbody.dataset.nextBillLabel) || 'Next bill:';
+            realizedCell.appendChild(billEl);
+        }
+
+        billEl.dataset.value = nextTotal;
+        const label = (billEl.textContent.split(':')[0] || 'Next bill') + ':';
+        billEl.textContent = label + ' ' + formatCurrency(nextTotal);
+    }
 
     // Local currency formatting function using DASHBOARD_CONFIG
     function formatCurrencyLocal(amount) {
@@ -118,10 +154,9 @@
                 if (transactionData.date) {
                     const dateDisplay = row.querySelector('.cell-date-display');
                     if (dateDisplay) {
-                        const dateObj = new Date(transactionData.date);
-                        const day = String(dateObj.getDate()).padStart(2, '0');
-                        const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-                        dateDisplay.textContent = `${day}/${month}`;
+                        dateDisplay.textContent = new Intl.DateTimeFormat(undefined, {
+                            day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
+                        }).format(new Date(transactionData.date + 'T00:00:00'));
                     }
                     const dateInput = row.querySelector('input[data-field="date"]');
                     if (dateInput) {
@@ -143,10 +178,10 @@
                     } else if (amountInput) {
                         amountInput.value = transactionData.amount;
                     }
-                    // Only use getRawValue if amount contains comma (locale format)
+                    // Only use parseLocaleNumber if amount contains comma (locale format)
                     const amountStr = String(transactionData.amount);
-                    if (typeof getRawValue === 'function' && amountStr.includes(',')) {
-                        row.dataset.amount = getRawValue(amountStr, window.thousandSeparator, window.decimalSeparator);
+                    if (typeof parseLocaleNumber === 'function' && amountStr.includes(',')) {
+                        row.dataset.amount = parseLocaleNumber(amountStr, window.thousandSeparator, window.decimalSeparator);
                     } else {
                         row.dataset.amount = transactionData.amount;
                     }
@@ -262,23 +297,22 @@
             tr.dataset.realized = data.realized ? 'true' : 'false';
             tr.dataset.isFixed = data.is_fixed ? 'true' : 'false';
             tr.dataset.date = data.date;
-            // Only use getRawValue if amount contains comma (locale format)
+            // Only use parseLocaleNumber if amount contains comma (locale format)
             const amountStr = String(data.amount);
-            if (typeof getRawValue === 'function' && amountStr.includes(',')) {
-                tr.dataset.amount = getRawValue(amountStr, window.thousandSeparator, window.decimalSeparator);
+            if (typeof parseLocaleNumber === 'function' && amountStr.includes(',')) {
+                tr.dataset.amount = parseLocaleNumber(amountStr, window.thousandSeparator, window.decimalSeparator);
             } else {
                 tr.dataset.amount = data.amount;
             }
             tr.className = `swipeable-row-income ${data.realized ? 'row-realized-income' : 'row-not-realized-income'} hover:bg-slate-50 dark:hover:bg-gray-700/50`;
             tr.style.backgroundColor = 'rgba(34, 197, 94, 0.1)'; // Initial highlight
 
-            // Format date for display
+            // Format date for display using user's timezone
             let dateDisplay = '';
             if (data.date) {
-                const dateObj = new Date(data.date);
-                const day = String(dateObj.getDate()).padStart(2, '0');
-                const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-                dateDisplay = `${day}/${month}`;
+                dateDisplay = new Intl.DateTimeFormat(undefined, {
+                    day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
+                }).format(new Date(data.date + 'T00:00:00'));
             }
 
             // Format amount
@@ -312,13 +346,15 @@
 
             // TD 2: Description
             const td2 = createEl('td', 'py-3 px-3 text-sm text-[#0d171b] dark:text-white');
-            const descDisplay = createEl('div', 'cell-description-display');
+            const descDisplay = createEl('div', 'cell-description-display truncate');
             descDisplay.textContent = data.description;  // SAFE
+            descDisplay.title = data.description;
             const descEdit = createEl('div', 'cell-description-edit hidden');
             const descInput = document.createElement('input');
             descInput.type = 'text';
             descInput.dataset.field = 'description';
-            descInput.className = 'w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-xs p-1';
+            descInput.size = 1;
+            descInput.className = 'inline-edit-input inline-edit-input-xs';
             descInput.value = data.description;  // SAFE
             descEdit.appendChild(descInput);
             td2.appendChild(descDisplay);
@@ -326,28 +362,30 @@
 
             // TD 3: Date
             const td3 = createEl('td', 'py-3 px-2 text-xs text-gray-500 dark:text-gray-400 text-center');
-            const dateDisplayDiv = createEl('div', 'cell-date-display');
+            const dateDisplayDiv = createEl('div', 'cell-date-display whitespace-nowrap');
             dateDisplayDiv.textContent = dateDisplay;  // SAFE
-            const dateEdit = createEl('div', 'cell-date-edit hidden');
+            const dateEdit = createEl('div', 'cell-date-edit hidden compact-date-wrap');
             const dateInput = document.createElement('input');
             dateInput.type = 'date';
             dateInput.dataset.field = 'date';
-            dateInput.className = 'w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-xs p-1 date-input-field-income';
+            dateInput.className = 'compact-date-input date-input-field-income';
             dateInput.value = data.date;  // SAFE
+            dateInput.setAttribute('data-display-value', dateDisplay);
             dateEdit.appendChild(dateInput);
             td3.appendChild(dateDisplayDiv);
             td3.appendChild(dateEdit);
 
             // TD 4: Amount + Mobile Actions
             const td4 = createEl('td', `py-3 px-3 text-sm text-right ${data.realized ? 'text-green-600 dark:text-green-500' : 'text-gray-400 dark:text-gray-500'} amount-cell-with-actions`);
-            const amountDisplay = createEl('div', 'cell-amount-display');
+            const amountDisplay = createEl('div', 'cell-amount-display whitespace-nowrap');
             amountDisplay.textContent = formattedAmount;  // SAFE
             const amountEdit = createEl('div', 'cell-amount-edit hidden');
             const amountInput = document.createElement('input');
             amountInput.type = 'text';
             amountInput.inputMode = 'decimal';
+            amountInput.size = 1;
             amountInput.dataset.field = 'amount';
-            amountInput.className = 'w-20 border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-xs text-right p-1';
+            amountInput.className = 'inline-edit-input inline-edit-input-xs text-right';
             // Format amount for locale (e.g., 107.18 -> 107,18 in pt-BR)
             amountInput.value = typeof formatAmountForInput === 'function'
                 ? formatAmountForInput(data.amount, window.thousandSeparator, window.decimalSeparator)
@@ -437,6 +475,16 @@
          */
         addFlowGroup: function(flowgroupData) {
             console.log('[Dashboard RT] Adding new FlowGroup:', flowgroupData);
+
+            // In per-cycle mode, card containers render in the Credit Cards box
+            // (credit_cards.js); in legacy mode they render in Expense Flow Groups.
+            const dashCfg = document.getElementById('dashboard-config');
+            const cardMode = dashCfg ? (dashCfg.dataset.cardMode || 'cycle') : 'cycle';
+            if (cardMode === 'cycle' && flowgroupData.is_credit_card &&
+                !flowgroupData.linked_card_id) {
+                console.log('[Dashboard RT] Card group handled by the Credit Cards box');
+                return;
+            }
 
             const tbody = document.getElementById('expense-groups-tbody');
             if (!tbody) {
@@ -579,10 +627,168 @@
             }
 
             try {
+                // DETERMINE ACCESSIBILITY for current user based on broadcast data
+                const memberRole = window.DASHBOARD_CONFIG?.memberRole || null;
+                const currentUserId = parseInt(document.getElementById('base-config')?.dataset?.userId || window.USER_ID || '0');
+                const assignedMembers = (flowgroupData.assigned_members || []).map(id => parseInt(id));
+                const assignedChildren = (flowgroupData.assigned_children || []).map(id => parseInt(id));
+                const isShared = flowgroupData.is_shared || false;
+                const isKidsGroup = flowgroupData.is_kids_group || false;
+                const ownerId = flowgroupData.owner_id ? parseInt(flowgroupData.owner_id) : null;
+
+                let isAccessible = false;
+
+                // Same logic as backend can_access_flow_group()
+                if (ownerId && currentUserId === ownerId) {
+                    isAccessible = true;
+                } else if (memberRole === 'ADMIN') {
+                    isAccessible = true;
+                } else if (memberRole === 'PARENT') {
+                    if (isShared && assignedMembers.includes(currentUserId)) {
+                        isAccessible = true;
+                    } else if (isKidsGroup) {
+                        isAccessible = true;
+                    }
+                } else if (memberRole === 'CHILD') {
+                    if (isKidsGroup && assignedChildren.includes(currentUserId)) {
+                        isAccessible = true;
+                    }
+                }
+
+                console.log('[Dashboard RT] Accessibility check:', {
+                    memberRole,
+                    currentUserId,
+                    ownerId,
+                    assignedMembers,
+                    assignedChildren,
+                    isShared,
+                    isKidsGroup,
+                    isAccessible
+                });
+
+                // UPDATE ACCESSIBILITY VISUAL STATE
+                const currentAccessible = row.dataset.accessible === 'true';
+
+                if (isAccessible !== currentAccessible) {
+                    console.log('[Dashboard RT] Accessibility changed, updating UI:', { from: currentAccessible, to: isAccessible });
+
+                    // Update data-accessible attribute
+                    row.dataset.accessible = isAccessible ? 'true' : 'false';
+
+                    // Update opacity-50 class on row
+                    if (isAccessible) {
+                        row.classList.remove('opacity-50');
+                        row.classList.add('group-row-clickable');
+                    } else {
+                        row.classList.add('opacity-50');
+                        row.classList.remove('group-row-clickable');
+                    }
+
+                    // Update or remove "No Access" badge
+                    const nameBadgeContainer = row.querySelector('td:nth-child(2) .flex.items-center.gap-2');
+                    if (nameBadgeContainer) {
+                        let noAccessBadge = nameBadgeContainer.querySelector('.bg-gray-200.dark\\:bg-gray-700');
+                        if (!isAccessible && !noAccessBadge) {
+                            // Add "No Access" badge
+                            const badge = document.createElement('span');
+                            badge.className = 'text-xs bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400 px-2 py-1 rounded-full mobile-hide-badge';
+                            badge.textContent = window.DASHBOARD_CONFIG?.i18n?.noAccess || 'No Access';
+                            nameBadgeContainer.appendChild(badge);
+                        } else if (isAccessible && noAccessBadge) {
+                            // Remove "No Access" badge
+                            noAccessBadge.remove();
+                        }
+                    }
+
+                    // Update name cell text color
+                    const nameCellText = row.querySelector('td:nth-child(2)');
+                    if (nameCellText) {
+                        if (isAccessible) {
+                            nameCellText.classList.remove('text-gray-400', 'dark:text-gray-500');
+                            nameCellText.classList.add('text-[#0d171b]', 'dark:text-white');
+                        } else {
+                            nameCellText.classList.remove('text-[#0d171b]', 'dark:text-white');
+                            nameCellText.classList.add('text-gray-400', 'dark:text-gray-500');
+                        }
+                    }
+
+                    // ATTACH OR REMOVE CLICK HANDLER based on accessibility
+                    if (isAccessible) {
+                        // Attach click handler if not already attached
+                        if (!row.dataset.clickHandlerAttached) {
+                            // Create named handler function so we can remove it later if needed
+                            const clickHandler = function(e) {
+                                // Don't navigate if clicking on drag handle
+                                if (e.target.closest('.drag-handle-cell') || e.target.closest('.drag-handle')) {
+                                    return;
+                                }
+
+                                const url = row.getAttribute('data-group-url');
+                                if (url) {
+                                    window.location.href = url;
+                                }
+                            };
+
+                            const hoverHandler = function(e) {
+                                if (!e.target.closest('.drag-handle-cell') && !e.target.closest('.drag-handle')) {
+                                    row.style.cursor = 'pointer';
+                                }
+                            };
+
+                            row.addEventListener('click', clickHandler);
+                            row.addEventListener('mouseover', hoverHandler);
+
+                            // Store reference to handlers for later removal
+                            row._flowGroupClickHandler = clickHandler;
+                            row._flowGroupHoverHandler = hoverHandler;
+                            row.dataset.clickHandlerAttached = 'true';
+                            console.log('[Dashboard RT] Click handler attached to FlowGroup:', flowgroupData.id);
+                        }
+                    } else {
+                        // Remove click handler if attached
+                        if (row._flowGroupClickHandler) {
+                            row.removeEventListener('click', row._flowGroupClickHandler);
+                            row.removeEventListener('mouseover', row._flowGroupHoverHandler);
+                            delete row._flowGroupClickHandler;
+                            delete row._flowGroupHoverHandler;
+                            delete row.dataset.clickHandlerAttached;
+                            console.log('[Dashboard RT] Click handler removed from FlowGroup:', flowgroupData.id);
+                        }
+                    }
+                }
+
                 // Update name (2nd column)
-                const nameCell = row.querySelector('td:nth-child(2) span');
-                if (nameCell) {
-                    nameCell.textContent = flowgroupData.name;
+                const nameSpan = row.querySelector('td:nth-child(2) .flex.items-center.gap-2 > span:first-child');
+                if (nameSpan) {
+                    nameSpan.textContent = flowgroupData.name;
+                }
+
+                // Sync the linked-card indicator next to the group name
+                const cardNameContainer = row.querySelector('td:nth-child(2) .flex.flex-col');
+                let cardIndicator = cardNameContainer
+                    ? cardNameContainer.querySelector('[data-linked-card-name]')?.closest('div')
+                    : null;
+                if (flowgroupData.linked_card_id && cardNameContainer) {
+                    if (!cardIndicator) {
+                        cardIndicator = document.createElement('div');
+                        cardIndicator.className = 'text-xs text-purple-600 dark:text-purple-400 font-medium flex items-center gap-1';
+                        cardIndicator.innerHTML = '<span class="material-symbols-outlined text-sm">credit_card</span>';
+                        const arrowSpan = document.createElement('span');
+                        arrowSpan.setAttribute('data-linked-card-name', '');
+                        cardIndicator.appendChild(arrowSpan);
+                        const nameRow = cardNameContainer.querySelector('.flex.items-center.gap-2');
+                        if (nameRow) {
+                            nameRow.insertAdjacentElement('afterend', cardIndicator);
+                        } else {
+                            cardNameContainer.appendChild(cardIndicator);
+                        }
+                    }
+                    const indicatorSpan = cardIndicator.querySelector('[data-linked-card-name]');
+                    if (indicatorSpan) {
+                        indicatorSpan.textContent = '\u2192 ' + (flowgroupData.linked_card_name || '');
+                    }
+                } else if (cardIndicator) {
+                    cardIndicator.remove();
                 }
 
                 // Use budget_warning from backend - NO frontend calculation!
@@ -597,10 +803,16 @@
                     estimatedCell.textContent = formattedEstimated;
                     estimatedCell.dataset.value = displayValue || '0.00';
 
-                    // Update CSS classes for budget warning
-                    estimatedCell.classList.remove('text-gray-500', 'dark:text-gray-400', 'text-yellow-600', 'dark:text-yellow-500', 'font-semibold');
-                    if (hasBudgetWarning) {
+                    // Update CSS classes considering accessibility
+                    // Priority: child_group > budget_warning > not_accessible > default
+                    estimatedCell.classList.remove('text-gray-500', 'dark:text-gray-400', 'text-yellow-600', 'dark:text-yellow-500', 'font-semibold', 'text-gray-400', 'dark:text-gray-500', 'font-medium');
+
+                    if (flowgroupData.is_kids_group) {
+                        estimatedCell.classList.add('font-medium');
+                    } else if (hasBudgetWarning) {
                         estimatedCell.classList.add('text-yellow-600', 'dark:text-yellow-500', 'font-semibold');
+                    } else if (!isAccessible) {
+                        estimatedCell.classList.add('text-gray-400', 'dark:text-gray-500');
                     } else {
                         estimatedCell.classList.add('text-gray-500', 'dark:text-gray-400');
                     }
@@ -635,11 +847,38 @@
                 }
 
                 // Update realized (4th column)
+                // Issue #44 (comment 322): write into the .group-realized-value
+                // span so the sibling next-bill line survives the update.
                 const realizedCell = row.querySelector('.group-realized');
                 if (realizedCell) {
                     const formattedRealized = formatCurrencyLocal(flowgroupData.total_realized || '0.00');
-                    realizedCell.textContent = formattedRealized;
+                    // Credit-card groups render the pending marker next to the amount
+                    const cardPendingSuffix = (flowgroupData.is_credit_card && !flowgroupData.closed) ? ' *' : '';
+                    const realizedValueEl = realizedCell.querySelector('.group-realized-value') || realizedCell;
+                    realizedValueEl.textContent = formattedRealized + cardPendingSuffix;
                     realizedCell.dataset.value = flowgroupData.total_realized || '0.00';
+
+                    // Update CSS classes considering accessibility
+                    // Priority: child_group > credit_card_pending > not_accessible > default
+                    realizedCell.classList.remove('text-red-600', 'dark:text-red-500', 'text-orange-600', 'dark:text-orange-500', 'font-semibold', 'text-gray-400', 'dark:text-gray-500', 'font-medium');
+                    realizedValueEl.classList.remove('text-red-600', 'dark:text-red-500', 'text-orange-600', 'dark:text-orange-500', 'font-semibold', 'text-gray-400', 'dark:text-gray-500', 'font-medium');
+
+                    if (flowgroupData.is_kids_group) {
+                        realizedCell.classList.add('font-medium');
+                        realizedValueEl.classList.add('font-medium');
+                    } else if (flowgroupData.is_credit_card && !flowgroupData.closed) {
+                        realizedCell.classList.add('text-orange-600', 'dark:text-orange-500', 'font-semibold');
+                        realizedValueEl.classList.add('text-orange-600', 'dark:text-orange-500', 'font-semibold');
+                    } else if (!isAccessible) {
+                        realizedCell.classList.add('text-gray-400', 'dark:text-gray-500');
+                        realizedValueEl.classList.add('text-gray-400', 'dark:text-gray-500');
+                    } else {
+                        realizedCell.classList.add('text-red-600', 'dark:text-red-500');
+                        realizedValueEl.classList.add('text-red-600', 'dark:text-red-500');
+                    }
+
+                    // Issue #44 (comment 322): keep the next-bill split in sync
+                    updateGroupNextBill(realizedCell, flowgroupData, formatCurrencyLocal);
                 }
 
                 // Highlight the updated row
@@ -748,6 +987,53 @@
             });
 
             console.log('[Dashboard RT] FlowGroups reordered successfully');
+        },
+
+        /**
+         * v1.8.1 (T18): Re-sort the income widget rows after a remote (or
+         * own) reorder broadcast. data: {currency, items: [{id, order}]}.
+         * Idempotent: rows already in the target order stay put, and the
+         * re-append is what syncs the DOM order for everyone.
+         */
+        reorderIncomeItems: function(data, actor) {
+            console.log('[Dashboard RT] Reordering income items:', data);
+
+            if (!data || !Array.isArray(data.items) || data.items.length === 0) {
+                console.warn('[Dashboard RT] Reorder payload missing items, skipping');
+                return;
+            }
+
+            const tbody = document.getElementById('income-items-body');
+            if (!tbody) {
+                console.warn('[Dashboard RT] Income tbody not found');
+                return;
+            }
+
+            // Keep payload order as the sequence; rows not in the payload
+            // keep their relative order after the reordered ones.
+            const rowById = {};
+            const touched = new Set();
+            data.items.forEach(function(item, index) {
+                const row = document.getElementById(`income-item-${item.id}`);
+                if (row) {
+                    row.dataset.order = index + 1;
+                    rowById[String(item.id)] = row;
+                    touched.add(row);
+                }
+            });
+
+            // Re-append payload rows first (in order), then the remaining rows
+            data.items.forEach(function(item) {
+                const row = rowById[String(item.id)];
+                if (row) tbody.appendChild(row);
+            });
+            Array.from(tbody.querySelectorAll('tr[id^="income-item-"]')).forEach(function(row) {
+                if (!touched.has(row)) {
+                    tbody.appendChild(row);
+                }
+            });
+
+            console.log('[Dashboard RT] Income items reordered successfully');
         }
     };
 
@@ -801,13 +1087,20 @@
         }
     });
 
-    // Listen for FlowGroup reorder events
-    document.addEventListener('realtime:flowgroups:reordered', function(event) {
-        console.log('[Dashboard RT] Received flowgroups:reordered event:', event.detail);
-        if (window.DashboardRealtime && window.DashboardRealtime.reorderFlowGroups) {
-            window.DashboardRealtime.reorderFlowGroups(event.detail.data);
+    // v1.8.1 (T18): listen for income item reorder events
+    document.addEventListener('realtime:income:items:reordered', function(event) {
+        console.log('[Dashboard RT] Received income:items:reordered event:', event.detail);
+        if (window.DashboardRealtime && window.DashboardRealtime.reorderIncomeItems) {
+            window.DashboardRealtime.reorderIncomeItems(event.detail.data, event.detail.actor);
         }
     });
+
+    // NOTE (v1.8.1 T17): FlowGroup reorder broadcasts are handled through
+    // RealtimeUI.handleFlowGroupReordered, which calls
+    // DashboardRealtime.reorderFlowGroups(groupsData) directly. There is
+    // deliberately no 'realtime:flowgroups:reordered' DOM listener here:
+    // RealtimeUI triggers 'realtime:flowgroup:reordered' (singular) and a
+    // duplicate listener would apply the same reorder twice.
 
     console.log('[Dashboard RT] Real-time updates initialized');
 })();

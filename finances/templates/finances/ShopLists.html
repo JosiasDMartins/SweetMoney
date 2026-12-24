@@ -156,15 +156,23 @@
         {% if shop_list.id %}
         <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
 
-            <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+            <table class="table-fixed w-full divide-y divide-gray-200 dark:divide-gray-700">
+                <colgroup>
+                    <col class="w-10">
+                    <col>
+                    <col class="col-sl-link">
+                    <col class="w-[96px] mobile-hide-column">
+                    <col class="col-sl-amount">
+                    <col class="w-[92px] mobile-hide-column">
+                </colgroup>
                 <thead>
                     <tr>
-                        <th class="px-2 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider" style="width: 40px;"></th>
-                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider" style="width: 250px; max-width: 250px;">{% trans "Description" %}</th>
+                        <th class="px-2 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider"></th>
+                        <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Description" %}</th>
                         <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider link-header">{% trans "Link" %}</th>
                         <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mobile-hide-column">{% trans "Realized" %}</th>
                         <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">{% trans "Amount" %}</th>
-                        <th class="px-6 py-3 text-left w-24 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mobile-hide-column">{% trans "Actions" %}</th>
+                        <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider mobile-hide-column">{% trans "Actions" %}</th>
                     </tr>
                 </thead>
                 <tbody id="list-items-body" class="divide-y divide-gray-200 dark:divide-gray-700">
@@ -187,23 +195,27 @@
                         </td>
 
                         <!-- Description -->
-                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display">{{ item.description }}</td>
-                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-edit hidden">
-                            <input type="text" value="{{ item.description }}" data-field="description" maxlength="255" class="border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
+                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white">
+                            <div class="cell-description-display truncate" title="{{ item.description }}">{{ item.description }}</div>
+                            <div class="cell-description-edit hidden">
+                                <input type="text" value="{{ item.description }}" data-field="description" maxlength="255" size="1" class="inline-edit-input">
+                            </div>
                         </td>
 
                         <!-- Link -->
-                        <td class="px-6 py-4 text-sm cell-link-display">
-                            {% if item.link %}
-                            <a href="{{ item.link }}" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">
-                                {{ item.link_domain }}
-                            </a>
-                            {% else %}
-                            <span class="text-gray-400 dark:text-gray-500">-</span>
-                            {% endif %}
-                        </td>
-                        <td class="px-6 py-4 text-sm cell-link-edit hidden">
-                            <input type="url" value="{{ item.link }}" data-field="link" maxlength="500" placeholder="https://..." class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
+                        <td class="px-6 py-4 text-sm">
+                            <div class="cell-link-display truncate">
+                                {% if item.link %}
+                                <a href="{{ item.link }}" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">
+                                    {{ item.link_domain }}
+                                </a>
+                                {% else %}
+                                <span class="text-gray-400 dark:text-gray-500">-</span>
+                                {% endif %}
+                            </div>
+                            <div class="cell-link-edit hidden">
+                                <input type="url" value="{{ item.link }}" data-field="link" maxlength="500" size="1" placeholder="https://..." class="inline-edit-input dark:text-white dark:bg-gray-800">
+                            </div>
                         </td>
 
                         <!-- Realized toggle -->
@@ -216,29 +228,31 @@
                         </td>
 
                         <!-- Amount -->
-                        <td class="px-6 py-4 text-right text-primary cell-budget-display amount-cell-with-actions">
-                            {{ item.amount|format_money:currency_symbol }}
-                            <!-- Mobile action buttons -->
-                            <div class="mobile-actions-btns">
-                                <button type="button" data-action="edit" data-row-id="item-{{ item.id }}" class="mobile-action-btn edit-btn">
-                                    <span class="material-symbols-outlined">edit</span>
-                                </button>
-                                <button type="button" data-action="delete" data-row-id="item-{{ item.id }}" class="mobile-action-btn delete-btn">
-                                    <span class="material-symbols-outlined">delete</span>
-                                </button>
+                        <td class="px-6 py-4 text-right text-primary">
+                            <div class="cell-budget-display amount-cell-with-actions whitespace-nowrap">
+                                {{ item.amount|format_money:currency_symbol }}
+                                <!-- Mobile action buttons -->
+                                <div class="mobile-actions-btns">
+                                    <button type="button" data-action="edit" data-row-id="item-{{ item.id }}" class="mobile-action-btn edit-btn">
+                                        <span class="material-symbols-outlined">edit</span>
+                                    </button>
+                                    <button type="button" data-action="delete" data-row-id="item-{{ item.id }}" class="mobile-action-btn delete-btn">
+                                        <span class="material-symbols-outlined">delete</span>
+                                    </button>
+                                </div>
                             </div>
-                        </td>
-                        <td class="px-6 py-4 text-right text-primary cell-budget-edit hidden">
-                            <input type="text" inputmode="decimal" value="{{ item.amount|format_amount }}" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1">
+                            <div class="cell-budget-edit hidden">
+                                <input type="text" inputmode="decimal" size="1" value="{{ item.amount|format_amount }}" data-field="amount" class="inline-edit-input text-right">
+                            </div>
                         </td>
 
                         <!-- Actions -->
                         <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
-                            <div class="actions-display">
+                            <div class="actions-display flex items-center justify-center gap-1">
                                 <button type="button" data-action="edit" data-row-id="item-{{ item.id }}" class="p-1 text-slate-500 hover:text-primary"><span class="material-symbols-outlined text-lg">edit</span></button>
                                 <button type="button" data-action="delete" data-row-id="item-{{ item.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">delete</span></button>
                             </div>
-                            <div class="actions-edit hidden space-x-2">
+                            <div class="actions-edit hidden flex items-center justify-center gap-1">
                                 <button type="button" data-action="save" data-row-id="item-{{ item.id }}" class="p-1 text-primary hover:text-primary/80"><span class="material-symbols-outlined text-lg">check</span></button>
                                 <button type="button" data-action="cancel" data-row-id="item-{{ item.id }}" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
                             </div>
@@ -259,13 +273,17 @@
                                 <span class="material-symbols-outlined text-green-500 text-2xl">check_circle</span>
                             </button>
                         </td>
-                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-display hidden"></td>
-                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white cell-description-edit">
-                            <input type="text" data-field="description" maxlength="255" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm p-1" placeholder="{% trans "New Item Description" %}">
+                        <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white">
+                            <div class="cell-description-display truncate hidden"></div>
+                            <div class="cell-description-edit">
+                                <input type="text" data-field="description" maxlength="255" size="1" class="inline-edit-input" placeholder="{% trans "New Item Description" %}">
+                            </div>
                         </td>
-                        <td class="px-6 py-4 text-sm cell-link-display hidden"></td>
-                        <td class="px-6 py-4 text-sm cell-link-edit">
-                            <input type="url" data-field="link" maxlength="500" placeholder="https://..." class="w-full border-b border-primary dark:text-white dark:bg-gray-800 bg-transparent focus:outline-none focus:ring-0 text-sm p-1">
+                        <td class="px-6 py-4 text-sm">
+                            <div class="cell-link-display truncate hidden"></div>
+                            <div class="cell-link-edit">
+                                <input type="url" data-field="link" maxlength="500" size="1" placeholder="https://..." class="inline-edit-input dark:text-white dark:bg-gray-800">
+                            </div>
                         </td>
                         <!-- Realized toggle (new) -->
                         <td class="px-6 py-4 mobile-hide-column">
@@ -275,21 +293,23 @@
                                 </div>
                             </div>
                         </td>
-                        <td class="px-6 py-4 text-right text-primary cell-budget-display hidden"></td>
-                        <td class="px-6 py-4 text-right text-primary cell-budget-edit amount-cell-with-actions">
-                            <input type="text" inputmode="decimal" data-field="amount" class="w-full border-b border-primary bg-transparent focus:outline-none focus:ring-0 text-sm text-right p-1" value="0{{ decimal_separator }}00">
-                            <div class="mobile-actions-btns">
-                                <button type="button" data-action="save" data-row-id="new-item-template" class="mobile-action-btn edit-btn">
-                                    <span class="material-symbols-outlined">check</span>
-                                </button>
-                                <button type="button" data-action="cancel-new-row" data-row-id="new-item-template" class="mobile-action-btn delete-btn">
-                                    <span class="material-symbols-outlined">close</span>
-                                </button>
+                        <td class="px-6 py-4 text-right text-primary">
+                            <div class="cell-budget-display whitespace-nowrap hidden"></div>
+                            <div class="cell-budget-edit amount-cell-with-actions">
+                                <input type="text" inputmode="decimal" size="1" data-field="amount" class="inline-edit-input text-right" value="0{{ decimal_separator }}00">
+                                <div class="mobile-actions-btns">
+                                    <button type="button" data-action="save" data-row-id="new-item-template" class="mobile-action-btn edit-btn">
+                                        <span class="material-symbols-outlined">check</span>
+                                    </button>
+                                    <button type="button" data-action="cancel-new-row" data-row-id="new-item-template" class="mobile-action-btn delete-btn">
+                                        <span class="material-symbols-outlined">close</span>
+                                    </button>
+                                </div>
                             </div>
                         </td>
                         <td class="px-6 py-4 whitespace-nowrap mobile-hide-column">
-                            <div class="actions-display hidden"></div>
-                            <div class="actions-edit space-x-2">
+                            <div class="actions-display hidden flex items-center justify-center gap-1"></div>
+                            <div class="actions-edit flex items-center justify-center gap-1">
                                 <button type="button" data-action="save" data-item-id="new-item-template" class="p-1 text-primary hover:text-primary/80"><span class="material-symbols-outlined text-lg">check</span></button>
                                 <button type="button" data-action="cancel-new-row" data-item-id="new-item-template" class="p-1 text-slate-500 hover:text-red-500"><span class="material-symbols-outlined text-lg">close</span></button>
                             </div>
@@ -582,8 +602,7 @@
     }
 </style>
 
-<script src="{% static 'finances/js/utils.js' %}?v=20261220-001" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/ShopLists.js' %}?v=20261220-001" defer></script>
+<script src="{% static 'finances/js/ShopLists.js' %}?v=20261223-001" defer></script>
 
 {% endblock content %}

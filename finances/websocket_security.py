@@ -99,6 +99,44 @@ class WebSocketRateLimiter:
         return True, None
 
     @staticmethod
+    async def acheck_connection_rate(user_id, max_attempts=None, window_seconds=None):
+        """Async variant of check_connection_rate (safe on Daphne asyncio event loop with Redis)."""
+        if max_attempts is None:
+            max_attempts = getattr(settings, 'WS_RATE_LIMIT_MAX_ATTEMPTS', 10)
+        if window_seconds is None:
+            window_seconds = getattr(settings, 'WS_RATE_LIMIT_WINDOW_SECONDS', 60)
+
+        cache_key = WebSocketRateLimiter.get_cache_key(user_id)
+        attempts_data = await cache.aget(cache_key)
+        now = time.time()
+
+        if attempts_data is None or (now - attempts_data['first_attempt']) > window_seconds:
+            await cache.aset(cache_key, {'count': 1, 'first_attempt': now}, window_seconds)
+            return True, None
+
+        time_elapsed = now - attempts_data['first_attempt']
+        if attempts_data['count'] >= max_attempts:
+            retry_after = int(window_seconds - time_elapsed)
+            logger.warning(
+                f"[WS_RATE_LIMIT] User {user_id}: Rate limit exceeded "
+                f"({attempts_data['count']}/{max_attempts}). Retry after {retry_after}s"
+            )
+            SecurityLogger.log_rate_limit_violation(user_id, attempts_data['count'], max_attempts, retry_after)
+            return False, retry_after
+
+        attempts_data['count'] += 1
+        await cache.aset(cache_key, attempts_data, window_seconds)
+        return True, None
+
+    @staticmethod
+    async def areset_user_limit(user_id):
+        """Async variant of reset_user_limit."""
+        cache_key = WebSocketRateLimiter.get_cache_key(user_id)
+        await cache.adelete(cache_key)
+        logger.info(f"[WS_RATE_LIMIT] User {user_id}: Rate limit reset")
+        SecurityLogger.log_rate_limit_reset(user_id)
+
+    @staticmethod
     def reset_user_limit(user_id):
         """Reset rate limit for a specific user."""
         cache_key = WebSocketRateLimiter.get_cache_key(user_id)
@@ -240,3 +278,56 @@ class WebSocketConnectionMonitor:
         """
         cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
         return cache.get(cache_key)
+
+    @staticmethod
+    async def aregister_connection(user_id, channel_name):
+        """Async variant of register_connection."""
+        cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
+        now = time.time()
+        timeout = getattr(settings, 'WS_CONNECTION_TIMEOUT', 3600)
+        await cache.aset(cache_key, {
+            'user_id': user_id,
+            'channel_name': channel_name,
+            'connected_at': now,
+            'last_heartbeat': now,
+            'heartbeat_failures': 0,
+        }, timeout)
+
+    @staticmethod
+    async def aupdate_heartbeat(user_id, channel_name):
+        """Async variant of update_heartbeat."""
+        cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
+        connection_data = await cache.aget(cache_key)
+        if connection_data is None:
+            return False
+        connection_data['last_heartbeat'] = time.time()
+        connection_data['heartbeat_failures'] = 0
+        timeout = getattr(settings, 'WS_CONNECTION_TIMEOUT', 3600)
+        await cache.aset(cache_key, connection_data, timeout)
+        return True
+
+    @staticmethod
+    async def acheck_connection_health(user_id, channel_name):
+        """Async variant of check_connection_health."""
+        cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
+        connection_data = await cache.aget(cache_key)
+        if connection_data is None:
+            return False, None
+        time_since_heartbeat = time.time() - connection_data['last_heartbeat']
+        heartbeat_interval = getattr(settings, 'WS_HEARTBEAT_INTERVAL', 30)
+        is_healthy = time_since_heartbeat < (heartbeat_interval * 3)
+        if not is_healthy:
+            SecurityLogger.log_heartbeat_failure(user_id, channel_name, time_since_heartbeat)
+        return is_healthy, time_since_heartbeat
+
+    @staticmethod
+    async def aunregister_connection(user_id, channel_name):
+        """Async variant of unregister_connection."""
+        cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
+        await cache.adelete(cache_key)
+
+    @staticmethod
+    async def aget_connection_info(user_id, channel_name):
+        """Async variant of get_connection_info."""
+        cache_key = WebSocketConnectionMonitor.get_connection_key(user_id, channel_name)
+        return await cache.aget(cache_key)

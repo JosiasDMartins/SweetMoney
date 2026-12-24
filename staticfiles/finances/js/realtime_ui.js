@@ -1,6 +1,7 @@
 /**
  * Real-time UI Updates Handler
  * Handles WebSocket broadcast messages and updates the UI accordingly
+ * Version: 20261202-001 - T18: dispatch flow item / income item reorder events
  *
  * Security: Uses textContent (never innerHTML) to prevent XSS attacks
  * Compatibility: Works with all pages (dashboard, flowgroup, bank_reconciliation)
@@ -21,8 +22,8 @@
         // Try page-specific config first, then fall back to global window settings
         const config = window.FLOWGROUP_CONFIG || window.DASHBOARD_CONFIG || window.BANK_RECON_CONFIG || {};
         return {
-            decimalSeparator: config.decimalSeparator || window.decimalSeparator || ',',
-            thousandSeparator: config.thousandSeparator || window.thousandSeparator || '.',
+            decimalSeparator: config.decimalSeparator || window.decimalSeparator || '.',
+            thousandSeparator: config.thousandSeparator || window.thousandSeparator || ',',
             currencySymbol: config.currencySymbol || window.currencySymbol || '$'
         };
     }
@@ -50,14 +51,20 @@
     }
 
     /**
-     * Format date string to locale format
+     * Format date string to locale format using user's timezone
      */
     function formatDate(dateString) {
         if (!dateString) return '';
 
         try {
-            const date = new Date(dateString);
-            return date.toLocaleDateString();
+            const userTimezone = getUserTimezone();
+            const date = new Date(dateString + 'T00:00:00');
+            return new Intl.DateTimeFormat(undefined, {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+                timeZone: userTimezone
+            }).format(date);
         } catch (e) {
             return dateString;
         }
@@ -199,21 +206,14 @@
         console.log(`[RealtimeUI] New transaction ${transactionData.id} by ${actorUsername}`);
 
         // Trigger custom event for page-specific handlers
+        // (DashboardRealtime & FlowGroupRealtime listen via DOM events)
         triggerCustomEvent('realtime:transaction:created', data);
-
-        // Try page-specific handlers (Dashboard)
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.addTransaction) {
-            window.DashboardRealtime.addTransaction(transactionData);
-        }
-
-        // FlowGroup handling is done via event listener in FlowGroup_realtime.js
-        // to ensure clean separation and correct argument passing (data, actor)
     };
 
     window.RealtimeUI.handleTransactionUpdated = function(data) {
         console.log('[RealtimeUI] Transaction updated:', data);
 
-        // Trigger custom event
+        // Trigger custom event (DashboardRealtime & FlowGroupRealtime listen via DOM events)
         triggerCustomEvent('realtime:transaction:updated', data);
 
         // Find and update transaction row
@@ -238,26 +238,12 @@
             // Highlight update
             highlightElement(row);
         }
-
-        // Try page-specific handlers
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.updateTransaction) {
-            window.DashboardRealtime.updateTransaction(data.data);
-        }
-
-        // Try FlowGroup page handler
-        console.log('[RealtimeUI] Checking for FlowGroup handler...', typeof window.FlowGroupRealtime);
-        if (typeof window.FlowGroupRealtime !== 'undefined' && window.FlowGroupRealtime.updateTransaction) {
-            console.log('[RealtimeUI] Calling FlowGroupRealtime.updateTransaction()');
-            window.FlowGroupRealtime.updateTransaction(data.data, data.actor);
-        } else {
-            console.log('[RealtimeUI] FlowGroupRealtime not available');
-        }
     };
 
     window.RealtimeUI.handleTransactionDeleted = function(data) {
         console.log('[RealtimeUI] Transaction deleted:', data);
 
-        // Trigger custom event
+        // Trigger custom event (DashboardRealtime & FlowGroupRealtime listen via DOM events)
         triggerCustomEvent('realtime:transaction:deleted', data);
 
         // Find and remove transaction row with animation
@@ -270,16 +256,6 @@
                 }
             }, 300);
         }
-
-        // Try page-specific handlers
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.removeTransaction) {
-            window.DashboardRealtime.removeTransaction(data.data.id);
-        }
-
-        // Try FlowGroup page handler
-        if (typeof window.FlowGroupRealtime !== 'undefined' && window.FlowGroupRealtime.removeTransaction) {
-            window.FlowGroupRealtime.removeTransaction(data.data.id);
-        }
     };
 
     // ==============================================
@@ -289,43 +265,22 @@
     window.RealtimeUI.handleFlowGroupCreated = function(data) {
         console.log('[RealtimeUI] FlowGroup created:', data);
 
-        // Trigger custom event
+        // Trigger custom event (DashboardRealtime listens via DOM event)
         triggerCustomEvent('realtime:flowgroup:created', data);
-
-        // Try page-specific handler (dashboard)
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.addFlowGroup) {
-            window.DashboardRealtime.addFlowGroup(data.data);
-        }
     };
 
     window.RealtimeUI.handleFlowGroupUpdated = function(data) {
         console.log('[RealtimeUI] FlowGroup updated:', data);
 
-        // Trigger custom event
+        // Trigger custom event (DashboardRealtime & FlowGroupRealtime listen via DOM events)
         triggerCustomEvent('realtime:flowgroup:updated', data);
-
-        // Try page-specific handler (dashboard)
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.updateFlowGroup) {
-            window.DashboardRealtime.updateFlowGroup(data.data);
-        }
-
-        // Try page-specific handler (flowgroup edit page)
-        if (typeof window.FlowGroupRealtime !== 'undefined' && window.FlowGroupRealtime.updateFlowGroup) {
-            window.FlowGroupRealtime.updateFlowGroup(data.data, data.actor);
-        }
     };
 
     window.RealtimeUI.handleFlowGroupDeleted = function(data) {
         console.log('[RealtimeUI] FlowGroup deleted handler called with data:', data);
 
-        // Trigger custom event
+        // Trigger custom event (DashboardRealtime & FlowGroupRealtime listen via DOM events)
         triggerCustomEvent('realtime:flowgroup:deleted', data);
-
-        // Try page-specific handler (dashboard)
-        if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.removeFlowGroup) {
-            console.log('[RealtimeUI] Calling DashboardRealtime.removeFlowGroup for:', data.data.id);
-            window.DashboardRealtime.removeFlowGroup(data.data.id);
-        }
     };
 
     window.RealtimeUI.handleFlowGroupReordered = function(data) {
@@ -338,6 +293,20 @@
         if (typeof window.DashboardRealtime !== 'undefined' && window.DashboardRealtime.reorderFlowGroups) {
             window.DashboardRealtime.reorderFlowGroups(data.data.groups);
         }
+    };
+
+    // v1.8.1 (T18): items reordered inside a FlowGroup. Page module
+    // (FlowGroup_realtime.js) listens for the DOM event below.
+    window.RealtimeUI.handleFlowItemsReordered = function(data) {
+        console.log('[RealtimeUI] Flow items reordered:', data);
+        triggerCustomEvent('realtime:flowgroup:items:reordered', data);
+    };
+
+    // v1.8.1 (T18): income items reordered on the dashboard. Page module
+    // (dashboard_realtime.js) listens for the DOM event below.
+    window.RealtimeUI.handleIncomeItemsReordered = function(data) {
+        console.log('[RealtimeUI] Income items reordered:', data);
+        triggerCustomEvent('realtime:income:items:reordered', data);
     };
 
     // ==============================================

@@ -49,20 +49,23 @@ def _q2(value):
     return Decimal(value).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
 
 
-def _unique_sim_group_name(simulation, base_name):
+def _unique_sim_group_name(simulation, base_name, existing_names=None):
     """Return a group name unique within ``simulation``."""
     base = (base_name or '').strip()[:100] or _('Group')
-    existing = set(
-        SimulationFlowGroup.objects.filter(simulation=simulation)
-        .values_list('name', flat=True)
-    )
-    if base not in existing:
+    if existing_names is None:
+        existing_names = set(
+            SimulationFlowGroup.objects.filter(simulation=simulation)
+            .values_list('name', flat=True)
+        )
+    if base not in existing_names:
+        existing_names.add(base)
         return base
     counter = 2
     while True:
         suffix = f" ({counter})"
         candidate = f"{base[:100 - len(suffix)]}{suffix}"
-        if candidate not in existing:
+        if candidate not in existing_names:
+            existing_names.add(candidate)
             return candidate
         counter += 1
 
@@ -82,6 +85,20 @@ def get_simulation_clone_options(family):
         p.start_date: p for p in Period.objects.filter(family=family)
     }
 
+    # Single query for all distinct (period_start_date, currency) pairs
+    start_dates = [p['start_date'] for p in available_periods]
+    fg_currencies_by_period = {}
+    if start_dates:
+        for p_date, raw_code in (
+            FlowGroup.objects.filter(
+                family=family,
+                period_start_date__in=start_dates,
+            )
+            .values_list('period_start_date', 'currency')
+            .distinct()
+        ):
+            fg_currencies_by_period.setdefault(p_date, set()).add(raw_code)
+
     def _order_currencies(codes_set):
         ordered = []
         if default_currency in codes_set:
@@ -100,12 +117,7 @@ def get_simulation_clone_options(family):
     periods_payload = []
     for p in available_periods:
         start_date = p['start_date']
-        fg_currencies = set(
-            FlowGroup.objects.filter(
-                family=family,
-                period_start_date=start_date,
-            ).values_list('currency', flat=True).distinct()
-        )
+        fg_currencies = fg_currencies_by_period.get(start_date, set())
         normalized = set(family_currencies)
         for raw_code in fg_currencies:
             code = (raw_code or '').strip()
@@ -186,6 +198,7 @@ def clone_period_to_simulation(family, user, name, period_start_date, currency, 
             pay_curr = (payment.currency or default_currency).strip().upper()
             paid_card_keys.add((payment.card_name, pay_curr))
 
+    from django.db.models import Prefetch
     source_groups = list(
         FlowGroup.objects.filter(
             family=family,
@@ -193,6 +206,12 @@ def clone_period_to_simulation(family, user, name, period_start_date, currency, 
         )
         .filter(flowgroup_currency_q(family, currency))
         .select_related('owner', 'linked_card')
+        .prefetch_related(
+            Prefetch(
+                'transactions',
+                queryset=Transaction.objects.select_related('member__user').order_by('order', '-date', 'id'),
+            )
+        )
         .order_by('group_type', 'order', 'name')
     )
 
@@ -204,6 +223,7 @@ def clone_period_to_simulation(family, user, name, period_start_date, currency, 
     ]
 
     old_to_new = {}
+    existing_names = set()
 
     def _clone_group_and_txs(fg, linked_sim_card=None):
         fg_currency = (fg.currency or default_currency).strip().upper()
@@ -217,7 +237,7 @@ def clone_period_to_simulation(family, user, name, period_start_date, currency, 
 
         sim_group = SimulationFlowGroup.objects.create(
             simulation=simulation,
-            name=_unique_sim_group_name(simulation, fg.name),
+            name=_unique_sim_group_name(simulation, fg.name, existing_names=existing_names),
             group_type=fg.group_type,
             budgeted_amount=_q2(_money_to_decimal(fg.budgeted_amount)),
             is_investment=bool(fg.is_investment),
@@ -232,14 +252,14 @@ def clone_period_to_simulation(family, user, name, period_start_date, currency, 
         )
         old_to_new[fg.id] = sim_group
 
-        tx_qs = Transaction.objects.filter(flow_group=fg).select_related('member__user')
+        txs = fg.transactions.all()
         if fg.group_type == FLOW_TYPE_INCOME:
-            tx_qs = tx_qs.filter(is_child_manual_income=False)
+            txs = [tx for tx in txs if not tx.is_child_manual_income]
         elif not fg.is_kids_group:
-            tx_qs = tx_qs.filter(is_child_expense=False)
+            txs = [tx for tx in txs if not tx.is_child_expense]
 
         tx_to_create = []
-        for tx in tx_qs.order_by('order', '-date', 'id'):
+        for tx in txs:
             member_name = ''
             if tx.member and tx.member.user:
                 member_name = tx.member.user.username

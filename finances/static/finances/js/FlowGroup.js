@@ -173,35 +173,7 @@ function initFlowGroup() {
     initializeDragAndDrop();
     initializeNewItemToggle();
 
-    // FIX: Reformat negative values on page load (Django renders as "-CA$ 50.00")
-    // This fixes the format to "CA$ -50.00" for values rendered by the template
-    function reformatNegativeAmountsOnLoad() {
-        const amountDisplays = document.querySelectorAll('.cell-budget-display');
-        const currencySymbol = window.FLOWGROUP_CONFIG.currencySymbol;
-        const thousandSeparator = window.FLOWGROUP_CONFIG.thousandSeparator;
-        const decimalSeparator = window.FLOWGROUP_CONFIG.decimalSeparator;
-
-        amountDisplays.forEach(function(display) {
-            const text = display.textContent.trim();
-            // Check if it starts with negative sign followed by currency symbol (e.g., "-CA$ 50.00")
-            // Match pattern: -CA$ 50.00 or -CA$ 50,00 or -CA$ 1.234,56
-            // Escape special regex characters in currencySymbol
-            const escapedSymbol = currencySymbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const negativeCurrencyPattern = new RegExp('^-' + escapedSymbol + '\\s+[\\d\\' + thousandSeparator + decimalSeparator + ']+');
-
-            if (negativeCurrencyPattern.test(text)) {
-                // Extract the numeric part (after currency symbol)
-                const numericPart = text.substring(currencySymbol.length + 2); // +2 for "- " after currency symbol
-                // Format as "CA$ -50.00"
-                display.childNodes.forEach(function(node) {
-                    if (node.nodeType === Node.TEXT_NODE) {
-                        node.textContent = currencySymbol + ' -' + numericPart;
-                    }
-                });
-            }
-        });
-    }
-    reformatNegativeAmountsOnLoad();
+    // Negative values are formatted server-side by the format_money filter.
 
     // Check if bill is locked (closed or paid) and block fields accordingly
     if (window.FLOWGROUP_CONFIG.isBillLocked) {

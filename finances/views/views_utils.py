@@ -40,10 +40,8 @@ def get_total_invested(family, currency):
     Single totals source shared by the page, the balance endpoint and the
     list endpoint."""
     from ..models import Investment
-    total = Decimal('0.00')
-    for investment in Investment.objects.filter(family=family, currency=currency):
-        total += money_to_decimal(investment.balance)
-    return total.quantize(Decimal('0.01'), rounding=ROUND_DOWN)
+    agg = Investment.objects.filter(family=family, currency=currency).aggregate(total=Sum('balance'))
+    return money_to_decimal(agg['total']).quantize(Decimal('0.01'), rounding=ROUND_DOWN)
 
 
 def _get_babel_locale():
@@ -120,10 +118,16 @@ def normalize_decimal_input(value_str):
     return Decimal(value_str)
 
 
-def get_family_context(user):
-    """Retrieves the Family and Member context for the logged-in user.."""
+def get_family_context(user, request=None):
+    """Retrieves the Family and Member context for the logged-in user."""
     try:
-        family_member = FamilyMember.objects.select_related('family').get(user=user)
+        cached = getattr(request, '_cached_family_member', None) if request is not None else None
+        if cached is not None:
+            family_member = cached
+        else:
+            family_member = FamilyMember.objects.select_related('family', 'family__configuration').get(user=user)
+            if request is not None:
+                request._cached_family_member = family_member
         family = family_member.family
         all_family_members = FamilyMember.objects.filter(family=family).select_related('user').order_by('user__username')
         return family, family_member, all_family_members
@@ -367,13 +371,26 @@ def get_default_date_for_period(start_date, end_date):
         return start_date
 
 
-def get_periods_history(family, current_period_start, currency=None, available_periods=None):
+def get_periods_history(family, current_period_start, currency=None, available_periods=None, card_pool_cache=None, cycle_start=None):
     """Returns the historical data for the last 12 periods, which can be used for the chart."""
+    from django.core.cache import cache
     from ..models import CreditCardBillPayment
     from ..utils.credit_card_utils import (
-        _get_cycle_pool_transactions, get_card_cycle_start, get_payment_amount,
+        _UNSET, _get_cycle_pool_transactions, get_card_cycle_start, get_payment_amount,
     )
     from ..utils.currency_utils import flowgroup_currency_q
+    from ..utils.metrics_cache import (
+        METRICS_CACHE_TTL, get_family_cache_version, is_metrics_cache_enabled,
+    )
+
+    cache_key = None
+    if is_metrics_cache_enabled():
+        ver = get_family_cache_version(family.id)
+        if ver is not None:
+            cache_key = f'sm:hist:{family.id}:v{ver}:{currency or "default"}:{current_period_start}'
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached
 
     fcq_group = flowgroup_currency_q(family, currency) if currency else None
     fcq_trans = flowgroup_currency_q(family, currency, prefix='flow_group__') if currency else None
@@ -382,7 +399,7 @@ def get_periods_history(family, current_period_start, currency=None, available_p
         available_periods = get_available_periods(family)
     candidate_periods = available_periods[:24]
     if not candidate_periods:
-        return {
+        empty_res = {
             'labels': [],
             'values': [],
             'expenses_only': [],
@@ -392,9 +409,13 @@ def get_periods_history(family, current_period_start, currency=None, available_p
             'avg_savings': 0.0,
             'trend': 'stable',
         }
+        if cache_key:
+            cache.set(cache_key, empty_res, METRICS_CACHE_TTL)
+        return empty_res
 
     period_starts = [p['start_date'] for p in candidate_periods]
-    cycle_start = get_card_cycle_start(family)
+    if cycle_start is None:
+        cycle_start = get_card_cycle_start(family)
     cycle_period_starts = [
         ps for ps in period_starts
         if cycle_start is None or ps >= cycle_start
@@ -487,7 +508,7 @@ def get_periods_history(family, current_period_start, currency=None, available_p
         for payment in cc_qs:
             cc_payments_by_period.setdefault(payment.paid_in_period, []).append(payment)
 
-    pool_cache = {}
+    pool_cache = card_pool_cache if card_pool_cache is not None else {}
 
     def _pool_for_payment(payment):
         key = (payment.card_name, payment.currency)
@@ -585,7 +606,7 @@ def get_periods_history(family, current_period_start, currency=None, available_p
         elif second_half_avg < first_half_avg * 0.95:
             trend = 'down'
 
-    return {
+    result = {
         'labels': [p['label'] for p in periods_to_show],
         'values': [p['value'] for p in periods_to_show],
         'expenses_only': [p['expenses_only'] for p in periods_to_show],
@@ -595,9 +616,12 @@ def get_periods_history(family, current_period_start, currency=None, available_p
         'avg_savings': float(avg_savings.quantize(Decimal('0.01'))),
         'trend': trend
     }
+    if cache_key:
+        cache.set(cache_key, result, METRICS_CACHE_TTL)
+    return result
 
 
-def get_year_to_date_metrics(family, current_period_end, current_member=None, currency=None):
+def get_year_to_date_metrics(family, current_period_end, current_member=None, currency=None, card_pool_cache=None, cycle_start=None):
     """
     Returns year-to-date metrics from January 1 to the current selected period.
     Returns realized values for: total savings, total investments, total income.
@@ -608,8 +632,25 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
     Multi-currency: ``currency`` restricts all aggregates to one silo.
     """
     from datetime import date
+    from django.core.cache import cache
 
     from ..utils.currency_utils import flowgroup_currency_q
+    from ..utils.metrics_cache import (
+        METRICS_CACHE_TTL, get_family_cache_version, is_metrics_cache_enabled,
+    )
+
+    # Check if user is a Child
+    is_child = current_member and current_member.role == 'CHILD'
+
+    cache_key = None
+    if is_metrics_cache_enabled():
+        ver = get_family_cache_version(family.id)
+        if ver is not None:
+            scope = f'child:{current_member.id}' if is_child else 'family'
+            cache_key = f'sm:ytd:{family.id}:v{ver}:{currency or "default"}:{current_period_end}:{scope}'
+            cached = cache.get(cache_key)
+            if cached is not None:
+                return cached
 
     # Get the year from the current period
     current_year = current_period_end.year
@@ -618,9 +659,6 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
     # Silo filters (None-safe: only applied when a currency is given)
     fcq_group = flowgroup_currency_q(family, currency) if currency else None
     fcq_trans = flowgroup_currency_q(family, currency, prefix='flow_group__') if currency else None
-
-    # Check if user is a Child
-    is_child = current_member and current_member.role == 'CHILD'
 
     if is_child:
         # CHILD: Calculate only personal metrics in 1 FlowGroup query + 1 Transaction query
@@ -684,7 +722,8 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
             _get_cycle_pool_transactions, get_card_cycle_start, get_payment_amount,
         )
 
-        cycle_start = get_card_cycle_start(family)
+        if cycle_start is None:
+            cycle_start = get_card_cycle_start(family)
 
         tx_qs = Transaction.objects.filter(
             flow_group__family=family,
@@ -741,7 +780,7 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
             cc_payments_q = cc_payments_q.filter(paid_in_period__gte=cycle_start)
         if fcq_group:
             cc_payments_q = cc_payments_q.filter(fcq_group)
-        pool_cache = {}
+        pool_cache = card_pool_cache if card_pool_cache is not None else {}
         for payment in cc_payments_q:
             key = (payment.card_name, payment.currency)
             if key not in pool_cache:
@@ -782,14 +821,17 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
     # Total Savings = Income - Expenses (investments are considered savings, not expenses)
     total_savings = total_income_dec - total_expenses_dec
 
-    return {
+    result = {
         'ytd_savings': str(total_savings.quantize(Decimal('0.01'))),
         'ytd_investments': str(total_investments_dec.quantize(Decimal('0.01'))),
         'ytd_income': str(total_income_dec.quantize(Decimal('0.01'))),
     }
+    if cache_key:
+        cache.set(cache_key, result, METRICS_CACHE_TTL)
+    return result
 
 
-def get_balance_summary(family, current_member, family_members, start_date, end_date, currency=None, precomputed_expense_groups=None):
+def get_balance_summary(family, current_member, family_members, start_date, end_date, currency=None, precomputed_expense_groups=None, member_role_for_period=None, card_pool_cache=None, cycle_start=None):
     """
     Calculate balance summary (income, expense, result) for a given period.
     This function centralizes the logic used in the dashboard.
@@ -803,7 +845,7 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
 
     Returns a dictionary containing:
     - 'summary_totals': Dict with final calculated totals.
-    - 'recent_income_transactions': QuerySet of income transactions for the period.
+    - 'recent_income_transactions': QuerySet/list of income transactions for the period.
     - 'income_flow_group_id': ID of the default income group.
     - 'kids_income_entries': For CHILD view, list of their income from kids groups.
     - 'children_manual_income': For PARENT/ADMIN view, dict of manual income per child.
@@ -814,15 +856,18 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
     from django.db.models import Sum, Q
     from ..models import FlowGroup, Transaction, FLOW_TYPE_INCOME, FLOW_TYPE_EXPENSE
     from ..utils import get_member_role_for_period
-    from ..utils.credit_card_utils import get_card_expense_totals, uses_cycle_model
+    from ..utils.credit_card_utils import _UNSET, get_card_expense_totals, uses_cycle_model
 
-    member_role_for_period = get_member_role_for_period(current_member, start_date)
-    cycle_mode = uses_cycle_model(family, start_date)
+    if member_role_for_period is None:
+        member_role_for_period = get_member_role_for_period(current_member, start_date)
+    cycle_mode = uses_cycle_model(family, start_date, cycle_start=cycle_start)
     paid_cards_total = Decimal('0.00')
     expected_cards_total = Decimal('0.00')
     if cycle_mode and member_role_for_period != 'CHILD':
         paid_cards_total, expected_cards_total = get_card_expense_totals(
-            family, start_date, currency=currency, period_end_date=end_date
+            family, start_date, currency=currency, period_end_date=end_date,
+            pool_cache=card_pool_cache,
+            cycle_start=cycle_start if cycle_start is not None else _UNSET,
         )
 
     members_by_user_id = {m.user_id: m for m in family_members}
@@ -947,19 +992,18 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
 
     else: # PARENT/ADMIN
         income_group = get_default_income_flow_group(family, current_member.user, start_date, currency=currency)
-        recent_income_transactions = Transaction.objects.filter(
-            flow_group=income_group, is_child_manual_income=False
-        ).select_related('member__user').order_by('-date', 'order')
+        recent_income_transactions = list(
+            Transaction.objects.filter(
+                flow_group=income_group, is_child_manual_income=False
+            ).select_related('member__user').order_by('-date', 'order')
+        )
         income_flow_group_id = income_group.id
 
-        inc_agg = Transaction.objects.filter(
-            flow_group=income_group, is_child_manual_income=False
-        ).aggregate(
-            budgeted=Sum('amount'),
-            realized=Sum('amount', filter=Q(realized=True)),
-        )
-        budgeted_income = money_to_decimal(inc_agg['budgeted'])
-        realized_income = money_to_decimal(inc_agg['realized'])
+        for trans in recent_income_transactions:
+            amt = money_to_decimal(trans.amount)
+            budgeted_income += amt
+            if trans.realized:
+                realized_income += amt
 
         kids_realized_sum = FlowGroup.objects.filter(
             family=family, period_start_date=start_date, is_kids_group=True, realized=True
@@ -970,25 +1014,32 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
         kids_realized_sum = kids_realized_sum.aggregate(total=Sum('budgeted_amount'))['total'] or Decimal('0.00')
         kids_groups_realized_budget = money_to_decimal(kids_realized_sum)
 
-        for child in family_members.filter(role='CHILD'):
-            child_income = Transaction.objects.filter(
+        # Load all child manual income rows in 1 query and group in Python
+        children_by_id = {m.id: m for m in family_members if m.role == 'CHILD'}
+        if children_by_id:
+            child_tx_rows = Transaction.objects.filter(
                 flow_group=income_group,
-                member=child, is_child_manual_income=True
-            )
-            if child_income.exists():
-                tot_q = child_income.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-                real_tot_q = child_income.filter(realized=True).aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
-                tot = money_to_decimal(tot_q)
-                real_tot = money_to_decimal(real_tot_q)
-                # Convert Money amounts to Decimal for template compatibility
-                transactions_data = []
-                for t in child_income.values('description', 'amount', 'date', 'realized'):
-                    t['amount'] = money_to_decimal(t['amount'])
-                    transactions_data.append(t)
-                children_manual_income[child.id] = {
-                    'member': child, 'total': tot, 'realized_total': real_tot,
-                    'transactions': transactions_data
-                }
+                member_id__in=children_by_id.keys(),
+                is_child_manual_income=True,
+            ).values('member_id', 'description', 'amount', 'date', 'realized')
+            for row in child_tx_rows:
+                cid = row['member_id']
+                amt = money_to_decimal(row['amount'])
+                entry = children_manual_income.setdefault(cid, {
+                    'member': children_by_id[cid],
+                    'total': Decimal('0.00'),
+                    'realized_total': Decimal('0.00'),
+                    'transactions': [],
+                })
+                entry['total'] += amt
+                if row['realized']:
+                    entry['realized_total'] += amt
+                entry['transactions'].append({
+                    'description': row['description'],
+                    'amount': amt,
+                    'date': row['date'],
+                    'realized': row['realized'],
+                })
 
         # Calculate realized expense from both accessible and display-only groups
         # Users should see realized expenses from all groups, even those they cannot edit

@@ -449,6 +449,28 @@
 
     // ---------- totals refresh ----------
 
+    let _refreshTimer = null;
+    let _refreshNeedsSummary = false;
+
+    function scheduleTotalsAndBalanceRefresh(includeSummary) {
+        if (includeSummary) {
+            _refreshNeedsSummary = true;
+        }
+        if (_refreshTimer) {
+            clearTimeout(_refreshTimer);
+        }
+        _refreshTimer = setTimeout(function () {
+            const runSummary = _refreshNeedsSummary;
+            _refreshTimer = null;
+            _refreshNeedsSummary = false;
+            refreshTotals();
+            refreshDashboardBalance();
+            if (runSummary && typeof window.updateSummary === 'function') {
+                window.updateSummary();
+            }
+        }, 200);
+    }
+
     function refreshDashboardBalance() {
         if (document.getElementById('credit-cards-body') && typeof window.updateBalanceSheet === 'function') {
             window.updateBalanceSheet();
@@ -998,8 +1020,7 @@
             const data = payload && payload.data ? payload.data : payload;
             if (!matchesActiveSilo(data)) return;
             if (isCardPayload(data)) {
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
                 refreshLinkedCardSelects();
             }
         });
@@ -1011,11 +1032,9 @@
             if (isCardPayload(data)) {
                 const row = document.getElementById('credit-card-' + data.id);
                 if (row) updateRowFromPayload(row, data);
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
             } else if (data.linked_card_id) {
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
             }
         });
 
@@ -1032,8 +1051,7 @@
             if (data && data.credit_card) {
                 const row = document.getElementById('credit-card-' + data.credit_card.id);
                 if (row) updateRowFromPayload(row, data.credit_card);
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
                 refreshLinkedCardSelects();
             }
         });
@@ -1052,13 +1070,7 @@
             const data = payload && payload.data ? payload.data : payload;
             if (!matchesActiveSilo(data)) return;
             if (document.getElementById('credit-cards-body')) {
-                refreshTotals();
-                if (typeof window.updateBalanceSheet === 'function') {
-                    window.updateBalanceSheet();
-                }
-                if (typeof window.updateSummary === 'function') {
-                    window.updateSummary();
-                }
+                scheduleTotalsAndBalanceRefresh(true);
             }
             const cfg = getConfig();
             if (document.getElementById('pay-bill-btn') &&
@@ -1075,8 +1087,7 @@
             const group = data && data.flow_group ? data.flow_group : null;
             if (!group) return;
             if (group.is_card || group.linked_card_id) {
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
             }
         });
 
@@ -1086,8 +1097,7 @@
             const group = data && data.flow_group ? data.flow_group : null;
             if (!group) return;
             if (group.is_card || group.linked_card_id) {
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
             }
         });
 
@@ -1095,8 +1105,7 @@
             const data = payload && payload.data ? payload.data : payload;
             if (data && (data.flow_group_is_card || data.flow_group_linked_card_id ||
                 data.is_credit_card)) {
-                refreshTotals();
-                refreshDashboardBalance();
+                scheduleTotalsAndBalanceRefresh(false);
             }
         });
     }

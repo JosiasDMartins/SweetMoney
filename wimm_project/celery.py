@@ -54,8 +54,8 @@ app.conf.update(
     result_expires=3600,  # Results expire after 1 hour
     result_extended=True,
 
-    # Security settings
-    task_send_sent_event=True,  # Track when tasks are sent
+    # Security / performance settings
+    task_send_sent_event=False,  # Disable unused pub/sub events (no Flower monitor running)
 
     # Error handling
     task_acks_late=True,  # Acknowledge task after execution (prevents task loss on worker crash)
