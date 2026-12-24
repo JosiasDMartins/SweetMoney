@@ -1,5 +1,5 @@
 // finances/static/finances/js/notifications.js
-// Version: 20260216-002 - Fixed event listener timing, added comprehensive debugging
+// Version: 20261224-001 - Escape error strings and timestamps in innerHTML sinks
 
 (function() {
     'use strict';
@@ -89,12 +89,12 @@
                     updateBadge(data.count);
                 } else {
                     console.error('[NOTIF JS] API returned success=false:', data.error);
-                    notificationList.innerHTML = '<div class="px-4 py-3 text-sm text-red-600 dark:text-red-400">Error: ' + data.error + '</div>';
+                    notificationList.innerHTML = '<div class="px-4 py-3 text-sm text-red-600 dark:text-red-400">Error: ' + escapeHtml(String(data.error || '')) + '</div>';
                 }
             })
             .catch(error => {
                 console.error('[NOTIF JS] Error loading notifications:', error);
-                notificationList.innerHTML = '<div class="px-4 py-3 text-sm text-red-600 dark:text-red-400">Error loading notifications: ' + error.message + '</div>';
+                notificationList.innerHTML = '<div class="px-4 py-3 text-sm text-red-600 dark:text-red-400">Error loading notifications: ' + escapeHtml(String(error.message || '')) + '</div>';
             });
     }
 
@@ -122,7 +122,7 @@
                                 <span class="material-symbols-outlined ${colorClass} mr-3 mt-0.5 flex-shrink-0">${iconClass}</span>
                                 <div class="flex-1 min-w-0">
                                     <p class="text-sm text-gray-800 dark:text-gray-200">${escapeHtml(notif.message)}</p>
-                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${notif.created_at}</p>
+                                    <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">${escapeHtml(notif.created_at)}</p>
                                 </div>
                             </div>
                         </div>
@@ -391,9 +391,9 @@
 
     // Escape HTML to prevent XSS
     function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
     }
 
     // Acknowledge notification and navigate

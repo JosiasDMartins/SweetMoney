@@ -1,7 +1,7 @@
 /**
  * Real-time UI Updates Handler
  * Handles WebSocket broadcast messages and updates the UI accordingly
- * Version: 20261202-001 - T18: dispatch flow item / income item reorder events
+ * Version: 20261224-001 - Use formatDateOnly to prevent date-only off-by-one shifts
  *
  * Security: Uses textContent (never innerHTML) to prevent XSS attacks
  * Compatibility: Works with all pages (dashboard, flowgroup, bank_reconciliation)
@@ -55,15 +55,17 @@
      */
     function formatDate(dateString) {
         if (!dateString) return '';
-
+        if (typeof formatDateOnly === 'function') {
+            return formatDateOnly(dateString, { year: 'numeric', month: 'short', day: 'numeric' });
+        }
         try {
-            const userTimezone = getUserTimezone();
-            const date = new Date(dateString + 'T00:00:00');
+            const iso = String(dateString).slice(0, 10);
+            const date = new Date(iso + 'T00:00:00Z');
             return new Intl.DateTimeFormat(undefined, {
                 year: 'numeric',
                 month: 'short',
                 day: 'numeric',
-                timeZone: userTimezone
+                timeZone: 'UTC'
             }).format(date);
         } catch (e) {
             return dateString;

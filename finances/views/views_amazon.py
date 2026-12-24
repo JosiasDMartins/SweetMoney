@@ -54,7 +54,7 @@ DOMAIN_CURRENCY_MAP = {
 def _require_adult_ajax(request):
     if request.headers.get('x-requested-with') != 'XMLHttpRequest':
         return None, None, HttpResponseBadRequest(_("Not an AJAX request."))
-    family, member, _members = get_family_context(request.user)
+    family, member, _members = get_family_context(request.user, request=request)
     if not family:
         return None, None, HttpResponseForbidden(_("User is not associated with a family."))
     if member.role not in ('ADMIN', 'PARENT'):

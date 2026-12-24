@@ -149,11 +149,18 @@ class UserTimezoneMiddleware:
                         django_timezone.activate(user_timezone)
                     except Exception:
                         django_timezone.activate('UTC')
+                else:
+                    django_timezone.deactivate()
+            else:
+                django_timezone.deactivate()
         except (OperationalError, DatabaseError) as e:
             logger.debug(f"Database error in UserTimezoneMiddleware: {e}")
+            django_timezone.deactivate()
 
-        response = self.get_response(request)
-        return response
+        try:
+            return self.get_response(request)
+        finally:
+            django_timezone.deactivate()
 
 
 class SetupRequiredMiddleware:

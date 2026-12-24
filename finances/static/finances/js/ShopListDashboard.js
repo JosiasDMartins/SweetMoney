@@ -6,7 +6,23 @@
 (function() {
     'use strict';
 
-    document.addEventListener('DOMContentLoaded', function() {
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'shoplist_dashboard') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
+    function _onWs(type, fn) {
+        if (window.SMPage && window.SMPage.activePage === 'shoplist_dashboard') {
+            window.SMPage.onWs(type, fn);
+        } else if (window.wsManager && window.wsManager.registerHandler) {
+            window.wsManager.registerHandler(type, fn);
+        }
+    }
+
+    function mountShopListDashboard() {
         const config = document.getElementById('shoplists-config');
         if (!config) return;
 
@@ -157,7 +173,7 @@
                 });
             }
 
-            window.wsManager.registerHandler('shoplist_created', function (data) {
+            _onWs('shoplist_created', function (data) {
                 if (isOwnRealtimeAction(data.actor)) return;
                 const exists = document.querySelector(
                     '[data-list-id="' + String(data.data.id) + '"]');
@@ -170,12 +186,12 @@
                 updateListCards(data.data);
             });
 
-            window.wsManager.registerHandler('shoplist_updated', function (data) {
+            _onWs('shoplist_updated', function (data) {
                 if (isOwnRealtimeAction(data.actor)) return;
                 updateListCards(data.data);
             });
 
-            window.wsManager.registerHandler('shoplist_deleted', function (data) {
+            _onWs('shoplist_deleted', function (data) {
                 if (isOwnRealtimeAction(data.actor)) return;
                 document.querySelectorAll(
                     '[data-list-id="' + String(data.data.id) + '"]').forEach(function (el) {
@@ -186,12 +202,12 @@
                 }
             });
 
-            window.wsManager.registerHandler('shoplist_item_saved', function (data) {
+            _onWs('shoplist_item_saved', function (data) {
                 if (isOwnRealtimeAction(data.actor)) return;
                 updateListAggregates(data.data);
             });
 
-            window.wsManager.registerHandler('shoplist_item_deleted', function (data) {
+            _onWs('shoplist_item_deleted', function (data) {
                 if (isOwnRealtimeAction(data.actor)) return;
                 updateListAggregates(data.data);
             });
@@ -201,7 +217,7 @@
 
         // Mobile swipe for list rows
         initMobileSwipe();
-    });
+    }
 
     function initMobileSwipe() {
         const rows = document.querySelectorAll('.swipeable-list-row');
@@ -288,12 +304,33 @@
         });
 
         // Tap elsewhere to close
-        document.addEventListener('touchstart', function(e) {
+        _onDoc('touchstart', function(e) {
             if (currentRevealedRow && !currentRevealedRow.contains(e.target)) {
                 currentRevealedRow.classList.remove('actions-revealed');
                 currentRevealedRow.style.transform = '';
                 currentRevealedRow = null;
             }
         }, { passive: true });
+    }
+
+    if (window.SMPage) {
+        window.SMPage.register('shoplist_dashboard', mountShopListDashboard);
+    }
+
+    function _bootShopListDashboard() {
+        if (window.SMPage && !window.SMPage.isRegistered('shoplist_dashboard')) {
+            window.SMPage.register('shoplist_dashboard', mountShopListDashboard);
+        }
+        if (document.getElementById('shoplists-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('shoplist_dashboard');
+            } else {
+                mountShopListDashboard();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootShopListDashboard);
     }
 })();

@@ -176,14 +176,18 @@ def get_default_income_flow_group(family, user, period_start_date, currency=None
     if created:
         config = getattr(family, 'configuration', None)
         if config:
+            from ..utils.currency_utils import ensure_period_exists_cached
             _unused1, end_date, _unused2 = get_current_period_dates(family, period_start_date.strftime('%Y-%m-%d'))
-            ensure_period_exists(family, period_start_date, end_date, config.period_type)
+            ensure_period_exists_cached(family, period_start_date, end_date, config.period_type)
 
     return income_group
 
 
 def can_access_flow_group(flow_group, family_member):
     """Checks if a family member can access a specific FlowGroup."""
+    if flow_group.family_id != family_member.family_id:
+        return False
+
     if flow_group.owner_id == family_member.user_id:
         return True
     
@@ -191,7 +195,7 @@ def can_access_flow_group(flow_group, family_member):
         return True
     
     if flow_group.group_type == FLOW_TYPE_INCOME:
-        return True
+        return family_member.role in ('ADMIN', 'PARENT')
     
     prefetch_cache = getattr(flow_group, '_prefetched_objects_cache', {})
     if family_member.role == 'PARENT':
@@ -298,6 +302,9 @@ def get_visible_flow_groups(family, family_member, period_start_date, group_type
 
 def can_access_shop_list(shop_list, family_member):
     """Checks if a family member can access a specific ShopList."""
+    if shop_list.family_id != family_member.family_id:
+        return False
+
     # Owner always has access
     if shop_list.owner_id is not None and shop_list.owner_id == family_member.user_id:
         return True
@@ -339,7 +346,8 @@ def get_base_template_context(family, query_period, start_date, available_period
         available_periods = [dict(p) for p in available_periods]
     
     current_period_label = None
-    current_period_value = query_period if query_period else start_date.strftime("%Y-%m-%d")
+    # Always normalize selected_period to the canonical period start date
+    current_period_value = start_date.strftime("%Y-%m-%d")
     
     for period in available_periods:
         if period['value'] == current_period_value:
@@ -831,7 +839,11 @@ def get_year_to_date_metrics(family, current_period_end, current_member=None, cu
     return result
 
 
-def get_balance_summary(family, current_member, family_members, start_date, end_date, currency=None, precomputed_expense_groups=None, member_role_for_period=None, card_pool_cache=None, cycle_start=None):
+def get_balance_summary(
+    family, current_member, family_members, start_date, end_date,
+    currency=None, precomputed_expense_groups=None, member_role_for_period=None,
+    card_pool_cache=None, cycle_start=None, copies_map=None, payments_map=None,
+):
     """
     Calculate balance summary (income, expense, result) for a given period.
     This function centralizes the logic used in the dashboard.
@@ -868,6 +880,8 @@ def get_balance_summary(family, current_member, family_members, start_date, end_
             family, start_date, currency=currency, period_end_date=end_date,
             pool_cache=card_pool_cache,
             cycle_start=cycle_start if cycle_start is not None else _UNSET,
+            copies_map=copies_map,
+            payments_map=payments_map,
         )
 
     members_by_user_id = {m.user_id: m for m in family_members}

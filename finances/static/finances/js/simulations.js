@@ -265,13 +265,21 @@
             });
     }
 
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'simulations') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
     function bindEvents() {
         var periodSelect = document.getElementById('sim-create-period');
         if (periodSelect) {
             periodSelect.addEventListener('change', syncCurrencyDropdown);
         }
 
-        document.addEventListener('click', function (event) {
+        _onDoc('click', function (event) {
             var target = event.target.closest('[data-sim-action]');
             if (!target) return;
             var action = target.getAttribute('data-sim-action');
@@ -292,16 +300,31 @@
             }
         });
 
-        document.addEventListener('keydown', function (event) {
+        _onDoc('keydown', function (event) {
             if (event.key === 'Escape') {
                 ['sim-create-modal', 'sim-rename-modal', 'sim-delete-modal'].forEach(hideModal);
             }
         });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', boot);
-    } else {
-        boot();
+    if (window.SMPage) {
+        window.SMPage.register('simulations', boot);
+    }
+
+    function _bootSimulations() {
+        if (window.SMPage && !window.SMPage.isRegistered('simulations')) {
+            window.SMPage.register('simulations', boot);
+        }
+        if (document.getElementById('sim-list-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('simulations');
+            } else {
+                boot();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootSimulations);
     }
 })();

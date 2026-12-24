@@ -23,7 +23,49 @@
             </p>
         </div>
 
-        {% if not phase_ok %}
+        {% if needs_identification %}
+        {# Authorization gate: updating and restoring are admin duties #}
+        <div class="bg-white dark:bg-gray-800 rounded-xl shadow-lg p-8 space-y-6">
+            <div>
+                <h2 class="text-xl font-bold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
+                    <span class="material-symbols-outlined text-teal-600">system_update_alt</span>
+                    {% trans "Admin Authorization" %}
+                </h2>
+                <p class="text-sm text-gray-500 dark:text-gray-400">
+                    {% trans "System updates and backup restores are admin tasks. Authenticate with an admin user to review and complete this update." %}
+                </p>
+            </div>
+            <form id="identify-form" class="space-y-4">
+                {% csrf_token %}
+                <div>
+                    <label for="identify-admin" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{% trans "Admin User" %}</label>
+                    <select id="identify-admin" required
+                            class="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500">
+                        <option value="" selected disabled>{% trans "Select an admin" %}</option>
+                        {% for admin in admins %}
+                        <option value="{{ admin.member_id }}">{{ admin.username }} ({{ admin.family }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div>
+                    <label for="identify-password" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{% trans "Admin Password" %}</label>
+                    <input type="password" id="identify-password" name="password" required
+                           class="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500">
+                    <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                        {% trans "Authenticate with the password of the selected admin to authorize the post-update changes." %}
+                    </p>
+                </div>
+                <div id="identify-error" class="hidden text-sm text-red-600 dark:text-red-400"></div>
+                <div class="flex justify-end">
+                    <button type="submit" id="btn-identify"
+                            class="px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 font-medium transition-colors">
+                        {% trans "Next" %}
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        {% elif not phase_ok %}
         {# Automatic phase (migrations/scripts) failed #}
         <div class="bg-red-50 dark:bg-red-900/20 border-l-4 border-red-500 rounded-lg p-6">
             <h2 class="font-semibold text-red-800 dark:text-red-200 mb-2">{% trans "Update step failed" %}</h2>
@@ -43,6 +85,7 @@
                 </button>
             </form>
         </div>
+
         {% else %}
 
         {# Automatic phase results (collapsed) #}
@@ -62,12 +105,14 @@
             </div>
         </details>
 
-        {% if pending_steps %}
+        {% if has_pending_steps %}
         {# Corrective steps #}
         <div class="bg-white dark:bg-gray-800 rounded-xl shadow-lg p-8 space-y-6">
             {% for step in pending_steps %}
                 {% if step.id == 'assign_emails' %}
                 <div id="step-assign-emails">
+                    {% if family_id %}
+                    {# Emails stage: admin chosen - list the family users with email inputs #}
                     <h2 class="text-xl font-bold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
                         <span class="material-symbols-outlined text-amber-500">mail</span>
                         {% trans "Assign Emails" %}
@@ -75,9 +120,6 @@
                     <p class="text-sm text-gray-500 dark:text-gray-400 mb-6">
                         {% blocktrans with count=step.count %}Login now uses email only. {{ count }} user(s) still have no email registered and cannot log in until it is assigned.{% endblocktrans %}
                     </p>
-
-                    {% if family_id %}
-                    {# Stage 3: admin chosen - list every user with email inputs #}
                     <p class="text-sm font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700 rounded-lg p-3 mb-4">
                         {% trans "Every user must have a unique email (it is used for login and cannot be shared, not even across families). Review the list below before confirming." %}
                     </p>
@@ -92,8 +134,15 @@
                             </button>
                         </div>
                     </form>
-                    {% elif authed %}
-                    {# Stage 2: choose the general admin of the account #}
+                    {% else %}
+                    {# Admin stage: choose the general admin of the family #}
+                    <h2 class="text-xl font-bold text-gray-900 dark:text-white mb-2 flex items-center gap-2">
+                        <span class="material-symbols-outlined text-amber-500">mail</span>
+                        {% trans "Assign Emails" %}
+                    </h2>
+                    <p class="text-sm text-gray-500 dark:text-gray-400 mb-6">
+                        {% blocktrans with count=step.count %}Login now uses email only. {{ count }} user(s) still have no email registered and cannot log in until it is assigned.{% endblocktrans %}
+                    </p>
                     <form id="choose-admin-form" class="space-y-4">
                         {% csrf_token %}
                         <div>
@@ -130,36 +179,6 @@
                             <button type="submit" id="btn-choose-admin" disabled
                                     class="px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                                 {% trans "Confirm" %}
-                            </button>
-                        </div>
-                    </form>
-                    {% else %}
-                    {# Stage 1: identify with an admin user + its password #}
-                    <form id="identify-form" class="space-y-4">
-                        {% csrf_token %}
-                        <div>
-                            <label for="identify-admin" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{% trans "Admin User" %}</label>
-                            <select id="identify-admin" required
-                                    class="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500">
-                                <option value="" selected disabled>{% trans "Select an admin" %}</option>
-                                {% for admin in admins %}
-                                <option value="{{ admin.member_id }}">{{ admin.username }} ({{ admin.family }})</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-                        <div>
-                            <label for="identify-password" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{% trans "Admin Password" %}</label>
-                            <input type="password" id="identify-password" name="password" required
-                                   class="w-full px-4 py-3 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-2 focus:ring-teal-500">
-                            <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                                {% trans "Authenticate with the password of the selected admin to authorize the post-update changes." %}
-                            </p>
-                        </div>
-                        <div id="identify-error" class="hidden text-sm text-red-600 dark:text-red-400"></div>
-                        <div class="flex justify-end">
-                            <button type="submit" id="btn-identify"
-                                    class="px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 font-medium transition-colors">
-                                {% trans "Next" %}
                             </button>
                         </div>
                     </form>
@@ -219,6 +238,7 @@
                 {% endif %}
             {% endfor %}
         </div>
+
         {% else %}
 
         {# Nothing pending: finalize #}
@@ -243,6 +263,7 @@
                 </button>
             </form>
         </div>
+
         {% endif %}
         {% endif %}
     </div>

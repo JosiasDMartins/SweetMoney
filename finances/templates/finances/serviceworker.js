@@ -1,5 +1,6 @@
 // Service Worker for SweetMoney PWA
 // Version: {{ db_version }}
+// App Version: {{ app_version }}
 // Purpose: Cache-first static assets for instant navigation, Network-only HTML pages
 // IMPORTANT: HTML pages are NEVER cached - always fetched from server to ensure updates
 
@@ -34,7 +35,7 @@ self.addEventListener('install', (event) => {
     );
 });
 
-// Activate event - clean up old caches AGGRESSIVELY
+// Activate event - clean up old caches AGGRESSIVELY & enable Navigation Preload
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys()
@@ -46,6 +47,12 @@ self.addEventListener('activate', (event) => {
                     return Promise.resolve();
                 });
                 return Promise.all(deletePromises);
+            })
+            .then(() => {
+                if (self.registration && self.registration.navigationPreload) {
+                    return self.registration.navigationPreload.disable().catch(() => {});
+                }
+                return undefined;
             })
             .then(() => {
                 return self.clients.claim();
@@ -69,10 +76,12 @@ self.addEventListener('fetch', (event) => {
     }
 
     // CRITICAL: NEVER cache HTML pages - always fetch from server
-    const isHTMLPage = request.headers.get('accept')?.includes('text/html') && !url.pathname.startsWith('/static/');
-    if (isHTMLPage) {
+    if (request.mode === 'navigate' && !url.pathname.startsWith('/static/')) {
         event.respondWith(
-            fetch(request).catch(() => caches.match('/offline/'))
+            fetch(request).catch((err) => {
+                console.warn('[ServiceWorker] Navigation fetch failed:', err);
+                return caches.match('/offline/').then((res) => res || Response.error());
+            })
         );
         return;
     }

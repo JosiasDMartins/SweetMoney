@@ -9,6 +9,7 @@ import sys
 import time
 from dateutil.relativedelta import relativedelta
 from django.conf import settings
+from django.core.cache import cache
 from django.db.models import Q
 from .models import FlowGroup, Transaction
 from .utils.flowgroup_utils import find_card_in_period
@@ -17,23 +18,53 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Short-TTL cache for periods already verified to have all recurring data.
-_RECURRING_CACHE_TTL = 30.0
-_recurring_checked_cache = {}
+# Short-TTL shared cache (Redis when available) for periods already verified to have all recurring data.
+_RECURRING_CACHE_TTL = 60
+_RECURRING_VER_TTL = 86400 * 7
 
 
 def _recurring_cache_enabled():
     return not getattr(settings, 'DISABLE_RECURRING_CACHE', 'test' in sys.argv)
 
 
+def _recurring_ver_key(family_id):
+    return f'sm:recurring_ver:{family_id}'
+
+
+def _get_recurring_version(family_id):
+    key = _recurring_ver_key(family_id)
+    try:
+        ver = cache.get(key)
+        if ver is None:
+            ver = 1
+            cache.set(key, ver, _RECURRING_VER_TTL)
+        return ver
+    except Exception:
+        return None
+
+
+def _recurring_period_key(family_id, ver, period_start_date):
+    return f'sm:recurring:{family_id}:v{ver}:{period_start_date.isoformat()}'
+
+
 def invalidate_recurring_cache(family_id=None):
-    """Invalidate cached recurring-check entries (all families if family_id is None)."""
+    """Invalidate cached recurring-check entries across all workers."""
     if family_id is None:
-        _recurring_checked_cache.clear()
+        try:
+            from .models import Family
+            for fid in Family.objects.values_list('id', flat=True):
+                invalidate_recurring_cache(fid)
+        except Exception:
+            pass
         return
-    stale_keys = [k for k in _recurring_checked_cache if k[0] == family_id]
-    for k in stale_keys:
-        _recurring_checked_cache.pop(k, None)
+    key = _recurring_ver_key(family_id)
+    try:
+        try:
+            cache.incr(key)
+        except ValueError:
+            cache.set(key, 2, _RECURRING_VER_TTL)
+    except Exception:
+        logger.debug("recurring_utils: failed bumping version for family %s", family_id)
 
 
 def credit_interest_for_previous_period(family, new_period_start_date):
@@ -167,23 +198,30 @@ def ensure_recurring_data_for_period(family, period_start_date):
     """
 
     cache_enabled = _recurring_cache_enabled()
-    cache_key = (family.id, period_start_date)
-    now = time.monotonic()
+    rec_key = None
     if cache_enabled:
-        expires_at = _recurring_checked_cache.get(cache_key)
-        if expires_at is not None and now < expires_at:
-            return {
-                'groups_created': 0,
-                'transactions_created': 0,
-                'already_existed': True
-            }
+        ver = _get_recurring_version(family.id)
+        if ver is not None:
+            rec_key = _recurring_period_key(family.id, ver, period_start_date)
+            try:
+                if cache.get(rec_key):
+                    return {
+                        'groups_created': 0,
+                        'transactions_created': 0,
+                        'already_existed': True
+                    }
+            except Exception:
+                pass
 
     # Calculate the IMMEDIATE previous period date
     previous_period_date = _get_previous_period_date(family, period_start_date)
 
     if not previous_period_date:
-        if cache_enabled:
-            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
+        if rec_key:
+            try:
+                cache.set(rec_key, 1, _RECURRING_CACHE_TTL)
+            except Exception:
+                pass
         return {
             'groups_created': 0,
             'transactions_created': 0,
@@ -200,8 +238,11 @@ def ensure_recurring_data_for_period(family, period_start_date):
     )
 
     if not previous_recurring_groups:
-        if cache_enabled:
-            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
+        if rec_key:
+            try:
+                cache.set(rec_key, 1, _RECURRING_CACHE_TTL)
+            except Exception:
+                pass
         return {
             'groups_created': 0,
             'transactions_created': 0,
@@ -226,8 +267,11 @@ def ensure_recurring_data_for_period(family, period_start_date):
     )
 
     if not groups_to_check:
-        if cache_enabled:
-            _recurring_checked_cache[cache_key] = now + _RECURRING_CACHE_TTL
+        if rec_key:
+            try:
+                cache.set(rec_key, 1, _RECURRING_CACHE_TTL)
+            except Exception:
+                pass
         return {
             'groups_created': 0,
             'transactions_created': 0,

@@ -1,5 +1,6 @@
 /**
  * amazon_sync.js - Experimental Amazon Integration & Per-Card Queue UI (v1.9.0)
+ * Version: 20261224-001 - Format last_synced_at in user timezone
  * Strictly CSP-compliant: external file, event delegation, no inline JS.
  */
 (function () {
@@ -156,7 +157,11 @@
                 '<div class="text-xs text-gray-500 dark:text-gray-400">' +
                 escapeHtml(c.amazon_domain) + ' • ' + escapeHtml(c.currency) +
                 (c.member_name ? ' • ' + escapeHtml(c.member_name) : '') +
-                (c.last_synced_at ? ' • Last sync: ' + escapeHtml(c.last_synced_at.slice(0, 16).replace('T', ' ')) : '') +
+                (c.last_synced_at ? ' • Last sync: ' + escapeHtml(
+                    typeof formatTimestampInUserTimezone === 'function'
+                        ? formatTimestampInUserTimezone(c.last_synced_at)
+                        : c.last_synced_at.slice(0, 16).replace('T', ' ')
+                ) : '') +
                 '</div>' +
                 (c.last_error_message ? '<div class="text-xs text-red-600 dark:text-red-400 mt-1">' + escapeHtml(c.last_error_message) + '</div>' : '') +
                 '</div>' +

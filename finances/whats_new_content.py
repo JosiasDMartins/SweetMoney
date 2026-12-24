@@ -43,8 +43,6 @@ WHATS_NEW_RELEASES = [
                     _('Type a number like 10 for a 10-month installment plan — SweetMoney counts the current month and stops automatically after 10/10.'),
                 ],
                 'tip': _('Tap the little "1/10" badge next to the recurring button at any time to adjust the total number of installments.'),
-                'cta_url_name': 'dashboard',
-                'cta_label': _('Go to Dashboard'),
             },
             {
                 'id': 'card-identifiers',
@@ -65,8 +63,6 @@ WHATS_NEW_RELEASES = [
                     _('Enter the optional Last 4 Digits shown on your card and save.'),
                 ],
                 'tip': _('These details carry over automatically to every future period.'),
-                'cta_url_name': 'dashboard',
-                'cta_label': _('Review My Cards'),
             },
             {
                 'id': 'amazon-experimental',
@@ -105,9 +101,6 @@ WHATS_NEW_RELEASES = [
                     _('Purchases on open bills import automatically. Last closed bill items and conflicts wait inside each card\'s Amazon Pending Queue.'),
                 ],
                 'tip': _('Your Amazon cookies and credentials are encrypted and never included in JSON backups.'),
-                'cta_url_name': 'configuration',
-                'cta_query': '?tab=amazon',
-                'cta_label': _('Open Amazon Settings'),
             },
             {
                 'id': 'amazon-flowgroup',
@@ -145,8 +138,6 @@ WHATS_NEW_RELEASES = [
                     _('The bottom table shows Amazon credit card purchases separated into Paid in This Period, Current Bill, and Next Period — for conference only.'),
                 ],
                 'tip': _('Credit card purchases are already counted through your Credit Card bills, so the conference table never affects your balance twice.'),
-                'cta_url_name': 'add_flow_group',
-                'cta_label': _('Create Amazon Group'),
             },
             {
                 'id': 'amazon-refunds',
@@ -166,8 +157,19 @@ WHATS_NEW_RELEASES = [
                     _('Partial refunds or refunds touching a closed/paid bill pause in the card\'s Amazon Pending Queue so you stay in control.'),
                 ],
                 'tip': _('You can always revisit this guide from the "What\'s New" link in the menu.'),
-                'cta_url_name': 'whats_new',
-                'cta_label': _('Done'),
+                'actions': [
+                    {
+                        'icon': 'settings',
+                        'url_name': 'configuration',
+                        'query': '?tab=amazon',
+                        'label': _('Open Amazon Settings'),
+                    },
+                    {
+                        'icon': 'add_circle',
+                        'url_name': 'add_flow_group',
+                        'label': _('Create Amazon Group'),
+                    },
+                ],
             },
         ],
     },
@@ -189,6 +191,20 @@ def _resolve_slide(slide):
             cta_url = reverse(cta_name) + (slide.get('cta_query') or '')
         except NoReverseMatch:
             cta_url = ''
+    actions = []
+    for act in slide.get('actions', []):
+        url_name = act.get('url_name')
+        if not url_name:
+            continue
+        try:
+            resolved_url = reverse(url_name) + (act.get('query') or '')
+        except NoReverseMatch:
+            continue
+        actions.append({
+            'icon': act.get('icon', 'arrow_forward'),
+            'url': resolved_url,
+            'label': str(act.get('label', '')),
+        })
     visual_path = [
         {
             'icon': node['icon'],
@@ -220,6 +236,7 @@ def _resolve_slide(slide):
         'tip': str(slide.get('tip', '')),
         'cta_url': cta_url,
         'cta_label': str(slide.get('cta_label', '')),
+        'actions': actions,
     }
 
 

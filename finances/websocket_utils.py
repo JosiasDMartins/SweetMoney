@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import datetime
 from decimal import Decimal
+from django.utils import timezone
 from finances.websocket_sanitizer import sanitize_broadcast_data
 
 logger = logging.getLogger(__name__)
@@ -44,7 +45,7 @@ class WebSocketBroadcaster:
 
         message = {
             'type': message_type,
-            'timestamp': datetime.now().isoformat(),
+            'timestamp': timezone.now().isoformat(),
             'data': data
         }
 

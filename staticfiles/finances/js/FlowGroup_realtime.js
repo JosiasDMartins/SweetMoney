@@ -1,7 +1,8 @@
 /**
  * FlowGroup_realtime.js - Real-time Updates for FlowGroup Page
  * PHASE 3 CSP Compliance: All inline real-time scripts moved to external file
- * Version: 20261218-001 - Preserve totals-row on reorder, respect bill lock on remote add, preserve legacy_migration bucket, sync inputs
+ * Version: 20261224-003 - Escape description and member name in realtime row HTML (XSS hardening)
+ * Previous: 20261224-001 - Use formatDateOnlyShort to prevent date-only off-by-one shifts
  * Previous: 20261209-006 - Style next-bill card items in gold without inline badge
  * Previous: 20261202-001 - T18: reorder items on flowgroup_items_reordered broadcasts
  * Previous: 20261105-001 - card view keeps the linked-card dropdown hidden on remote updates
@@ -172,11 +173,9 @@
             // timezone. Mixing getFullYear() with tz-converted day/month produced
             // inconsistent dates that corrupted the value on edit/save.
             const formattedDate = data.date;
-            const userTimezone = getUserTimezone();
-            const dateObj = new Date(data.date + 'T00:00:00');
-            const day = new Intl.DateTimeFormat(undefined, { day: '2-digit', timeZone: userTimezone }).format(dateObj);
-            const month = new Intl.DateTimeFormat(undefined, { month: '2-digit', timeZone: userTimezone }).format(dateObj);
-            const shortDate = `${day}/${month}`;
+            const shortDate = (typeof formatDateOnlyShort === 'function')
+                ? formatDateOnlyShort(data.date)
+                : String(data.date).slice(0, 10);
 
             // Format amount - explicitly use FLOWGROUP_CONFIG like dashboard.js does
             const amountValue = parseFloat(data.amount || 0);
@@ -204,6 +203,13 @@
             
             memberId = data.member_id || (data.member && typeof data.member === 'object' ? data.member.id : '');
 
+            const escHtml = (v) => String(v == null ? '' : v)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+            const safeDescription = escHtml(data.description);
+            const safeMemberName = escHtml(memberName);
+            const safeMemberId = escHtml(memberId);
+
             // Row Inner HTML (8 columns total - consolidating display/edit in same TD)
             tr.innerHTML = `
                 <td class="px-2 py-4 text-center drag-handle-cell" data-row-id="item-${data.id}">
@@ -222,9 +228,9 @@
                     </button>
                 </td>
                 <td class="px-6 py-4 font-medium text-[#0d171b] dark:text-white">
-                    <div class="cell-description-display truncate">${data.description}</div>
+                    <div class="cell-description-display truncate">${safeDescription}</div>
                     <div class="cell-description-edit hidden">
-                        <input type="text" value="${data.description}" data-field="description" maxlength="35" size="1" class="inline-edit-input">
+                        <input type="text" value="${safeDescription}" data-field="description" maxlength="35" size="1" class="inline-edit-input">
                     </div>
                 </td>
                 <td class="px-6 py-4 text-sm text-gray-500">
@@ -237,12 +243,12 @@
                     </div>
                 </td>
                 <td class="px-6 py-4 text-sm text-gray-500">
-                    <div class="cell-member-display truncate" data-member-id="${memberId}">
-                        ${memberName}
+                    <div class="cell-member-display truncate" data-member-id="${safeMemberId}">
+                        ${safeMemberName}
                     </div>
                     <div class="cell-member-edit hidden">
                         <select data-field="member_id" class="inline-edit-select dark:text-white dark:bg-gray-800">
-                            <option value="${memberId}" selected>${memberName}</option>
+                            <option value="${safeMemberId}" selected>${safeMemberName}</option>
                         </select>
                     </div>
                 </td>
@@ -392,12 +398,11 @@
                     const dateFull = row.querySelector('.date-full');
                     const dateShort = row.querySelector('.date-short');
                     if (dateFull && dateShort) {
-                        const userTz = getUserTimezone();
-                        const dateObj = new Date(transactionData.date + 'T00:00:00');
-                        const day = new Intl.DateTimeFormat(undefined, { day: '2-digit', timeZone: userTz }).format(dateObj);
-                        const month = new Intl.DateTimeFormat(undefined, { month: '2-digit', timeZone: userTz }).format(dateObj);
+                        const shortDate = (typeof formatDateOnlyShort === 'function')
+                            ? formatDateOnlyShort(transactionData.date)
+                            : String(transactionData.date).slice(0, 10);
                         dateFull.textContent = transactionData.date;
-                        dateShort.textContent = `${day}/${month}`;
+                        dateShort.textContent = shortDate;
                     }
                     const closing = window.FLOWGROUP_CONFIG?.cardClosingDate || '';
                     if (window.FLOWGROUP_CONFIG?.isCardView &&
@@ -1157,6 +1162,7 @@
 
     // Listen for Transaction creation events
     document.addEventListener('realtime:transaction:created', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.addTransaction) {
             window.FlowGroupRealtime.addTransaction(event.detail.data, event.detail.actor);
         }
@@ -1164,6 +1170,7 @@
 
     // Listen for Transaction update events
     document.addEventListener('realtime:transaction:updated', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.updateTransaction) {
             window.FlowGroupRealtime.updateTransaction(event.detail.data, event.detail.actor);
         }
@@ -1171,6 +1178,7 @@
 
     // Listen for Transaction deletion events
     document.addEventListener('realtime:transaction:deleted', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.removeTransaction) {
             window.FlowGroupRealtime.removeTransaction(event.detail.data.id || event.detail.data.transaction_id);
         }
@@ -1178,6 +1186,7 @@
 
     // Listen for FlowGroup update events
     document.addEventListener('realtime:flowgroup:updated', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.updateFlowGroup) {
             window.FlowGroupRealtime.updateFlowGroup(event.detail.data, event.detail.actor);
         }
@@ -1185,6 +1194,7 @@
 
     // Listen for FlowGroup deletion events
     document.addEventListener('realtime:flowgroup:deleted', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.handleFlowGroupDeleted) {
             // Pass the full event.detail which contains data and actor
             window.FlowGroupRealtime.handleFlowGroupDeleted(event.detail);
@@ -1195,6 +1205,7 @@
     // order is idempotent (rows already in that order stay put) and keeps
     // data-order attributes in sync, so no own-action skip is needed.
     document.addEventListener('realtime:flowgroup:items:reordered', function(event) {
+        if (!document.getElementById('flowgroup-config')) return;
         if (window.FlowGroupRealtime && window.FlowGroupRealtime.reorderItems) {
             window.FlowGroupRealtime.reorderItems(event.detail.data, event.detail.actor);
         }

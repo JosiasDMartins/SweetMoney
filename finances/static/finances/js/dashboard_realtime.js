@@ -1,7 +1,7 @@
 /**
  * Real-time Updates for Dashboard
  * Handles WebSocket broadcasts to update the income transactions list
- * Version: 20261209-001 - Handle credit_card_bill_paid WebSocket events
+ * Version: 20261224-001 - Use formatDateOnly to prevent date-only off-by-one shifts
  * Previous: 20261202-001 - T17: flowgroup_reordered handled via RealtimeUI (dead listener removed)
  */
 (function() {
@@ -154,9 +154,9 @@
                 if (transactionData.date) {
                     const dateDisplay = row.querySelector('.cell-date-display');
                     if (dateDisplay) {
-                        dateDisplay.textContent = new Intl.DateTimeFormat(undefined, {
-                            day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
-                        }).format(new Date(transactionData.date + 'T00:00:00'));
+                        dateDisplay.textContent = (typeof formatDateOnly === 'function')
+                            ? formatDateOnly(transactionData.date, { day: '2-digit', month: '2-digit' })
+                            : String(transactionData.date).slice(0, 10);
                     }
                     const dateInput = row.querySelector('input[data-field="date"]');
                     if (dateInput) {
@@ -310,9 +310,9 @@
             // Format date for display using user's timezone
             let dateDisplay = '';
             if (data.date) {
-                dateDisplay = new Intl.DateTimeFormat(undefined, {
-                    day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
-                }).format(new Date(data.date + 'T00:00:00'));
+                dateDisplay = (typeof formatDateOnly === 'function')
+                    ? formatDateOnly(data.date, { day: '2-digit', month: '2-digit' })
+                    : String(data.date).slice(0, 10);
             }
 
             // Format amount
@@ -1039,6 +1039,7 @@
 
     // Listen for Transaction creation events (income)
     document.addEventListener('realtime:transaction:created', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received transaction:created event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.addTransaction) {
             window.DashboardRealtime.addTransaction(event.detail.data, event.detail.actor);
@@ -1047,6 +1048,7 @@
 
     // Listen for Transaction update events (income)
     document.addEventListener('realtime:transaction:updated', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received transaction:updated event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.updateTransaction) {
             window.DashboardRealtime.updateTransaction(event.detail.data);
@@ -1055,6 +1057,7 @@
 
     // Listen for Transaction deletion events (income)
     document.addEventListener('realtime:transaction:deleted', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received transaction:deleted event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.removeTransaction) {
             const transactionId = event.detail.data.id || event.detail.data.transaction_id;
@@ -1064,6 +1067,7 @@
 
     // Listen for FlowGroup creation events
     document.addEventListener('realtime:flowgroup:created', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received flowgroup:created event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.addFlowGroup) {
             window.DashboardRealtime.addFlowGroup(event.detail.data);
@@ -1072,6 +1076,7 @@
 
     // Listen for FlowGroup update events
     document.addEventListener('realtime:flowgroup:updated', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received flowgroup:updated event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.updateFlowGroup) {
             window.DashboardRealtime.updateFlowGroup(event.detail.data);
@@ -1080,6 +1085,7 @@
 
     // Listen for FlowGroup deletion events
     document.addEventListener('realtime:flowgroup:deleted', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received flowgroup:deleted event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.removeFlowGroup) {
             const flowgroupId = event.detail.data.id || event.detail.data.flowgroup_id;
@@ -1089,6 +1095,7 @@
 
     // v1.8.1 (T18): listen for income item reorder events
     document.addEventListener('realtime:income:items:reordered', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
         console.log('[Dashboard RT] Received income:items:reordered event:', event.detail);
         if (window.DashboardRealtime && window.DashboardRealtime.reorderIncomeItems) {
             window.DashboardRealtime.reorderIncomeItems(event.detail.data, event.detail.actor);

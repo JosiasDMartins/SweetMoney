@@ -1,11 +1,22 @@
 /**
  * FlowGroup.js - FlowGroup page functionality
  * PHASE 3 CSP Compliance: All inline scripts moved to external file
- * Version: 20261220-001 - Fix PT-BR localization for budgeted_amount and credit card budget updates
+ * Version: 20261224-001 - Use formatDateOnlyShort to prevent date-only off-by-one shifts
  * Previous: 20261218-001 - Fix Edit Bill unlocking, Add New Item, duplicate click handlers, and mobile/tablet lock handling
  */
 
-document.addEventListener('DOMContentLoaded', function() {
+(function() {
+'use strict';
+
+function _onDoc(type, fn, opts) {
+    if (window.SMPage && window.SMPage.activePage === 'flowgroup') {
+        window.SMPage.on(document, type, fn, opts);
+    } else {
+        document.addEventListener(type, fn, opts);
+    }
+}
+
+function _initFlowGroupFormGuard() {
     // CRITICAL: Register form submit handler FIRST, before anything else
     const flowGroupForm = document.getElementById('flow-group-form');
     if (flowGroupForm) {
@@ -53,7 +64,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Initialize configuration from data attributes
     initFlowGroup();
-});
+}
 
 function initFlowGroup() {
     // Initialize synchronization variables
@@ -188,7 +199,7 @@ function initFlowGroup() {
     };
 
     // Capture state on keydown (fires before value changes)
-    document.addEventListener('keydown', function(event) {
+    _onDoc('keydown', function(event) {
         if (event.target && typeof event.target.matches === 'function' && event.target.matches('input[data-field="amount"]')) {
             captureBeforeState(event.target);
 
@@ -235,21 +246,21 @@ function initFlowGroup() {
     });
 
     // Capture state on touchstart (for mobile touch before keyboard input)
-    document.addEventListener('touchstart', function(event) {
+    _onDoc('touchstart', function(event) {
         if (event.target && typeof event.target.matches === 'function' && event.target.matches('input[data-field="amount"]')) {
             captureBeforeState(event.target);
         }
     }, { passive: true });
 
     // Add money mask to all amount fields using event delegation
-    document.addEventListener('input', function(event) {
+    _onDoc('input', function(event) {
         if (event.target && typeof event.target.matches === 'function' && event.target.matches('input[data-field="amount"]')) {
             applyMoneyMask(event, window.FLOWGROUP_CONFIG.thousandSeparator, window.FLOWGROUP_CONFIG.decimalSeparator);
         }
     });
 
     // Cursor positioned to the right only on first click/focus
-    document.addEventListener('focus', function(event) {
+    _onDoc('focus', function(event) {
         if (event.target && typeof event.target.matches === 'function' && event.target.matches('input[data-field="amount"]')) {
             // Capture state on focus
             captureBeforeState(event.target);
@@ -266,7 +277,7 @@ function initFlowGroup() {
     }, true);
 
     // Reset flags when field loses focus
-    document.addEventListener('blur', function(event) {
+    _onDoc('blur', function(event) {
         if (event.target && typeof event.target.matches === 'function' && event.target.matches('input[data-field="amount"]')) {
             event.target.removeAttribute('data-first-focus-done');
         }
@@ -828,10 +839,9 @@ function setNewItemTemplateDate(templateRow) {
     if (!dateInput) return;
     const defaultDate = getDefaultNewItemDate();
     dateInput.value = defaultDate;
-    const userTz = getUserTimezone();
-    const displayDate = new Intl.DateTimeFormat(undefined, {
-        day: '2-digit', month: '2-digit', timeZone: userTz
-    }).format(new Date(defaultDate + 'T00:00:00'));
+    const displayDate = (typeof formatDateOnlyShort === 'function')
+        ? formatDateOnlyShort(defaultDate)
+        : String(defaultDate).slice(0, 10);
     dateInput.setAttribute('data-display-value', displayDate);
 }
 
@@ -1839,10 +1849,10 @@ window.saveItem = function(rowId) {
                 // Create date display
                 const dateDisplayCell = newRow.querySelector('.cell-date-display');
                 if (dateDisplayCell) {
-                    const userTz = getUserTimezone();
-                    const dateObj = new Date(data.date + 'T00:00:00');
-                    const day = new Intl.DateTimeFormat(undefined, { day: '2-digit', timeZone: userTz }).format(dateObj);
-                    const month = new Intl.DateTimeFormat(undefined, { month: '2-digit', timeZone: userTz }).format(dateObj);
+                    const shortDate = (typeof formatDateOnlyShort === 'function')
+                        ? formatDateOnlyShort(data.date)
+                        : String(data.date).slice(0, 10);
+                    const [day, month] = shortDate.split('/');
                     dateDisplayCell.innerHTML =
                         '<span class="date-full">' + data.date + '</span>' +
                         '<span class="date-short">' + day + '/' + month + '</span>';
@@ -1960,10 +1970,9 @@ function resetNewItemTemplateRow(templateRow) {
     if (dateInput) {
         const today = getTodayInUserTimezone();
         dateInput.value = today;
-        const userTz = getUserTimezone();
-        const displayDate = new Intl.DateTimeFormat(undefined, {
-            day: '2-digit', month: '2-digit', timeZone: userTz
-        }).format(new Date(today + 'T00:00:00'));
+        const displayDate = (typeof formatDateOnlyShort === 'function')
+            ? formatDateOnlyShort(today)
+            : String(today).slice(0, 10);
         dateInput.setAttribute('data-display-value', displayDate);
     }
 
@@ -2058,10 +2067,10 @@ function updateRowDisplay(rowId, data) {
     // Update date display (date-full and date-short spans)
     const dateDisplayCell = row.querySelector('.cell-date-display');
     if (dateDisplayCell && data.date) {
-        const userTz = getUserTimezone();
-        const dateObj = new Date(data.date + 'T00:00:00');
-        const day = new Intl.DateTimeFormat(undefined, { day: '2-digit', timeZone: userTz }).format(dateObj);
-        const month = new Intl.DateTimeFormat(undefined, { month: '2-digit', timeZone: userTz }).format(dateObj);
+        const shortDate = (typeof formatDateOnlyShort === 'function')
+            ? formatDateOnlyShort(data.date)
+            : String(data.date).slice(0, 10);
+        const [day, month] = shortDate.split('/');
         dateDisplayCell.innerHTML =
             '<span class="date-full">' + data.date + '</span>' +
             '<span class="date-short">' + day + '/' + month + '</span>';
@@ -2828,7 +2837,7 @@ function initMobileExpenseFeatures() {
         }, { passive: true });
 
         // Close actions when tapping outside
-        document.addEventListener('touchstart', (e) => {
+        _onDoc('touchstart', (e) => {
             if (!row.contains(e.target) && (row.classList.contains('actions-revealed') || row.classList.contains('fixed-revealed'))) {
                 row.style.transform = 'translateX(0)';
                 row.classList.remove('actions-revealed', 'fixed-revealed');
@@ -2866,7 +2875,7 @@ function initMobileExpenseFeatures() {
 function initMobileKeyboardHandling() {
     if (window.innerWidth > 768) return;
 
-    document.addEventListener('focus', function(e) {
+    _onDoc('focus', function(e) {
         const input = e.target;
         if (!input.matches('input, select, textarea')) return;
 
@@ -2891,8 +2900,64 @@ function initMobileKeyboardHandling() {
     }, true);
 }
 
-// Initialize mobile features on page load
-document.addEventListener('DOMContentLoaded', function() {
+// Capture global exports once so SMPage can restore them when re-mounting FlowGroup
+const _flowGroupExports = {
+    handleAmazonChange: window.handleAmazonChange,
+    toggleKidsGroupRealized: window.toggleKidsGroupRealized,
+    toggleFlowGroupRecurring: window.toggleFlowGroupRecurring,
+    toggleCreditCardClosed: window.toggleCreditCardClosed,
+    setBillLockedState: window.setBillLockedState,
+    syncEditClosedBillUI: window.syncEditClosedBillUI,
+    toggleEditClosedBill: window.toggleEditClosedBill,
+    blockAllFields: blockAllFields,
+    deleteFlowGroup: window.deleteFlowGroup,
+    toggleRealized: window.toggleRealized,
+    renderRecurrenceBadge: renderRecurrenceBadge,
+    editTransactionRecurrence: window.editTransactionRecurrence,
+    toggleTransactionFixed: window.toggleTransactionFixed,
+    toggleNewItemFixed: window.toggleNewItemFixed,
+    toggleNewItemRealized: window.toggleNewItemRealized,
+    addNewRow: window.addNewRow,
+    saveItem: window.saveItem,
+    toggleEditMode: window.toggleEditMode,
+    cancelEdit: window.cancelEdit,
+    cancelNewRow: window.cancelNewRow,
+    deleteItem: window.deleteItem,
+    updateSummary: updateSummary,
+};
+
+function mountFlowGroupPage() {
+    if (!document.getElementById('flowgroup-config')) return;
+    if (window.SMPage) {
+        window.SMPage.bindGlobals(_flowGroupExports);
+    }
+    _initFlowGroupFormGuard();
     initMobileExpenseFeatures();
     initMobileKeyboardHandling();
-});
+    if (typeof window.initCreditCardsPage === 'function') {
+        window.initCreditCardsPage();
+    }
+}
+
+if (window.SMPage) {
+    window.SMPage.register('flowgroup', mountFlowGroupPage);
+}
+
+function _bootFlowGroup() {
+    if (window.SMPage && !window.SMPage.isRegistered('flowgroup')) {
+        window.SMPage.register('flowgroup', mountFlowGroupPage);
+    }
+    if (document.getElementById('flowgroup-config')) {
+        if (window.SMPage) {
+            window.SMPage.mount('flowgroup');
+        } else {
+            mountFlowGroupPage();
+        }
+    }
+}
+
+if (document.readyState !== 'complete') {
+    document.addEventListener('DOMContentLoaded', _bootFlowGroup);
+}
+
+})();

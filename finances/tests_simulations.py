@@ -9,6 +9,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from moneyed import Money
 
+from finances.context_processors import VERSION
 from finances.models import (
     CreditCardBillPayment,
     CustomUser,
@@ -40,7 +41,7 @@ from finances.utils.simulation_utils import (
 
 class SimulationModeTests(TestCase):
     def setUp(self):
-        SystemVersion.set_version('1.9.0')
+        SystemVersion.set_version(VERSION)
 
         self.family = Family.objects.create(name='Sim Test Family')
         self.config = FamilyConfiguration.objects.create(
@@ -471,6 +472,22 @@ class SimulationModeTests(TestCase):
         self.assertEqual(grp_page.status_code, 200)
         self.assertContains(grp_page, 'Dec Rent')
         self.assertNotContains(grp_page, 'id="period-dropdown-menu"')
+
+    def test_json_script_blocks_escape_script_breakout(self):
+        """Simulation names with </script> must not break out of JSON data blocks."""
+        self._login(self.admin_user)
+        payload = '</script><script>alert(1)</script>'
+        sim = Simulation.objects.create(
+            family=self.family, name=payload, currency='USD', created_by=self.admin_user
+        )
+        list_page = self.client.get(reverse('simulations'))
+        self.assertEqual(list_page.status_code, 200)
+        self.assertNotContains(list_page, payload)
+        self.assertContains(list_page, 'id="sim-clone-options"')
+        dash_page = self.client.get(reverse('simulation_dashboard', args=[sim.id]))
+        self.assertEqual(dash_page.status_code, 200)
+        self.assertNotContains(dash_page, '<script>alert(1)</script>')
+        self.assertContains(dash_page, 'id="sim-top-expenses"')
 
     def test_json_backup_includes_simulations(self):
         sim = Simulation.objects.create(

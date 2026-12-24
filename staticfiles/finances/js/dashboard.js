@@ -1,10 +1,21 @@
 /**
  * Dashboard Main Script
  * External JavaScript file (CSP compliant - no inline scripts)
- * Version: 20260216-001 - Added debouncing and concurrency protection
+ * Version: 20261224-001 - Use formatDateOnlyShort to prevent date-only off-by-one shifts
  */
 
 'use strict';
+
+(function() {
+'use strict';
+
+function _onDoc(type, fn, opts) {
+    if (window.SMPage && window.SMPage.activePage === 'dashboard') {
+        window.SMPage.on(document, type, fn, opts);
+    } else {
+        document.addEventListener(type, fn, opts);
+    }
+}
 
 // Flags to prevent concurrent API calls and loops
 window.isUpdatingBalance = false;
@@ -135,7 +146,7 @@ function initEventHandlers() {
     console.log('[Dashboard] Event handlers delegated to event_delegation.js');
 
     // Add money mask to all amount fields using event delegation
-    document.addEventListener('input', function(event) {
+    _onDoc('input', function(event) {
         if (event.target.matches('input[data-field="amount"]')) {
             applyMoneyMask(event, thousandSeparator, decimalSeparator);
         }
@@ -150,7 +161,7 @@ function initEventHandlers() {
     }
 
     // Also manually add cursor positioning for income amount fields (fallback)
-    document.addEventListener('focus', function(event) {
+    _onDoc('focus', function(event) {
         if (event.target.matches('input[data-field="amount"]')) {
             if (!event.target.hasAttribute('data-cursor-initialized')) {
                 event.target.setAttribute('data-cursor-initialized', 'true');
@@ -164,7 +175,7 @@ function initEventHandlers() {
     }, true);
 
     // Reset cursor flag on blur
-    document.addEventListener('blur', function(event) {
+    _onDoc('blur', function(event) {
         if (event.target.matches('input[data-field="amount"]')) {
             event.target.removeAttribute('data-cursor-initialized');
         }
@@ -889,8 +900,8 @@ window.cancelNewIncomeRow = function(rowId) {
     console.log('[cancelNewIncomeRow] Template hidden and reset');
 }
 
-// Add click handler for new income toggle
-document.addEventListener('DOMContentLoaded', function() {
+// Click handler & tooltip setup invoked on each Dashboard mount
+function initDashboardInlineControls() {
     const toggleNew = document.querySelector('.income-realized-toggle-new');
     if (toggleNew) {
         toggleNew.addEventListener('click', function() {
@@ -911,6 +922,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const childIncomeRows = document.querySelectorAll('.child-manual-income-row');
     childIncomeRows.forEach(row => {
         const tooltip = row.querySelector('.child-income-tooltip');
+        if (!tooltip) return;
         
         row.addEventListener('mouseenter', function() {
             tooltip.classList.remove('hidden');
@@ -920,7 +932,7 @@ document.addEventListener('DOMContentLoaded', function() {
             tooltip.classList.add('hidden');
         });
     });
-});
+}
 
 // Function to delete an item (exposed globally for event_delegation.js)
 window.deleteItem = async function(rowId) {
@@ -1139,9 +1151,9 @@ window.saveItem = function(rowId) {
             // (do NOT prepend it manually — that would duplicate it)
             const currencySymbol = data.currency_symbol || window.DASHBOARD_CONFIG.currencySymbol || '$';
             row.querySelector('.cell-amount-display').textContent = formatCurrency(data.amount, currencySymbol, thousandSeparator, decimalSeparator);
-            row.querySelector('.cell-date-display').textContent = new Intl.DateTimeFormat(undefined, {
-                day: '2-digit', month: '2-digit', timeZone: getUserTimezone()
-            }).format(new Date(data.date + 'T00:00:00'));
+            row.querySelector('.cell-date-display').textContent = (typeof formatDateOnly === 'function')
+                ? formatDateOnly(data.date, { day: '2-digit', month: '2-digit' })
+                : String(data.date).slice(0, 10);
 
             // Update inputs
             row.querySelector('input[data-field="description"]').value = data.description;
@@ -1165,13 +1177,6 @@ window.saveItem = function(rowId) {
 
 let draggedRow = null;
 let draggedOverRow = null;
-
-// Initialize drag and drop on page load
-document.addEventListener('DOMContentLoaded', function() {
-    initializeDragAndDrop();
-    initializeClickableRows();
-    initializeDragAndDropIncome();
-});
 
 function initializeDragAndDrop() {
     const tbody = document.getElementById('expense-groups-tbody');
@@ -1205,7 +1210,11 @@ function initializeClickableRows() {
 
             const url = this.getAttribute('data-group-url');
             if (url) {
-                window.location.href = url;
+                if (window.SMRouter && window.SMRouter.canHandle(url)) {
+                    window.SMRouter.navigate(url);
+                } else {
+                    window.location.href = url;
+                }
             }
         });
 
@@ -1983,7 +1992,7 @@ function initMobileIncomeFeatures() {
         }, { passive: true });
 
         // Close actions when tapping outside
-        document.addEventListener('touchstart', (e) => {
+        _onDoc('touchstart', (e) => {
             if (!row.contains(e.target) && row.classList.contains('actions-revealed-income')) {
                 row.style.transform = 'translateX(0)';
                 row.classList.remove('actions-revealed-income');
@@ -2037,11 +2046,6 @@ function initCompactDateInputs() {
         });
     }
 }
-
-// Initialize mobile features on page load
-document.addEventListener('DOMContentLoaded', function() {
-    initMobileIncomeFeatures();
-});
 
 // Expose function globally so it can be called after adding new rows
 window.initMobileIncomeFeatures = initMobileIncomeFeatures;
@@ -2191,75 +2195,116 @@ function updateSummary() {
     });
 }
 
-// Listen for income transaction events to update YTD metrics
-// Debounced to prevent rapid successive calls
-document.addEventListener('realtime:transaction:created', function(event) {
-    console.log('[Dashboard YTD] Transaction created event received:', event.detail);
-    const data = event.detail.data;
-    console.log('[Dashboard YTD] Transaction data:', data);
-    console.log('[Dashboard YTD] is_income flag:', data.is_income);
-    // Only update if it's an income transaction
-    if (data.is_income) {
-        console.log('[Dashboard YTD] Income created, scheduling updateSummary()');
-        // Clear any pending timeout and schedule a new one (debounce)
-        if (window.summaryUpdateTimeout) {
-            clearTimeout(window.summaryUpdateTimeout);
+// Capture global exports once so SMPage can restore them when re-mounting Dashboard
+const _dashboardExports = {
+    addNewIncomeRow: window.addNewIncomeRow,
+    toggleIncomeRealized: window.toggleIncomeRealized,
+    saveIncomeItem: window.saveIncomeItem,
+    cancelNewIncomeRow: window.cancelNewIncomeRow,
+    deleteItem: window.deleteItem,
+    toggleEditMode: window.toggleEditMode,
+    cancelEditIncome: window.cancelEditIncome,
+    saveItem: window.saveItem,
+    initMobileIncomeFeatures: initMobileIncomeFeatures,
+    updateBalanceSheet: updateBalanceSheet,
+    updateSummary: updateSummary,
+    updatePieChart: updatePieChart,
+    updateMetrics: updateMetrics,
+};
+
+function bindDashboardRealtimeListeners() {
+    // Listen for income transaction events to update YTD metrics
+    // Debounced to prevent rapid successive calls
+    _onDoc('realtime:transaction:created', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
+        const data = event.detail.data;
+        if (data.is_income) {
+            if (window.summaryUpdateTimeout) clearTimeout(window.summaryUpdateTimeout);
+            window.summaryUpdateTimeout = setTimeout(() => {
+                updateSummary();
+            }, 500);
         }
-        window.summaryUpdateTimeout = setTimeout(() => {
-            updateSummary();
-        }, 500); // Wait 500ms before updating
-    } else {
-        console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
-    }
-});
+    });
 
-document.addEventListener('realtime:transaction:updated', function(event) {
-    console.log('[Dashboard YTD] Transaction updated event received:', event.detail);
-    const data = event.detail.data;
-    console.log('[Dashboard YTD] Transaction data:', data);
-    console.log('[Dashboard YTD] is_income flag:', data.is_income);
-    // Only update if it's an income transaction
-    if (data.is_income) {
-        console.log('[Dashboard YTD] Income updated, scheduling updateSummary()');
-        // Clear any pending timeout and schedule a new one (debounce)
-        if (window.summaryUpdateTimeout) {
-            clearTimeout(window.summaryUpdateTimeout);
+    _onDoc('realtime:transaction:updated', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
+        const data = event.detail.data;
+        if (data.is_income) {
+            if (window.summaryUpdateTimeout) clearTimeout(window.summaryUpdateTimeout);
+            window.summaryUpdateTimeout = setTimeout(() => {
+                updateSummary();
+            }, 500);
         }
-        window.summaryUpdateTimeout = setTimeout(() => {
-            updateSummary();
-        }, 500); // Wait 500ms before updating
-    } else {
-        console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
-    }
-});
+    });
 
-document.addEventListener('realtime:transaction:deleted', function(event) {
-    console.log('[Dashboard YTD] Transaction deleted event received:', event.detail);
-    const data = event.detail.data;
-    console.log('[Dashboard YTD] Transaction data:', data);
-    console.log('[Dashboard YTD] is_income flag:', data.is_income);
-    // Only update if it's an income transaction
-    if (data.is_income) {
-        console.log('[Dashboard YTD] Income deleted, scheduling updateSummary()');
-        // Clear any pending timeout and schedule a new one (debounce)
-        if (window.summaryUpdateTimeout) {
-            clearTimeout(window.summaryUpdateTimeout);
+    _onDoc('realtime:transaction:deleted', function(event) {
+        if (!document.getElementById('dashboard-config')) return;
+        const data = event.detail.data;
+        if (data.is_income) {
+            if (window.summaryUpdateTimeout) clearTimeout(window.summaryUpdateTimeout);
+            window.summaryUpdateTimeout = setTimeout(() => {
+                updateSummary();
+            }, 500);
         }
-        window.summaryUpdateTimeout = setTimeout(() => {
-            updateSummary();
-        }, 500); // Wait 500ms before updating
-    } else {
-        console.log('[Dashboard YTD] Not an income transaction, skipping YTD update');
+    });
+
+    _onDoc('realtime:balance:updated', function() {
+        if (!document.getElementById('dashboard-config')) return;
+        updateSummary();
+    });
+}
+
+function mountDashboardPage() {
+    if (!document.getElementById('dashboard-config')) return;
+    if (window.SMPage) {
+        window.SMPage.bindGlobals(_dashboardExports);
+        window.SMPage.onCleanup(function() {
+            if (window.balanceUpdateTimeout) {
+                clearTimeout(window.balanceUpdateTimeout);
+                window.balanceUpdateTimeout = null;
+            }
+            if (window.summaryUpdateTimeout) {
+                clearTimeout(window.summaryUpdateTimeout);
+                window.summaryUpdateTimeout = null;
+            }
+            if (pieChart && typeof pieChart.destroy === 'function') {
+                pieChart.destroy();
+                pieChart = null;
+            }
+            if (barChart && typeof barChart.destroy === 'function') {
+                barChart.destroy();
+                barChart = null;
+            }
+        });
     }
-});
-
-// Listen for balance updates (broadcasted after income realized status changes)
-document.addEventListener('realtime:balance:updated', function(event) {
-    console.log('[Dashboard YTD] Balance updated event received, calling updateSummary()');
-    updateSummary();
-});
-
-// Inicializar quando DOM carregar
-document.addEventListener('DOMContentLoaded', function() {
     initDashboard();
-});
+    initDashboardInlineControls();
+    initMobileIncomeFeatures();
+    bindDashboardRealtimeListeners();
+    if (typeof window.initCreditCardsPage === 'function') {
+        window.initCreditCardsPage();
+    }
+}
+
+if (window.SMPage) {
+    window.SMPage.register('dashboard', mountDashboardPage);
+}
+
+function _bootDashboard() {
+    if (window.SMPage && !window.SMPage.isRegistered('dashboard')) {
+        window.SMPage.register('dashboard', mountDashboardPage);
+    }
+    if (document.getElementById('dashboard-config')) {
+        if (window.SMPage) {
+            window.SMPage.mount('dashboard');
+        } else {
+            mountDashboardPage();
+        }
+    }
+}
+
+if (document.readyState !== 'complete') {
+    document.addEventListener('DOMContentLoaded', _bootDashboard);
+}
+
+})();

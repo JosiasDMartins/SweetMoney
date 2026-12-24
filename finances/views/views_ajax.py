@@ -61,7 +61,7 @@ def reorder_flow_items_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
     
@@ -167,7 +167,7 @@ def save_flow_item_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -211,7 +211,11 @@ def save_flow_item_ajax(request):
             
         date = dt_datetime.strptime(date_str, '%Y-%m-%d').date()
         
-        if not can_access_flow_group(flow_group, current_member):
+        is_child_manual_income_save = (
+            current_member.role == 'CHILD'
+            and flow_group.group_type == FLOW_TYPE_INCOME
+        )
+        if not is_child_manual_income_save and not can_access_flow_group(flow_group, current_member):
             return HttpResponseForbidden(_("You don't have permission to edit this group."))
 
         # Determinar se é nova transação ou edição
@@ -232,7 +236,9 @@ def save_flow_item_ajax(request):
             new_order = (max_order or 0) + 1
             transaction = Transaction(flow_group=flow_group, order=new_order)
             
-            if member_id:
+            if current_member.role == 'CHILD':
+                member = current_member
+            elif member_id:
                 member = get_object_or_404(FamilyMember, id=member_id, family=family)
             else:
                 member = current_member
@@ -254,9 +260,18 @@ def save_flow_item_ajax(request):
                     transaction = get_object_or_404(Transaction, id=transaction_id, flow_group=flow_group)
             else:
                 transaction = get_object_or_404(Transaction, id=transaction_id, flow_group=flow_group)
+
+            if is_child_manual_income_save and (
+                not transaction.is_child_manual_income
+                or transaction.member_id != current_member.id
+            ):
+                return HttpResponseForbidden(_("You don't have permission to edit this income entry."))
+
             old_flow_group = transaction.flow_group
             old_date = transaction.date
-            if member_id:
+            if current_member.role == 'CHILD':
+                transaction.member = current_member
+            elif member_id:
                 member = get_object_or_404(FamilyMember, id=member_id, family=family)
                 transaction.member = member
 
@@ -319,7 +334,7 @@ def save_flow_item_ajax(request):
             transaction.recurrence_total = 0
             transaction.recurrence_current = 0
 
-        if is_child_manual and current_member.role == 'CHILD' and flow_group.group_type == FLOW_TYPE_INCOME:
+        if is_child_manual_income_save:
             transaction.is_child_manual_income = True
 
         if is_child_expense and current_member.role == 'CHILD' and flow_group.group_type != FLOW_TYPE_INCOME:
@@ -491,8 +506,9 @@ def save_flow_item_ajax(request):
 
         config = getattr(family, 'configuration', None)
         if config:
+            from ..utils.currency_utils import ensure_period_exists_cached
             start_date, end_date, _unused = get_current_period_dates(family, target_flow_group.period_start_date.strftime('%Y-%m-%d'))
-            ensure_period_exists(family, start_date, end_date, config.period_type)
+            ensure_period_exists_cached(family, start_date, end_date, config.period_type)
 
         amount_value = str(transaction.amount.amount)
         currency_code = transaction.amount.currency.code
@@ -541,7 +557,7 @@ def delete_flow_item_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest("Not an AJAX request.")
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden("User is not associated with a family.")
 
@@ -554,7 +570,10 @@ def delete_flow_item_ajax(request):
 
         transaction = get_object_or_404(Transaction, id=transaction_id, flow_group__family=family)
 
-        if not can_access_flow_group(transaction.flow_group, current_member):
+        if current_member.role == 'CHILD' and transaction.flow_group.group_type == FLOW_TYPE_INCOME:
+            if not transaction.is_child_manual_income or transaction.member_id != current_member.id:
+                return HttpResponseForbidden(_("You don't have permission to delete this income entry."))
+        elif not can_access_flow_group(transaction.flow_group, current_member):
             return HttpResponseForbidden(_("You don't have permission to delete from this group."))
 
         if transaction.flow_group.is_credit_card:
@@ -681,7 +700,7 @@ def toggle_kids_group_realized_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -734,7 +753,7 @@ def toggle_credit_card_closed_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -825,9 +844,12 @@ def list_credit_card_closed_cycles_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
+
+    if current_member.role == 'CHILD':
+        return HttpResponseForbidden(_("Access denied."))
 
     card_id = request.GET.get('card_id')
     if not card_id:
@@ -847,6 +869,10 @@ def list_credit_card_closed_cycles_ajax(request):
             paid_in_period = date.fromisoformat(str(period_raw))
         except ValueError:
             return JsonResponse({'error': _('Invalid period.')}, status=400)
+        # Normalize mid-period dates (e.g. 2026-12-24) to the canonical period start date
+        paid_in_period, _unused_end, _unused_label = get_current_period_dates(
+            family, paid_in_period.isoformat()
+        )
     else:
         paid_in_period = card.period_start_date
 
@@ -885,7 +911,7 @@ def mark_credit_card_bill_paid_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -911,6 +937,10 @@ def mark_credit_card_bill_paid_ajax(request):
         except ValueError:
             return JsonResponse({'error': _(
                 'Invalid payment period.')}, status=400)
+        # Normalize mid-period dates (e.g. 2026-12-24) to the canonical period start date
+        paid_in_period, _unused_end, _unused_label = get_current_period_dates(
+            family, paid_in_period.isoformat()
+        )
 
         from ..utils.credit_card_utils import (
             build_card_cycle_context, set_bill_payments, uses_cycle_model,
@@ -1039,7 +1069,7 @@ def create_credit_card_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -1130,7 +1160,7 @@ def update_credit_card_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -1246,9 +1276,12 @@ def list_credit_cards_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
+
+    if current_member.role == 'CHILD':
+        return HttpResponseForbidden(_("Access denied."))
 
     try:
         query_period = request.GET.get('period')
@@ -1329,7 +1362,7 @@ def reorder_flow_groups_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
     
@@ -1402,7 +1435,7 @@ def reorder_income_items_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -1487,7 +1520,7 @@ def reorder_income_items_ajax(request):
 @db_transaction.atomic
 def delete_flow_group_view(request, group_id):
     """AJAX: Deletes a FlowGroup and all its transactions."""
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return JsonResponse({'error': _('User is not associated with a family.')}, status=403)
 
@@ -1538,7 +1571,7 @@ def copy_previous_period_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
     
@@ -1610,7 +1643,7 @@ def check_period_empty_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
     
@@ -1630,7 +1663,7 @@ def check_period_empty_ajax(request):
 @login_required
 def get_periods_ajax(request):
     """AJAX: Returns the available time periods in JSON format."""
-    family, _unused1, _unused2 = get_family_context(request.user)
+    family, _unused1, _unused2 = get_family_context(request.user, request=request)
     if not family:
         return JsonResponse({'error': 'User is not associated with a family.'}, status=403)
     
@@ -1653,9 +1686,11 @@ def save_bank_balance_ajax(request):
     try:
         data = json.loads(request.body)
         
-        family, _unused1, _unused2 = get_family_context(request.user)
+        family, current_member, _unused2 = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
+        if current_member.role == 'CHILD':
+            return JsonResponse({'status': 'error', 'error': _('Access denied.')}, status=403)
         
         description = data.get('description', '').strip()
         amount_str = data.get('amount', '0')
@@ -1744,9 +1779,11 @@ def delete_bank_balance_ajax(request):
         data = json.loads(request.body)
         balance_id = data.get('id')
 
-        family, _unused1, _unused2 = get_family_context(request.user)
+        family, current_member, _unused2 = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
+        if current_member.role == 'CHILD':
+            return JsonResponse({'status': 'error', 'error': _('Access denied.')}, status=403)
 
         bank_balance = BankBalance.objects.get(id=balance_id, family=family)
         family_id = bank_balance.family.id
@@ -1795,7 +1832,7 @@ def validate_period_overlap_ajax(request):
         start_date_str = data.get('start_date')
         end_date_str = data.get('end_date')
 
-        family, current_member, _unused = get_family_context(request.user)
+        family, current_member, _unused = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -1859,7 +1896,7 @@ def create_period_ajax(request):
         start_date_str = data.get('start_date')
         end_date_str = data.get('end_date')
 
-        family, current_member, _unused = get_family_context(request.user)
+        family, current_member, _unused = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -1962,7 +1999,7 @@ def get_period_details_ajax(request):
     try:
         period_start_str = request.GET.get('period_start')
 
-        family, current_member, _unused = get_family_context(request.user)
+        family, current_member, _unused = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -2080,7 +2117,7 @@ def delete_period_ajax(request):
         data = json.loads(request.body)
         period_start_str = data.get('period_start')
 
-        family, current_member, _unused = get_family_context(request.user)
+        family, current_member, _unused = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -2217,7 +2254,7 @@ def get_balance_summary_ajax(request):
     try:
         from .views_utils import get_balance_summary
 
-        family, current_member, family_members = get_family_context(request.user)
+        family, current_member, family_members = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -2264,7 +2301,7 @@ def get_ytd_metrics_ajax(request):
     Used by dashboard to refresh YTD metrics after income/expense changes in real-time.
     """
     try:
-        family, current_member, family_members = get_family_context(request.user)
+        family, current_member, family_members = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
 
@@ -2311,7 +2348,7 @@ def toggle_flowgroup_recurring_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2326,7 +2363,7 @@ def toggle_flowgroup_recurring_ajax(request):
         if not flow_group_id:
             return JsonResponse({'status': 'error', 'error': _('FlowGroup ID is required')}, status=400)
 
-        flow_group = get_object_or_404(FlowGroup, id=flow_group_id)
+        flow_group = get_object_or_404(FlowGroup, id=flow_group_id, family=family)
 
         # Check access permissions
         if not can_access_flow_group(flow_group, current_member):
@@ -2397,7 +2434,7 @@ def toggle_transaction_fixed_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2533,9 +2570,11 @@ def get_bank_reconciliation_summary_ajax(request):
     AJAX: Returns updated bank reconciliation summary.
     """
     try:
-        family, current_member, family_members = get_family_context(request.user)
+        family, current_member, family_members = get_family_context(request.user, request=request)
         if not family:
             return JsonResponse({'status': 'error', 'error': _('User not in family')}, status=403)
+        if current_member.role == 'CHILD':
+            return JsonResponse({'status': 'error', 'error': _('Access denied.')}, status=403)
 
         query_period = request.GET.get('period')
         start_date, end_date, _unused = get_current_period_dates(family, query_period)
@@ -2657,9 +2696,11 @@ def toggle_reconciliation_mode_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
+    if current_member.role == 'CHILD':
+        return JsonResponse({'status': 'error', 'error': _('Access denied.')}, status=403)
 
     try:
         data = json.loads(request.body)
@@ -2739,7 +2780,7 @@ def save_shop_list_item_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2759,6 +2800,15 @@ def save_shop_list_item_ajax(request):
 
         if not can_access_shop_list(shop_list, current_member):
             return HttpResponseForbidden(_("You don't have permission to edit this list."))
+
+        if link:
+            from urllib.parse import urlparse as _urlparse
+            parsed_link = _urlparse(link)
+            if parsed_link.scheme.lower() not in ('http', 'https') or not parsed_link.netloc:
+                return JsonResponse(
+                    {'error': _('Invalid URL. Only http:// and https:// links are allowed.')},
+                    status=400,
+                )
 
         try:
             amount = normalize_decimal_input(amount_str)
@@ -2829,7 +2879,7 @@ def delete_shop_list_item_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2869,7 +2919,7 @@ def reorder_shop_list_items_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2933,7 +2983,7 @@ def delete_shop_list_ajax(request, list_id):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -2973,7 +3023,7 @@ def clone_shop_list_ajax(request, list_id):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -3037,7 +3087,7 @@ def add_family_currency_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -3099,7 +3149,7 @@ def remove_family_currency_ajax(request):
     if not request.headers.get('x-requested-with') == 'XMLHttpRequest':
         return HttpResponseBadRequest(_("Not an AJAX request."))
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return HttpResponseForbidden(_("User is not associated with a family."))
 
@@ -3169,7 +3219,7 @@ def _investment_member_guard(request):
     Returns (family, current_member, error_response). CHILD members have no
     access to the investments module (sidebar rule, enforced server-side).
     """
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return None, None, HttpResponseForbidden(_("User is not associated with a family."))
     if current_member.role == 'CHILD':

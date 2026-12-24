@@ -2,15 +2,20 @@
  * Bank Reconciliation JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Money mask, CRUD operations, real-time updates
- * Version: 20261202-001 - T22: refresh reconciliation summary on transaction events
+ * Version: 20261224-001 - Use formatDateOnly to prevent date-only off-by-one shifts
  * Previous: 20261120-001 - Percentage uses calculated-balance ratio, dash when undefined
  */
 
-// Wait for DOM to be ready
-document.addEventListener('DOMContentLoaded', function() {
-    'use strict';
-    initBankReconciliation();
-});
+(function() {
+'use strict';
+
+function _onDoc(type, fn, opts) {
+    if (window.SMPage && window.SMPage.activePage === 'bank_reconciliation') {
+        window.SMPage.on(document, type, fn, opts);
+    } else {
+        document.addEventListener(type, fn, opts);
+    }
+}
 
 function initBankReconciliation() {
     // Read configuration from data attributes
@@ -92,28 +97,28 @@ function initMoneyMask() {
     };
 
     // Capture state on keydown (fires before value changes)
-    document.addEventListener('keydown', function(event) {
+    _onDoc('keydown', function(event) {
         if (event.target.matches(selector)) {
             captureBeforeState(event.target);
         }
     });
 
     // Capture state on touchstart (for mobile touch before keyboard input)
-    document.addEventListener('touchstart', function(event) {
+    _onDoc('touchstart', function(event) {
         if (event.target.matches(selector)) {
             captureBeforeState(event.target);
         }
     }, { passive: true });
 
     // Input event listener
-    document.addEventListener('input', function(event) {
+    _onDoc('input', function(event) {
         if (event.target.matches(selector)) {
             applyMoneyMask(event, window.thousandSeparator, window.decimalSeparator);
         }
     });
 
     // Focus event listener
-    document.addEventListener('focus', function(event) {
+    _onDoc('focus', function(event) {
         if (event.target.matches(selector)) {
             captureBeforeState(event.target);
             if (!event.target.hasAttribute('data-first-focus-done')) {
@@ -127,7 +132,7 @@ function initMoneyMask() {
     }, true);
 
     // Blur event listener
-    document.addEventListener('blur', function(event) {
+    _onDoc('blur', function(event) {
         if (event.target.matches(selector)) {
             event.target.removeAttribute('data-first-focus-done');
         }
@@ -301,11 +306,10 @@ window.saveBalance = function(rowId) {
 };
 
 function updateRow(row, data) {
-    // Date: use short month format with user's timezone
-    const dateObj = new Date(data.date + 'T00:00:00');
-    const dateDisplay = new Intl.DateTimeFormat(undefined, {
-        year: 'numeric', month: 'short', day: 'numeric', timeZone: getUserTimezone()
-    }).format(dateObj);
+    // Date: format calendar date without timezone shift
+    const dateDisplay = (typeof formatDateOnly === 'function')
+        ? formatDateOnly(data.date, { year: 'numeric', month: 'short', day: 'numeric' })
+        : String(data.date).slice(0, 10);
 
     row.querySelector('.cell-description-display').textContent = data.description;
     row.querySelector('.cell-date-display').textContent = dateDisplay;
@@ -655,11 +659,10 @@ window.BankReconciliationRealtime = {
         const isDetailed = headerCells.length === 5;
         console.log('[BankRecon RT] Mode detection - headers:', headerCells.length, 'isDetailed:', isDetailed);
 
-        // Format date with short month using user's timezone
-        const dateObj = new Date(data.date + 'T00:00:00');
-        const dateDisplay = new Intl.DateTimeFormat(undefined, {
-            year: 'numeric', month: 'short', day: 'numeric', timeZone: getUserTimezone()
-        }).format(dateObj);
+        // Format calendar date without timezone shift
+        const dateDisplay = (typeof formatDateOnly === 'function')
+            ? formatDateOnly(data.date, { year: 'numeric', month: 'short', day: 'numeric' })
+            : String(data.date).slice(0, 10);
 
         // Format amount
         const formattedAmount = formatCurrency(data.amount, currencySymbol, thousandSeparator, decimalSeparator);
@@ -829,21 +832,21 @@ window.BankReconciliationRealtime = {
 
 function initRealtimeListeners() {
     // Listen for real-time bank balance events
-    document.addEventListener('realtime:bankbalance:updated', function(event) {
+    _onDoc('realtime:bankbalance:updated', function(event) {
         console.log('[BankRecon RT] Event received: realtime:bankbalance:updated', event.detail);
         if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.updateBalance) {
             window.BankReconciliationRealtime.updateBalance(event.detail.data, event.detail.actor);
         }
     });
 
-    document.addEventListener('realtime:bankbalance:deleted', function(event) {
+    _onDoc('realtime:bankbalance:deleted', function(event) {
         console.log('[BankRecon RT] Event received: realtime:bankbalance:deleted', event.detail);
         if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.deleteBalance) {
             window.BankReconciliationRealtime.deleteBalance(event.detail.data);
         }
     });
 
-    document.addEventListener('realtime:reconciliation:mode_changed', function(event) {
+    _onDoc('realtime:reconciliation:mode_changed', function(event) {
         console.log('[BankRecon RT] Event received: realtime:reconciliation:mode_changed', event.detail);
         if (window.BankReconciliationRealtime && window.BankReconciliationRealtime.handleModeChange) {
             window.BankReconciliationRealtime.handleModeChange(event.detail.data);
@@ -865,7 +868,7 @@ function initRealtimeListeners() {
         return silo === active;
     }
 
-    document.addEventListener('realtime:transaction:created', function(event) {
+    _onDoc('realtime:transaction:created', function(event) {
         console.log('[BankRecon RT] Event received: realtime:transaction:created', event.detail);
         if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
         if (typeof updateReconciliationSummary === 'function') {
@@ -873,7 +876,7 @@ function initRealtimeListeners() {
         }
     });
 
-    document.addEventListener('realtime:transaction:updated', function(event) {
+    _onDoc('realtime:transaction:updated', function(event) {
         console.log('[BankRecon RT] Event received: realtime:transaction:updated', event.detail);
         if (!transactionMatchesActiveCurrency(event.detail?.data)) return;
         if (typeof updateReconciliationSummary === 'function') {
@@ -881,7 +884,7 @@ function initRealtimeListeners() {
         }
     });
 
-    document.addEventListener('realtime:transaction:deleted', function(event) {
+    _onDoc('realtime:transaction:deleted', function(event) {
         console.log('[BankRecon RT] Event received: realtime:transaction:deleted', event.detail);
         // deletion payloads carry no currency (only the id), so they are
         // not silo-guarded: a summary refresh is idempotent.
@@ -897,7 +900,7 @@ function initRealtimeListeners() {
 function initMobileKeyboardHandling() {
     if (window.innerWidth > 768) return;
 
-    document.addEventListener('focus', function(e) {
+    _onDoc('focus', function(e) {
         const input = e.target;
         if (!input.matches('input, select, textarea')) return;
 
@@ -922,4 +925,44 @@ function initMobileKeyboardHandling() {
     }, true);
 }
 
+const _bankReconExports = {
+    addNewBalance: window.addNewBalance,
+    cancelNewBalance: window.cancelNewBalance,
+    toggleEditBalance: window.toggleEditBalance,
+    saveBalance: window.saveBalance,
+    deleteBalance: window.deleteBalance,
+    toggleReconciliationMode: window.toggleReconciliationMode,
+    BankReconciliationRealtime: window.BankReconciliationRealtime,
+};
+
+function mountBankReconciliation() {
+    if (!document.getElementById('bank-recon-config')) return;
+    if (window.SMPage) {
+        window.SMPage.bindGlobals(_bankReconExports);
+    }
+    initBankReconciliation();
+}
+
+if (window.SMPage) {
+    window.SMPage.register('bank_reconciliation', mountBankReconciliation);
+}
+
+function _bootBankReconciliation() {
+    if (window.SMPage && !window.SMPage.isRegistered('bank_reconciliation')) {
+        window.SMPage.register('bank_reconciliation', mountBankReconciliation);
+    }
+    if (document.getElementById('bank-recon-config')) {
+        if (window.SMPage) {
+            window.SMPage.mount('bank_reconciliation');
+        } else {
+            mountBankReconciliation();
+        }
+    }
+}
+
+if (document.readyState !== 'complete') {
+    document.addEventListener('DOMContentLoaded', _bootBankReconciliation);
+}
+
 console.log('[BankReconciliation.js] Loaded successfully');
+})();

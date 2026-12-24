@@ -9,7 +9,7 @@ from .models import Notification
 logger = logging.getLogger(__name__)
 
 #Files version
-VERSION = "1.9.1"
+VERSION = "1.9.2"
 
 _UNSET = object()
 _CURRENCY_CHOICES_JSON = None
@@ -110,10 +110,12 @@ def user_role_processor(request):
 
 def is_dashboard_view(request):
     """
-    Context processor that checks if current view is dashboard.
+    Context processor that checks if current view is dashboard and whether
+    the request is an opt-in partial navigation fetch.
     """
     return {
-        'is_dashboard': request.resolver_match and request.resolver_match.url_name == 'dashboard'
+        'is_dashboard': bool(request.resolver_match and request.resolver_match.url_name == 'dashboard'),
+        'is_partial': request.headers.get('X-SM-Partial') == '1',
     }
 
 
@@ -157,10 +159,8 @@ def notifications_processor(request):
         logger.debug(f"notifications_processor: Loading notifications for {member.user.username} (ID: {member.id})")
 
         # base.html only renders the badge count; the dropdown list lazy-loads via AJAX.
-        count = Notification.objects.filter(
-            member=member,
-            is_acknowledged=False
-        ).count()
+        from .utils.metrics_cache import get_unread_notif_count_cached
+        count = get_unread_notif_count_cached(member)
         logger.debug(f"notifications_processor: User {request.user.username} has {count} unread notifications")
 
         return {
@@ -267,7 +267,8 @@ def whats_new_processor(request):
         latest = get_latest_whats_new_version()
         unseen = user_has_unseen_whats_new(request.user)
         modal_release = None
-        if unseen:
+        is_dash = bool(request.resolver_match and request.resolver_match.url_name == 'dashboard')
+        if unseen and is_dash:
             member = _get_request_member(request)
             role = member.role if member else 'PARENT'
             modal_release = get_release_for_user(latest, role)

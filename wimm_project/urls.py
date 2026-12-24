@@ -21,6 +21,7 @@ from django.conf.urls.i18n import i18n_patterns
 from django.contrib.auth import views as auth_views
 
 from finances.forms import EmailAuthenticationForm
+from finances.views.views_auth import RateLimitedLoginView
 
 urlpatterns = [
     # Django admin disabled - not used by SweetMoney
@@ -29,7 +30,7 @@ urlpatterns = [
     # Authentication routes - explicit paths instead of the blanket
     # django.contrib.auth.urls include so the login form authenticates
     # strictly by email. Password reset uses the custom views in finances.urls.
-    path('login/', auth_views.LoginView.as_view(
+    path('login/', RateLimitedLoginView.as_view(
         authentication_form=EmailAuthenticationForm,
         template_name='registration/login.html',
         redirect_authenticated_user=True,

@@ -11,7 +11,7 @@ from django.utils.translation import gettext as _
 from django.db import transaction as db_transaction
 from django.db.utils import OperationalError
 from django.core.management import call_command
-from django.contrib.auth import update_session_auth_hash
+from django.contrib.auth import update_session_auth_hash, views as auth_views
 from django.contrib.auth.backends import ModelBackend
 
 # Importações relativas do app (.. sobe um nível, de /views/ para /finances/)
@@ -29,8 +29,44 @@ from .views_utils import (
     get_family_context,
     get_base_template_context,
 )
+from ..utils.rate_limit import (
+    clear_rate_limit,
+    get_client_ip,
+    is_rate_limited,
+    record_failed_attempt,
+)
 
 from ..context_processors import VERSION
+
+
+class RateLimitedLoginView(auth_views.LoginView):
+    """Login view enforcing cache-backed per-account and per-IP rate limits."""
+
+    def _rate_limit_keys(self, request):
+        ip = get_client_ip(request)
+        email = (request.POST.get('username') or '').strip().lower()
+        return ip, f"{ip}:{email}"
+
+    def post(self, request, *args, **kwargs):
+        ip_key, acct_key = self._rate_limit_keys(request)
+        acct_limited, _ = is_rate_limited('login_acct', acct_key, max_attempts=5, window_seconds=900)
+        ip_limited, _ = is_rate_limited('login_ip', ip_key, max_attempts=20, window_seconds=900)
+        if acct_limited or ip_limited:
+            form = self.get_form()
+            form.add_error(None, _('Too many failed login attempts. Please try again later.'))
+            return self.render_to_response(self.get_context_data(form=form), status=429)
+        return super().post(request, *args, **kwargs)
+
+    def form_invalid(self, form):
+        ip_key, acct_key = self._rate_limit_keys(self.request)
+        record_failed_attempt('login_acct', acct_key, window_seconds=900)
+        record_failed_attempt('login_ip', ip_key, window_seconds=900)
+        return super().form_invalid(form)
+
+    def form_valid(self, form):
+        _ip_key, acct_key = self._rate_limit_keys(self.request)
+        clear_rate_limit('login_acct', acct_key)
+        return super().form_valid(form)
 
 
 def initial_setup_view(request):
@@ -179,7 +215,7 @@ def elevate_to_admin_view(request):
     if not password:
         return JsonResponse({'success': False, 'error': _('Password is required.')}, status=400)
 
-    family, current_member, _members = get_family_context(request.user)
+    family, current_member, _members = get_family_context(request.user, request=request)
     if not family:
         return JsonResponse({'success': False, 'error': _('Family not found.')}, status=400)
 
@@ -195,11 +231,19 @@ def elevate_to_admin_view(request):
     if not admin_member:
         return JsonResponse({'success': False, 'error': _('No Admin user found for this family.')}, status=400)
 
+    rl_key = f"{request.user.id}:{get_client_ip(request)}"
+    limited, _retry_after = is_rate_limited('elevate_admin', rl_key, max_attempts=5, window_seconds=900)
+    if limited:
+        return JsonResponse({'success': False, 'error': _('Too many failed attempts. Please try again later.')}, status=429)
+
     admin_user = admin_member.user
 
     # Verify the admin password using the standard ModelBackend (bypasses NonAdminModelBackend)
     if not admin_user.check_password(password):
+        record_failed_attempt('elevate_admin', rl_key, window_seconds=900)
         return JsonResponse({'success': False, 'error': _('Incorrect admin password.')}, status=400)
+
+    clear_rate_limit('elevate_admin', rl_key)
 
     # Log out the current user and log in as admin. login() selects the
     # single configured backend (NonAdminModelBackend); its get_user()
@@ -230,7 +274,7 @@ def logout_success_view(request):
 @login_required
 def user_profile_view(request):
     """View and edit the user's profile (name, email, password)."""
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 

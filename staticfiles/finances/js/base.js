@@ -2,7 +2,7 @@
  * Base Template JavaScript
  * External JavaScript file (CSP compliant - no inline scripts)
  * Handles: Dark mode toggle, DPI scaling, Period management, Admin warning, Modals, PWA, WebSocket init, UI Components
- * Version: 20261202-001 - T17/T18: handle flowgroup/item/income reorder broadcasts
+ * Version: 20261224-003 - Added formatDateOnly, formatDateOnlyShort, and formatTimestampInUserTimezone helpers
  */
 
 // ===== 0. TIMEZONE HELPERS =====
@@ -31,6 +31,63 @@ function getTodayInUserTimezone() {
         return new Date().toISOString().split('T')[0];
     }
 }
+
+/**
+ * Formats a calendar date-only string (YYYY-MM-DD) without timezone shifts.
+ * Parses as UTC midnight and formats in UTC so the day never drifts off-by-one.
+ */
+function formatDateOnly(dateStr, options) {
+    if (!dateStr) return '';
+    const iso = String(dateStr).slice(0, 10);
+    const parsed = new Date(iso + 'T00:00:00Z');
+    if (isNaN(parsed.getTime())) return iso;
+    const fmtOpts = Object.assign(
+        { year: 'numeric', month: 'short', day: 'numeric' },
+        options || {},
+        { timeZone: 'UTC' }
+    );
+    try {
+        return new Intl.DateTimeFormat(undefined, fmtOpts).format(parsed);
+    } catch (e) {
+        return iso;
+    }
+}
+
+/**
+ * Formats a calendar date-only string (YYYY-MM-DD) as DD/MM without timezone shifts.
+ */
+function formatDateOnlyShort(dateStr) {
+    if (!dateStr) return '';
+    const iso = String(dateStr).slice(0, 10);
+    const parts = iso.split('-');
+    if (parts.length === 3) {
+        return parts[2] + '/' + parts[1];
+    }
+    return formatDateOnly(iso, { day: '2-digit', month: '2-digit' });
+}
+
+/**
+ * Formats a real UTC ISO timestamp in the user's configured timezone.
+ */
+function formatTimestampInUserTimezone(isoStr, options) {
+    if (!isoStr) return '';
+    const parsed = new Date(isoStr);
+    if (isNaN(parsed.getTime())) return String(isoStr).slice(0, 16).replace('T', ' ');
+    const fmtOpts = Object.assign(
+        { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' },
+        options || {},
+        { timeZone: getUserTimezone() }
+    );
+    try {
+        return new Intl.DateTimeFormat(undefined, fmtOpts).format(parsed);
+    } catch (e) {
+        return String(isoStr).slice(0, 16).replace('T', ' ');
+    }
+}
+
+window.formatDateOnly = formatDateOnly;
+window.formatDateOnlyShort = formatDateOnlyShort;
+window.formatTimestampInUserTimezone = formatTimestampInUserTimezone;
 
 // ===== 1. DARK MODE & DPI SCALING INITIALIZATION =====
 // NOTE: Initial dark mode and DPI scaling are handled by dark_mode_init.js (loaded in <head>)
@@ -878,19 +935,18 @@ function initializeUIComponents() {
                 this.closeSidebar();
             });
 
-            // Period dropdown
-            const dropdownBtn = document.querySelector('[data-action="toggle-period-dropdown"]');
-            if (dropdownBtn) {
-                dropdownBtn.addEventListener('click', () => this.togglePeriodDropdown());
-
-                // Click outside to close
-                document.addEventListener('click', (e) => {
-                    const container = e.target.closest('[data-dropdown-container="period"]');
-                    if (!container && this.periodDropdownOpen) {
-                        this.closePeriodDropdown();
-                    }
-                });
-            }
+            // Period dropdown (delegated so it stays active after SMRouter header swaps)
+            document.addEventListener('click', (e) => {
+                const toggleBtn = e.target.closest('[data-action="toggle-period-dropdown"]');
+                if (toggleBtn) {
+                    this.togglePeriodDropdown();
+                    return;
+                }
+                const container = e.target.closest('[data-dropdown-container="period"]');
+                if (!container && this.periodDropdownOpen) {
+                    this.closePeriodDropdown();
+                }
+            });
 
             console.log('[UIComponents] Initialized (Phase 4)');
         }

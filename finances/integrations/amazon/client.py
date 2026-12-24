@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
+
 from .auth import (
     _InteractiveChallengeError,
     _detect_challenge_type,
@@ -120,7 +122,7 @@ def fetch_amazon_transactions(connection, days=None):
             amount_abs = abs(amount_val)
 
             tx_date = _coerce_date(
-                getattr(tx, 'completed_date', None) or getattr(tx, 'date', date.today()),
+                getattr(tx, 'completed_date', None) or getattr(tx, 'date', timezone.localdate()),
                 connection.amazon_domain,
             )
 

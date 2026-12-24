@@ -1477,11 +1477,15 @@ class CreditCardBillPaymentTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(mock_mig.called)
         self.assertTrue(mock_scr.called)
-        self.assertContains(resp, 'id="step-credit-card-cycle-boundary"')
+        # Anonymous visitors only get the admin identification gate
+        self.assertContains(resp, 'id="identify-form"')
+        self.assertNotContains(resp, 'id="step-credit-card-cycle-boundary"')
         self.assertTrue(UpdatePhaseState.has_run_for(VERSION))
 
-        # Subsequent fresh session (UpdatePhaseState already set) displays non-blank message
+        # Subsequent fresh authenticated (PARENT) session (UpdatePhaseState
+        # already set) displays non-blank message
         self.client.session.flush()
+        self.client.force_login(self.user)
         resp2 = self.client.get(reverse('post_update'))
         self.assertEqual(resp2.status_code, 200)
         self.assertContains(resp2, 'Update steps already applied for this version.')
@@ -2159,6 +2163,355 @@ class CreditCardBillPaymentTest(TestCase):
                 'Esta fatura está fechada. Clique em Editar Fatura para fazer correções.',
             )
 
+    def test_mid_period_query_normalizes_selected_period_and_card_payment(self):
+        from finances.models import EXPENSE_MAIN
+        from finances.utils.credit_card_utils import build_card_cycle_context
+
+        mid_date = self.p0.replace(day=24)
+        self.client.force_login(self.user)
+
+        # Visiting /lists/ must emit canonical period start in sidebar links (never mid-month)
+        lists_resp = self.client.get(reverse('shop_lists_dashboard'))
+        self.assertEqual(lists_resp.status_code, 200)
+        lists_html = lists_resp.content.decode('utf-8')
+        self.assertIn(f'?period={self.p0.isoformat()}', lists_html)
+        self.assertNotIn(f'?period={mid_date.isoformat()}', lists_html)
+
+        # Even if a client sends a mid-month date, both endpoints normalize to canonical start
+        card = FlowGroup.objects.create(
+            family=self.family,
+            owner=self.user,
+            name='Norm Card',
+            group_type=EXPENSE_MAIN,
+            budgeted_amount=Money(0, 'USD'),
+            period_start_date=self.p0,
+            currency='USD',
+            is_credit_card=True,
+            due_day=14,
+        )
+        Transaction.objects.create(
+            flow_group=card,
+            description='Charge',
+            amount=Money(100, 'USD'),
+            date=self.p0.replace(day=5),
+            realized=True,
+            member=self.member,
+        )
+
+        cycles_resp = self.client.get(
+            reverse('list_credit_card_closed_cycles_ajax'),
+            {'card_id': card.id, 'period': mid_date.isoformat()},
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(cycles_resp.status_code, 200)
+        self.assertEqual(cycles_resp.json()['paid_in_period'], self.p0.isoformat())
+
+        pay_resp = self.client.post(
+            reverse('mark_credit_card_bill_paid_ajax'),
+            data=json.dumps({
+                'card_id': card.id,
+                'paid_in_period': mid_date.isoformat(),
+                'bill_periods': [self.p0.isoformat()],
+            }),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(pay_resp.status_code, 200)
+        self.assertEqual(pay_resp.json()['paid_in_period'], self.p0.isoformat())
+
+        payment = CreditCardBillPayment.objects.get(family=self.family, card_name='Norm Card')
+        self.assertEqual(payment.paid_in_period, self.p0)
+
+        cycle_ctx = build_card_cycle_context(card, self.family, self.p0)
+        self.assertTrue(cycle_ctx['paid_toggle_on'])
+
+
+class PostUpdateAuthorizationTest(TestCase):
+    """Post-update screen authorization: retry, the credit-card boundary and
+    finalize are admin duties, so they require an admin identification on the
+    screen or an authenticated ADMIN/PARENT session, scoped to that family."""
+
+    AJAX = {'content_type': 'application/json', 'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+    ADMIN_PASS = 'Admin123!'
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        from finances.models import UpdatePhaseState
+
+        self.version = VERSION
+        self.family = Family.objects.create(name='Auth Family')
+        self.config = FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None, card_cycle_migrated=True,
+        )
+        self.admin_user = User.objects.create_user(username='auth_admin', password=self.ADMIN_PASS)
+        self.admin = FamilyMember.objects.create(
+            family=self.family, user=self.admin_user, role='ADMIN')
+        self.parent_user = User.objects.create_user(
+            username='auth_parent', email='parent@auth.test', password='Parent123!')
+        self.parent = FamilyMember.objects.create(
+            family=self.family, user=self.parent_user, role='PARENT')
+        self.child_user = User.objects.create_user(
+            username='auth_child', email='child@auth.test', password='Child123!')
+        self.child = FamilyMember.objects.create(
+            family=self.family, user=self.child_user, role='CHILD')
+
+        # Update applied, automatic phase already completed, nothing pending
+        SystemVersion.set_version('1.9.0')
+        UpdatePhaseState.mark_run_for(VERSION)
+
+    def _add_card(self, family):
+        """Give the family a credit card whose billing boundary is unconfirmed."""
+        FamilyConfiguration.objects.filter(family=family).update(card_cycle_migrated=False)
+        FlowGroup.objects.create(
+            family=family, name='Auth Card', owner=self.admin_user,
+            is_credit_card=True, due_day=None,
+            period_start_date=timezone.localdate().replace(day=1), currency='USD',
+        )
+
+    def _add_family(self, name, with_card=False, child_without_email=False):
+        """Second family with its own admin; returns its admin and child members."""
+        slug = name.lower().replace(' ', '')
+        admin_user = User.objects.create_user(username=f'admin_{slug}', password=self.ADMIN_PASS)
+        family = Family.objects.create(name=name)
+        FamilyConfiguration.objects.create(
+            family=family, period_type='M', starting_day=1,
+            base_currency='USD', card_cycle_start=None, card_cycle_migrated=not with_card,
+        )
+        admin = FamilyMember.objects.create(family=family, user=admin_user, role='ADMIN')
+        child = None
+        if child_without_email:
+            child_user = User.objects.create_user(username=f'kid_{slug}', password='Kid12345!')
+            child = FamilyMember.objects.create(family=family, user=child_user, role='CHILD')
+        if with_card:
+            self._add_card(family)
+        return {'family': family, 'admin': admin, 'child': child}
+
+    def _identify(self, admin, password=None):
+        return self.client.post(
+            reverse('post_update_identify'),
+            data=json.dumps({'admin_id': admin.id, 'password': password or self.ADMIN_PASS}),
+            **self.AJAX,
+        )
+
+    def _save_card_cycle(self, selections):
+        return self.client.post(
+            reverse('post_update_save_card_cycle'),
+            data=json.dumps({'selections': selections}), **self.AJAX,
+        )
+
+    def _assert_identification_gate(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'id="identify-form"')
+        self.assertNotContains(response, reverse('post_update_finalize'))
+        self.assertNotContains(response, reverse('post_update_retry'))
+
+    def test_anonymous_and_child_only_see_identification_gate(self):
+        """Without admin identification the screen discloses nothing and offers no action."""
+        self._add_family('Family B', with_card=True)
+
+        resp = self.client.get(reverse('post_update'))
+        self._assert_identification_gate(resp)
+        self.assertNotContains(resp, reverse('post_update_save_card_cycle'))
+
+        self.client.force_login(self.child_user)
+        self._assert_identification_gate(self.client.get(reverse('post_update')))
+
+    def test_actions_require_admin_identification(self):
+        """Anonymous and CHILD callers get 403 on retry, card boundary and finalize."""
+        other = self._add_family('Family B', with_card=True)
+        self._add_card(self.family)
+        selections = {str(self.family.id): 'none', str(other['family'].id): 'none'}
+
+        self.client.force_login(self.child_user)
+        child_resp = self.client.post(reverse('post_update_finalize'))
+        self.client.logout()
+
+        for resp in (self.client.post(reverse('post_update_finalize')), child_resp):
+            self.assertEqual(resp.status_code, 403)
+            self.assertContains(resp, 'Authorization required.', status_code=403)
+
+        denied = self.client.post(reverse('post_update_finalize'), data='{}', **self.AJAX)
+        self.assertEqual(denied.status_code, 403)
+        self.assertFalse(denied.json()['success'])
+
+        self.assertEqual(self._save_card_cycle(selections).status_code, 403)
+        for config in FamilyConfiguration.objects.filter(family_id__in=(self.family.id, other['family'].id)):
+            self.assertFalse(config.card_cycle_migrated)
+
+        from finances.models import UpdatePhaseState
+        self.assertEqual(self.client.post(reverse('post_update_retry')).status_code, 403)
+        self.assertTrue(UpdatePhaseState.has_run_for(self.version))
+        self.assertEqual(SystemVersion.get_current_version(), '1.9.0')
+
+    def test_identification_unlocks_finalize(self):
+        """Wrong password is rejected; the right one authorizes the final OK and is then cleared."""
+        self.assertEqual(self._identify(self.admin, password='Wrong123!').status_code, 400)
+        self._assert_identification_gate(self.client.get(reverse('post_update')))
+
+        resp = self._identify(self.admin)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual([a['member_id'] for a in resp.json()['admins']], [self.admin.id])
+
+        screen = self.client.get(reverse('post_update'))
+        self.assertNotContains(screen, 'id="identify-form"')
+        self.assertContains(screen, reverse('post_update_finalize'))
+
+        self.assertEqual(self.client.post(reverse('post_update_finalize')).status_code, 302)
+        self.assertEqual(SystemVersion.get_current_version(), self.version)
+        for key in ('post_update_authed', 'post_update_admin_family_id', 'post_update_family_id'):
+            self.assertNotIn(key, self.client.session)
+
+        # Update finished: the endpoint stays closed afterwards
+        self.assertEqual(self.client.post(reverse('post_update_finalize')).status_code, 403)
+
+    def test_authenticated_parent_finalizes_without_identification(self):
+        """An authenticated ADMIN/PARENT session is already authorized."""
+        self.client.force_login(self.parent_user)
+        screen = self.client.get(reverse('post_update'))
+        self.assertNotContains(screen, 'id="identify-form"')
+        self.assertContains(screen, reverse('post_update_finalize'))
+        self.assertEqual(self.client.post(reverse('post_update_finalize')).status_code, 302)
+        self.assertEqual(SystemVersion.get_current_version(), self.version)
+
+    def test_authenticated_parent_must_identify_for_assign_emails(self):
+        """The assign-emails step resets the admin password, so adults identify too."""
+        kid_user = User.objects.create_user(username='auth_kid', password='Kid12345!')
+        FamilyMember.objects.create(family=self.family, user=kid_user, role='CHILD')
+
+        self.client.force_login(self.parent_user)
+        screen = self.client.get(reverse('post_update'))
+        self.assertContains(screen, 'id="identify-form"')
+        self.assertNotContains(screen, 'id="choose-admin-form"')
+
+        self.assertEqual(self._identify(self.admin).status_code, 200)
+        screen = self.client.get(reverse('post_update'))
+        self.assertNotContains(screen, 'id="identify-form"')
+        self.assertContains(screen, 'id="choose-admin-form"')
+
+    def test_retry_requires_identification_when_phase_failed(self):
+        """A failed automatic phase can only be retried after identification."""
+        from unittest.mock import patch
+        from finances.models import UpdatePhaseState
+        UpdatePhaseState.clear_for(self.version)
+
+        with patch('finances.views.views_post_update.run_migrations', return_value=(False, 'boom')), \
+             patch('finances.views.views_post_update.execute_update_script', return_value='OK'):
+            self.assertEqual(self.client.post(reverse('post_update_retry')).status_code, 403)
+            self._assert_identification_gate(self.client.get(reverse('post_update')))
+
+            self.assertEqual(self._identify(self.admin).status_code, 200)
+            screen = self.client.get(reverse('post_update'))
+            self.assertNotContains(screen, 'id="identify-form"')
+            self.assertContains(screen, reverse('post_update_retry'))
+
+            resp = self.client.post(reverse('post_update_retry'))
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp['Location'], reverse('post_update'))
+        self.assertEqual(SystemVersion.get_current_version(), '1.9.0')
+
+    def test_card_boundary_is_scoped_and_handed_over(self):
+        """Each family boundary is applied by its own admin; the last one finalizes."""
+        other = self._add_family('Family B', with_card=True)
+        self._add_card(self.family)
+        own_id, other_id = str(self.family.id), str(other['family'].id)
+
+        self.assertEqual(self._save_card_cycle({own_id: 'none', other_id: 'none'}).status_code, 403)
+
+        self.assertEqual(self._identify(self.admin).status_code, 200)
+        screen = self.client.get(reverse('post_update'))
+        self.assertContains(screen, f'id="card-cycle-select-{own_id}"')
+        self.assertNotContains(screen, f'id="card-cycle-select-{other_id}"')
+
+        resp = self._save_card_cycle({own_id: 'none', other_id: 'none'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()['complete'])
+        self.config.refresh_from_db()
+        self.assertTrue(self.config.card_cycle_migrated)
+        other_config = FamilyConfiguration.objects.get(family_id=other_id)
+        self.assertFalse(other_config.card_cycle_migrated)
+
+        # Own family done, another one pending: back to the gate for the other admin
+        stage = self.client.get(reverse('post_update_step_data')).json()['stage']
+        self.assertEqual(stage, 'identify')
+        gate = self.client.get(reverse('post_update'))
+        self.assertContains(gate, other['admin'].user.username)
+        self.assertNotContains(gate, self.admin_user.username)
+
+        self.assertEqual(self._identify(other['admin']).status_code, 200)
+        resp = self._save_card_cycle({other_id: 'none'})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['complete'])
+
+        screen = self.client.get(reverse('post_update'))
+        self.assertNotContains(screen, 'id="identify-form"')
+        self.assertContains(screen, reverse('post_update_finalize'))
+        self.assertEqual(self.client.post(reverse('post_update_finalize')).status_code, 302)
+        self.assertEqual(SystemVersion.get_current_version(), self.version)
+
+    def test_identify_rejects_admin_of_idle_family(self):
+        """While another family has pending work, only its admins may identify."""
+        other = self._add_family('Family B', with_card=True)
+
+        gate = self.client.get(reverse('post_update'))
+        self.assertContains(gate, other['admin'].user.username)
+        self.assertNotContains(gate, self.admin_user.username)
+
+        resp = self._identify(self.admin)
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(resp.json()['success'])
+        self.assertNotIn('post_update_authed', self.client.session)
+
+        # Nothing pending anywhere: any admin may identify to finalize
+        FamilyConfiguration.objects.filter(family=other['family']).update(card_cycle_migrated=True)
+        self.assertEqual(self._identify(self.admin).status_code, 200)
+        self.assertContains(self.client.get(reverse('post_update')), reverse('post_update_finalize'))
+
+    def test_assign_emails_hands_over_to_next_family(self):
+        """Emails of one family are saved per admin; the screen moves on to the next family."""
+        own_kid_user = User.objects.create_user(username='auth_kid', password='Kid12345!')
+        own_kid = FamilyMember.objects.create(
+            family=self.family, user=own_kid_user, role='CHILD')
+        other = self._add_family('Family B', child_without_email=True)
+
+        def choose_admin(admin):
+            return self.client.post(
+                reverse('post_update_choose_admin'),
+                data=json.dumps({'choice': str(admin.id), 'password': 'NewAdmin123!',
+                                 'confirm': 'NewAdmin123!'}),
+                **self.AJAX,
+            )
+
+        def save_emails(member_id, email):
+            return self.client.post(
+                reverse('post_update_save_emails'),
+                data=json.dumps({'emails': {str(member_id): email}}), **self.AJAX,
+            )
+
+        # Emails cannot be saved without going through identify + choose-admin
+        self.assertEqual(save_emails(own_kid.id, 'kid@auth.test').status_code, 403)
+
+        self.assertEqual(self._identify(self.admin).status_code, 200)
+        self.assertEqual(choose_admin(self.admin).status_code, 200)
+        listed = self.client.get(reverse('post_update_step_data')).json()['members']
+        self.assertEqual(
+            sorted(m['username'] for m in listed), ['auth_child', 'auth_kid', 'auth_parent'])
+
+        resp = save_emails(own_kid.id, 'kid@auth.test')
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()['success'])
+        self.assertFalse(resp.json()['complete'])
+
+        self.assertEqual(self.client.get(reverse('post_update_step_data')).json()['stage'], 'identify')
+        self.assertEqual(self._identify(other['admin']).status_code, 200)
+        self.assertEqual(choose_admin(other['admin']).status_code, 200)
+        resp = save_emails(other['child'].id, 'kid.b@auth.test')
+        self.assertTrue(resp.json()['complete'])
+
+        self.assertContains(self.client.get(reverse('post_update')), reverse('post_update_finalize'))
+        self.assertEqual(self.client.post(reverse('post_update_finalize')).status_code, 302)
+        self.assertEqual(SystemVersion.get_current_version(), self.version)
+
 
 class PerformanceFixesTest(TestCase):
     """Tests covering Redis timeout config, GitHub cache, healthcheck, and query optimizations."""
@@ -2248,14 +2601,15 @@ class PerformanceFixesTest(TestCase):
                 date=ps, realized=True, member=member,
             )
 
-        with self.assertNumQueries(3):
+        # Down from 3 to 2 queries after reusing period_entries in get_current_period_dates
+        with self.assertNumQueries(2):
             periods = get_available_periods(family)
         self.assertEqual(len(periods), 5)
         self.assertTrue(all(p['has_data'] for p in periods))
 
         # Bulk history query count stays flat regardless of period count
-        # (down from 7 to 6 after reading prefetched family.configuration)
-        with self.assertNumQueries(6):
+        # (down from 7 to 6 after reading prefetched family.configuration, and 6 to 5 reusing period_entries)
+        with self.assertNumQueries(5):
             history = get_periods_history(family, starts[-1], currency='USD')
         self.assertEqual(len(history['labels']), 5)
         self.assertEqual(history['values'], [400.0, 400.0, 400.0, 400.0, 400.0])
@@ -2380,7 +2734,8 @@ class PerformanceFixesTest(TestCase):
         )
         member = FamilyMember.objects.create(family=family, user=user, role='PARENT')
 
-        today = date.today()
+        from django.utils import timezone
+        today = timezone.localdate()
         ps = date(today.year, today.month, 1)
         last_day = calendar.monthrange(ps.year, ps.month)[1]
         pe = date(ps.year, ps.month, last_day)
@@ -2446,7 +2801,8 @@ class PtBrNumericLocalizationTest(TestCase):
         )
         self.member = FamilyMember.objects.create(family=self.family, user=self.user, role='ADMIN')
 
-        today = date.today()
+        from django.utils import timezone
+        today = timezone.localdate()
         self.ps = date(today.year, today.month, 1)
         last_day = calendar.monthrange(self.ps.year, self.ps.month)[1]
         self.pe = date(self.ps.year, self.ps.month, last_day)
@@ -2789,6 +3145,7 @@ class AmazonFlowGroupConferenceTest(TestCase):
         self.assertEqual(amz_group.transactions.count(), 1)
 
 
+@override_settings(SECRET_KEY='test-sweetmoney-secret-key-for-amazon-crypto')
 class AmazonIntegrationEngineTest(TestCase):
     """Tests for Phase 4 Amazon parsers, crypto, matcher, refund handling, and backup secret stripping."""
 
@@ -3479,8 +3836,15 @@ class WhatsNewTest(TestCase):
         for slide in parent_rel['slides']:
             self.assertTrue(slide.get('visual_path'), f"Missing visual_path on {slide['id']}")
         amz_slide = next(s for s in parent_rel['slides'] if s['id'] == 'amazon-experimental')
-        self.assertTrue(amz_slide['cta_url'].endswith('/settings/?tab=amazon'), amz_slide['cta_url'])
+        self.assertEqual(amz_slide['cta_url'], '')
+        self.assertEqual(amz_slide['actions'], [])
         self.assertTrue(amz_slide.get('visual_cards'))
+        for slide in parent_rel['slides'][:-1]:
+            self.assertEqual(slide['cta_url'], '', slide['id'])
+            self.assertEqual(slide['actions'], [], slide['id'])
+        last_slide = parent_rel['slides'][-1]
+        self.assertTrue(last_slide['actions'])
+        self.assertTrue(any(a['url'].endswith('/settings/?tab=amazon') for a in last_slide['actions']))
 
         self.assertTrue(user_has_unseen_whats_new(self.parent))
         self.assertTrue(user_has_unseen_whats_new(self.child))
@@ -3509,6 +3873,54 @@ class WhatsNewTest(TestCase):
         self.assertFalse(user_has_unseen_whats_new(self.parent))
         self.assertTrue(user_has_unseen_whats_new(self.child))
         self.assertEqual(self.child.last_seen_whats_new_version, '')
+
+    def test_header_stacking_sidebar_version_link_and_mobile_carousel(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        transitions_css = (root / 'finances' / 'static' / 'finances' / 'css' / 'transitions.css').read_text(encoding='utf-8')
+        self.assertIn('z-index: 20;', transitions_css)
+        self.assertIn('z-index: 0;', transitions_css)
+
+        self.client.force_login(self.parent)
+        page = self.client.get(reverse('whats_new'))
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode('utf-8')
+        self.assertIn('id="app-header"', html)
+        self.assertIn('relative z-20 flex items-center justify-between', html)
+        self.assertIn('id="app-main" class="relative z-0', html)
+        self.assertIn('id="wn-page-modal"', html)
+        self.assertIn('role="dialog"', html)
+        self.assertIn('id="wn-page-close-btn"', html)
+        self.assertIn('id="wn-page-done-btn"', html)
+        self.assertIn('id="wn-page-carousel"', html)
+        self.assertIn('data-wn-page-slide="0"', html)
+        self.assertIn('id="wn-page-next-btn"', html)
+        self.assertIn('data-wn-page-dot="0"', html)
+        self.assertIn('.wn-page-slide:not(.is-active)', html)
+        self.assertIn('max-width: 540px;', html)
+        self.assertIn('z-index: 9990;', html)
+        self.assertNotIn('@media (max-width: 767px)', html)
+        # Modal renders inside #app-extra-js (outside #app-main) so sidebar never overlaps it
+        extra_pos = html.find('id="app-extra-js"')
+        modal_pos = html.find('id="wn-page-modal"')
+        self.assertNotEqual(extra_pos, -1)
+        self.assertGreater(modal_pos, extra_pos)
+        self.assertNotIn('Go to Dashboard', html)
+        self.assertNotIn('Review My Cards', html)
+
+        # Sidebar footer renders version and What's New inside one clickable link without auto_awesome icon
+        sidebar_start = html.find('<!-- Version & What\'s New')
+        sidebar_end = html.find('id="sidebar-update-indicator"')
+        self.assertNotEqual(sidebar_start, -1)
+        self.assertNotEqual(sidebar_end, -1)
+        sidebar_block = html[sidebar_start:sidebar_end]
+        link_start = sidebar_block.find('href="/whats-new/"')
+        self.assertNotEqual(link_start, -1)
+        link_block = sidebar_block[link_start:]
+        self.assertIn('id="sidebar-version"', link_block)
+        self.assertNotIn('auto_awesome', sidebar_block)
+        self.assertLess(link_block.find('id="sidebar-version"'), link_block.find("What&#x27;s New") if "What&#x27;s New" in link_block else link_block.find("What's New"))
 
 
 
@@ -3723,18 +4135,17 @@ class PerformanceImprovementsTests(TestCase):
         self.assertEqual(self.group.order, 1)
         self.assertEqual(self.group2.order, 0)
 
-    def test_need_container_update_v191(self):
+    def test_need_container_update_v192(self):
         from pathlib import Path
         from unittest.mock import patch
         from finances.github_utils import requires_container_update
 
         ncu_path = Path(__file__).resolve().parent.parent / 'need_container_update.txt'
         content = ncu_path.read_text(encoding='utf-8').strip()
-        self.assertEqual(content, 'v1.9.1')
+        self.assertEqual(content, 'v1.9.2')
 
-        with patch('finances.github_utils.get_min_container_version_from_github', return_value='1.9.1'):
-            self.assertTrue(requires_container_update('1.9.0', '1.9.1'))
-            self.assertFalse(requires_container_update('1.9.1', '1.9.1'))
+        with patch('finances.github_utils.get_min_container_version_from_github', return_value='1.9.2'):
+            self.assertTrue(requires_container_update('1.9.1', '1.9.2'))
             self.assertFalse(requires_container_update('1.9.2', '1.9.2'))
 
     def test_multi_worker_daphne_nginx_config_and_update_monitor(self):
@@ -3805,3 +4216,317 @@ class PerformanceImprovementsTests(TestCase):
                 ['supervisorctl', 'restart', 'celery'],
             ],
         )
+
+    def test_v192_unread_notif_count_cache_and_invalidation(self):
+        from django.test import override_settings
+        from finances.models import Notification
+        from finances.utils.metrics_cache import get_unread_notif_count_cached
+
+        with override_settings(DISABLE_METRICS_CACHE=False):
+            c0 = get_unread_notif_count_cached(self.member)
+            self.assertEqual(c0, 0)
+
+            with self.assertNumQueries(0):
+                self.assertEqual(get_unread_notif_count_cached(self.member), 0)
+
+            with self.captureOnCommitCallbacks(execute=True):
+                notif = Notification.objects.create(
+                    family=self.family,
+                    member=self.member,
+                    notification_type='OVERDUE',
+                    flow_group=self.group,
+                    message='Cache invalidation check',
+                )
+            self.assertEqual(get_unread_notif_count_cached(self.member), 1)
+
+            with self.captureOnCommitCallbacks(execute=True):
+                notif.delete()
+            self.assertEqual(get_unread_notif_count_cached(self.member), 0)
+
+    def test_v192_partial_navigation_omits_hidden_modals(self):
+        self.client.force_login(self.user)
+        full_resp = self.client.get(reverse('dashboard'))
+        self.assertEqual(full_resp.status_code, 200)
+        self.assertContains(full_resp, 'id="createPeriodModal"')
+        self.assertContains(full_resp, 'id="deletePeriodModal"')
+        self.assertContains(full_resp, 'id="generic-modal"')
+
+        partial_resp = self.client.get(
+            reverse('dashboard'),
+            HTTP_X_SM_PARTIAL='1',
+        )
+        self.assertEqual(partial_resp.status_code, 200)
+        self.assertContains(partial_resp, 'id="app-main"')
+        self.assertContains(partial_resp, 'id="app-header"')
+        self.assertContains(partial_resp, 'id="base-config"')
+        self.assertNotContains(partial_resp, 'id="createPeriodModal"')
+        self.assertNotContains(partial_resp, 'id="deletePeriodModal"')
+        self.assertNotContains(partial_resp, 'id="generic-modal"')
+        self.assertNotContains(partial_resp, 'id="update-modal"')
+        self.assertLess(len(partial_resp.content), len(full_resp.content))
+
+    def test_v192_sw_nginx_dockerfile_assets(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        sw = (root / 'finances' / 'templates' / 'finances' / 'serviceworker.js').read_text(encoding='utf-8')
+        self.assertIn('navigationPreload.disable()', sw)
+        self.assertIn("request.mode === 'navigate'", sw)
+        self.assertNotIn('preloadResponse', sw)
+
+        sw_resp = self.client.get(reverse('service_worker'))
+        self.assertEqual(sw_resp.status_code, 200)
+        etag = sw_resp.get('ETag', '')
+        self.assertTrue(etag.startswith('W/"sw-'), etag)
+        sw_304 = self.client.get(reverse('service_worker'), HTTP_IF_NONE_MATCH=etag)
+        self.assertEqual(sw_304.status_code, 304)
+
+        nginx_raw = (root / 'extras' / 'docker_build' / 'build_scripts' / 'nginx.conf').read_bytes()
+        self.assertNotIn(b'\r\n', nginx_raw)
+        nginx = nginx_raw.decode('utf-8')
+        self.assertIn('immutable', nginx)
+        self.assertIn('$static_cache_control', nginx)
+
+        dockerfile_raw = (root / 'extras' / 'docker_build' / 'build_scripts' / 'Dockerfile').read_bytes()
+        self.assertNotIn(b'\r\n', dockerfile_raw)
+        dockerfile = dockerfile_raw.decode('utf-8')
+        self.assertIn('esbuild', dockerfile)
+        self.assertIn('--pure:console.log', dockerfile)
+        self.assertIn('fonttools', dockerfile)
+        self.assertIn('woff2', dockerfile)
+        self.assertIn('build_fonts.py', dockerfile)
+        self.assertNotIn('python -c "\n', dockerfile)
+        self.assertIn('asset-builder', dockerfile)
+
+        build_fonts_raw = (root / 'extras' / 'docker_build' / 'build_scripts' / 'build_fonts.py').read_bytes()
+        self.assertNotIn(b'\r\n', build_fonts_raw)
+        build_fonts = build_fonts_raw.decode('utf-8')
+        compile(build_fonts, 'build_fonts.py', 'exec')
+        self.assertIn('MaterialSymbolsOutlined.woff2', build_fonts)
+        self.assertIn('Subsetter', build_fonts)
+
+    def test_v192_script_load_order_and_boot_guards(self):
+        from pathlib import Path
+
+        self.client.force_login(self.user)
+        resp = self.client.get(reverse('dashboard'))
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        utils_pos = html.find('finances/js/utils.js')
+        dash_pos = html.find('finances/js/dashboard.js')
+        notif_pos = html.find('finances/js/notifications.js')
+        self.assertNotEqual(utils_pos, -1)
+        self.assertNotEqual(dash_pos, -1)
+        self.assertNotEqual(notif_pos, -1)
+        self.assertLess(utils_pos, dash_pos)
+        self.assertLess(utils_pos, notif_pos)
+        self.assertIn('id="header-period-controls"', html)
+        self.assertIn('id="app-extra-js"', html)
+
+        js_dir = Path(__file__).resolve().parent / 'static' / 'finances' / 'js'
+        nav_src = (js_dir / 'nav_transitions.js').read_text(encoding='utf-8')
+        for page_id in (
+            'dashboard',
+            'flowgroup',
+            'investments',
+            'shoplist_dashboard',
+            'shoplist',
+            'bank_reconciliation',
+            'simulations',
+            'simulation_dashboard',
+            'simulation_flow_group',
+        ):
+            self.assertIn(f"pageId: '{page_id}'", nav_src)
+
+        for name in (
+            'dashboard.js',
+            'FlowGroup.js',
+            'credit_cards.js',
+            'investments.js',
+            'ShopListDashboard.js',
+            'ShopLists.js',
+            'bank_reconciliation.js',
+            'simulations.js',
+            'simulation_dashboard.js',
+            'simulation_flow_group.js',
+        ):
+            src = (js_dir / name).read_text(encoding='utf-8')
+            self.assertIn("document.readyState !== 'complete'", src, name)
+            self.assertNotIn("document.readyState === 'loading'", src, name)
+
+    def test_v192_family_currencies_and_card_context_redis_cache(self):
+        from datetime import date
+        from django.test import override_settings
+        from finances.models import FamilyCurrency
+        from finances.utils.credit_card_utils import get_card_expense_totals
+        from finances.utils.currency_utils import (
+            ensure_period_exists_cached,
+            get_family_currencies,
+        )
+        from finances.views.views_pages import build_credit_cards_context
+
+        start = date(2026, 12, 1)
+        end = date(2026, 12, 31)
+        with override_settings(DISABLE_METRICS_CACHE=False):
+            c1 = get_family_currencies(self.family)
+            with self.assertNumQueries(0):
+                self.assertEqual(get_family_currencies(self.family), c1)
+
+            ensure_period_exists_cached(self.family, start, end, 'M')
+            with self.assertNumQueries(0):
+                self.assertFalse(ensure_period_exists_cached(self.family, start, end, 'M'))
+
+            t1 = get_card_expense_totals(self.family, start, currency=c1[0], period_end_date=end)
+            with self.assertNumQueries(0):
+                self.assertEqual(
+                    get_card_expense_totals(self.family, start, currency=c1[0], period_end_date=end),
+                    t1,
+                )
+
+            ctx1 = build_credit_cards_context(self.family, start, 'ADMIN', currency=c1[0])
+            with self.assertNumQueries(0):
+                self.assertEqual(
+                    build_credit_cards_context(self.family, start, 'ADMIN', currency=c1[0]),
+                    ctx1,
+                )
+
+            # Adding a FamilyCurrency bumps the epoch via signal and invalidates cached currencies
+            new_code = 'EUR' if 'EUR' not in c1 else 'GBP'
+            with self.captureOnCommitCallbacks(execute=True):
+                FamilyCurrency.objects.create(family=self.family, code=new_code, is_default=False)
+            c2 = get_family_currencies(self.family)
+            self.assertIn(new_code, c2)
+
+
+class TimezoneSupportTest(TestCase):
+    """Tests covering UserTimezoneMiddleware, notifications localization, Celery per-user midnight, and JS date-only safety."""
+
+    def setUp(self):
+        from finances.context_processors import VERSION
+        SystemVersion.set_version(VERSION)
+        self.family = Family.objects.create(name='TZ Family')
+        FamilyConfiguration.objects.create(
+            family=self.family, period_type='M', starting_day=1, base_currency='USD', card_cycle_start=None
+        )
+        self.user_sp = User.objects.create_user(
+            username='tz_sp', email='tzsp@example.com', password='pw', timezone='America/Sao_Paulo'
+        )
+        self.member_sp = FamilyMember.objects.create(family=self.family, user=self.user_sp, role='PARENT')
+        self.user_utc = User.objects.create_user(
+            username='tz_utc', email='tzutc@example.com', password='pw', timezone='UTC'
+        )
+        self.member_utc = FamilyMember.objects.create(family=self.family, user=self.user_utc, role='PARENT')
+
+    def test_middleware_activates_and_deactivates_without_leak(self):
+        from django.contrib.auth.models import AnonymousUser
+        from django.http import HttpResponse
+        from django.test import RequestFactory
+        from django.utils import timezone
+        from finances.middleware import UserTimezoneMiddleware
+
+        rf = RequestFactory()
+        seen_tz = []
+
+        def view(request):
+            seen_tz.append(timezone.get_current_timezone_name())
+            return HttpResponse('ok')
+
+        mw = UserTimezoneMiddleware(view)
+
+        req = rf.get('/')
+        req.user = self.user_sp
+        mw(req)
+        self.assertEqual(seen_tz[-1], 'America/Sao_Paulo')
+        # Must deactivate after response returns (no thread-local leak)
+        self.assertEqual(timezone.get_current_timezone_name(), 'UTC')
+
+        # Invalid timezone falls back to UTC
+        self.user_sp.timezone = 'Invalid/Zone'
+        req = rf.get('/')
+        req.user = self.user_sp
+        mw(req)
+        self.assertEqual(seen_tz[-1], 'UTC')
+
+        # Anonymous request deactivates any pre-existing thread-local zone
+        timezone.activate('America/Sao_Paulo')
+        req = rf.get('/')
+        req.user = AnonymousUser()
+        mw(req)
+        self.assertEqual(seen_tz[-1], 'UTC')
+
+    def test_context_processor_and_profile_validation(self):
+        from django.test import RequestFactory
+        from finances.context_processors import user_timezone_processor
+
+        rf = RequestFactory()
+        req = rf.get('/')
+        req.user = self.user_sp
+        self.assertEqual(user_timezone_processor(req)['user_timezone'], 'America/Sao_Paulo')
+
+        self.client.force_login(self.user_sp)
+        ok_resp = self.client.post(
+            reverse('user_profile'),
+            {'action': 'update_timezone', 'timezone': 'America/Regina'},
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        self.user_sp.refresh_from_db()
+        self.assertEqual(self.user_sp.timezone, 'America/Regina')
+
+        self.client.post(
+            reverse('user_profile'),
+            {'action': 'update_timezone', 'timezone': 'Not/A_Zone'},
+        )
+        self.user_sp.refresh_from_db()
+        self.assertEqual(self.user_sp.timezone, 'America/Regina')
+
+    def test_notifications_ajax_localizes_created_at(self):
+        from datetime import datetime, timezone as dt_tz
+        from finances.models import Notification
+
+        fg = FlowGroup.objects.create(
+            family=self.family, owner=self.user_sp, name='Rent',
+            group_type='EXPENSE_MAIN', budgeted_amount=Money(100, 'USD'),
+            period_start_date=date(2026, 12, 1), currency='USD',
+        )
+        notif = Notification.objects.create(
+            family=self.family, member=self.member_sp,
+            notification_type='OVERDUE', flow_group=fg, message='TZ check',
+        )
+        fixed_utc = datetime(2026, 12, 24, 15, 30, tzinfo=dt_tz.utc)
+        Notification.objects.filter(id=notif.id).update(created_at=fixed_utc)
+
+        self.client.force_login(self.user_sp)
+        resp = self.client.get(reverse('get_notifications_ajax'))
+        self.assertEqual(resp.status_code, 200)
+        # 15:30 UTC in America/Sao_Paulo (UTC-3) is 12:30
+        self.assertEqual(resp.json()['notifications'][0]['created_at'], '2026-12-24 12:30')
+
+    def test_celery_daily_task_respects_per_user_local_midnight(self):
+        from datetime import datetime, timezone as dt_tz
+        from unittest.mock import patch
+        from finances.tasks import send_daily_notification_emails
+
+        # 03:05 UTC == 00:05 in America/Sao_Paulo (UTC-3), 03:05 in UTC
+        fixed_now = datetime(2026, 12, 24, 3, 5, tzinfo=dt_tz.utc)
+        processed = []
+
+        def fake_overdue(family, member):
+            from django.utils import timezone
+            processed.append((member.user.username, timezone.get_current_timezone_name()))
+            return 0
+
+        with patch('finances.tasks.timezone.now', return_value=fixed_now), \
+             patch('finances.utils.notifications_utils.create_overdue_notifications', side_effect=fake_overdue), \
+             patch('finances.utils.notifications_utils.create_overbudget_notifications', return_value=0):
+            send_daily_notification_emails(only_local_midnight=True)
+
+        self.assertEqual(processed, [('tz_sp', 'America/Sao_Paulo')])
+
+    def test_js_has_no_naive_date_only_parsing(self):
+        from pathlib import Path
+
+        js_dir = Path(__file__).resolve().parent / 'static' / 'finances' / 'js'
+        for path in js_dir.glob('*.js'):
+            src = path.read_text(encoding='utf-8')
+            self.assertNotIn("T00:00:00')", src, path.name)
+            self.assertNotIn("T00:00:00' +", src, path.name)

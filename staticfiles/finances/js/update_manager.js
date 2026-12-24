@@ -1,5 +1,5 @@
 // finances/static/finances/js/update_manager.js
-// Version: 20261205-001 - OTA hardening: GenericModal CSP compliance (no native
+// Version: 20261224-002 - Escape release notes and update messages (XSS hardening)
 // alert/confirm/prompt); release content is verified server-side pre-copy.
 
 class UpdateManager {
@@ -360,7 +360,8 @@ class UpdateManager {
 
         if (releaseDate) {
             const date = new Date(data.github_release.published_at);
-            releaseDate.textContent = date.toLocaleDateString();
+            const tz = typeof getUserTimezone === 'function' ? getUserTimezone() : 'UTC';
+            releaseDate.textContent = date.toLocaleDateString(undefined, { timeZone: tz });
         }
 
         if (btnViewRelease) btnViewRelease.classList.remove('hidden');
@@ -406,7 +407,10 @@ class UpdateManager {
     }
     
     formatMarkdown(text) {
-        return text
+        const escaped = String(text == null ? '' : text)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        return escaped
             .replace(/^### (.*$)/gim, '<h3 class="font-semibold mt-3 mb-1">$1</h3>')
             .replace(/^## (.*$)/gim, '<h2 class="font-bold text-lg mt-4 mb-2">$1</h2>')
             .replace(/^# (.*$)/gim, '<h1 class="font-bold text-xl mt-4 mb-2">$1</h1>')
@@ -737,12 +741,16 @@ class UpdateManager {
 
         // Add spinner and message
         if (successDetails) {
-            successDetails.innerHTML = `
-                <div class="flex items-center gap-3">
-                    <div class="inline-block animate-spin rounded-full h-5 w-5 border-b-2 border-green-600"></div>
-                    <span>${message}</span>
-                </div>
-            `;
+            successDetails.textContent = '';
+            const wrapper = document.createElement('div');
+            wrapper.className = 'flex items-center gap-3';
+            const spinner = document.createElement('div');
+            spinner.className = 'inline-block animate-spin rounded-full h-5 w-5 border-b-2 border-green-600';
+            const label = document.createElement('span');
+            label.textContent = message;
+            wrapper.appendChild(spinner);
+            wrapper.appendChild(label);
+            successDetails.appendChild(wrapper);
         }
 
         // Start checking if server is back up

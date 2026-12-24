@@ -9,10 +9,26 @@
 
     var config, i18n, pieChart, readonlyInvestments = [];
 
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'simulation_dashboard') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
     function boot() {
         config = document.getElementById('sim-dashboard-config');
         if (!config) return;
         i18n = readJson('sim-dashboard-i18n', {});
+        if (window.SMPage) {
+            window.SMPage.onCleanup(function () {
+                if (pieChart && typeof pieChart.destroy === 'function') {
+                    pieChart.destroy();
+                    pieChart = null;
+                }
+            });
+        }
         var topExpenses = readJson('sim-top-expenses', []);
         renderPieChart(topExpenses);
         bindEvents();
@@ -774,7 +790,7 @@
         var withdrawSelect = document.getElementById('sim-withdraw-select');
         if (withdrawSelect) withdrawSelect.addEventListener('change', updateWithdrawInfo);
 
-        document.addEventListener('click', function (event) {
+        _onDoc('click', function (event) {
             var target = event.target.closest('[data-sim-action]');
             if (!target) return;
             var action = target.getAttribute('data-sim-action');
@@ -838,22 +854,37 @@
             }
         }
         document.querySelectorAll('.compact-date-input').forEach(syncCompactDate);
-        document.addEventListener('change', function (event) {
+        _onDoc('change', function (event) {
             if (event.target && event.target.classList && event.target.classList.contains('compact-date-input')) {
                 syncCompactDate(event.target);
             }
         });
 
-        document.addEventListener('keydown', function (event) {
+        _onDoc('keydown', function (event) {
             if (event.key === 'Escape') {
                 ['sim-card-modal', 'sim-delete-card-modal', 'sim-withdraw-modal', 'sim-rename-modal', 'sim-delete-modal'].forEach(hideModal);
             }
         });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', boot);
-    } else {
-        boot();
+    if (window.SMPage) {
+        window.SMPage.register('simulation_dashboard', boot);
+    }
+
+    function _bootSimulationDashboard() {
+        if (window.SMPage && !window.SMPage.isRegistered('simulation_dashboard')) {
+            window.SMPage.register('simulation_dashboard', boot);
+        }
+        if (document.getElementById('sim-dashboard-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('simulation_dashboard');
+            } else {
+                boot();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootSimulationDashboard);
     }
 })();

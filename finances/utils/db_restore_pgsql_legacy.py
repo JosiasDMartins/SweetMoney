@@ -406,10 +406,22 @@ def _restore_sql_direct(uploaded_file):
         env = os.environ.copy()
         env['PGPASSWORD'] = db_password
 
+        # Validate SQL dump against psql meta-commands and dangerous SQL before running psql
+        from finances.utils.db_utils_common import validate_pg_sql_backup
+        is_safe, safety_error = validate_pg_sql_backup(temp_filtered_path)
+        if not is_safe:
+            logger.warning(f"[DIRECT_SQL] Unsafe SQL backup rejected: {safety_error}")
+            return {
+                'success': False,
+                'error': _('Invalid or unsafe SQL backup file.'),
+            }
+
         # Execute psql command with FILTERED backup (without django_migrations)
         logger.info(f"[DIRECT_SQL] Step 3: Executing psql to restore database data...")
         cmd = [
             'psql',
+            '--no-psqlrc',
+            '--set=ON_ERROR_STOP=1',
             '-h', db_host,
             '-p', str(db_port),
             '-U', db_user,

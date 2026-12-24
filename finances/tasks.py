@@ -15,8 +15,17 @@ from django.utils import timezone
 from django.db.models import Q
 import datetime
 import logging
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_user_tz(tz_name):
+    """Return a valid ZoneInfo for a user timezone string, falling back to UTC."""
+    try:
+        return ZoneInfo(tz_name or 'UTC')
+    except Exception:
+        return ZoneInfo('UTC')
 
 
 @shared_task(
@@ -28,17 +37,14 @@ logger = logging.getLogger(__name__)
     retry_backoff_max=600,
     retry_jitter=True,
 )
-def send_daily_notification_emails(self):
+def send_daily_notification_emails(self, only_local_midnight=False):
     """
     Main daily task for sending notification emails.
 
-    This task runs daily at midnight (server time) via Celery Beat.
-    It performs two main functions:
-    1. Re-send overdue email notifications for existing overdue items
-    2. Create new overdue and overbudget notifications for all family members
-
-    The task automatically retries up to 3 times if it fails,
-    with exponential backoff between retries.
+    Scheduled hourly via Celery Beat with ``only_local_midnight=True`` so each
+    family member is evaluated at their own local midnight (00:xx). When called
+    manually with ``only_local_midnight=False``, all members are processed
+    immediately inside their respective configured timezone.
 
     Returns:
         dict: Summary of emails sent and notifications created
@@ -51,9 +57,10 @@ def send_daily_notification_emails(self):
             create_overbudget_notifications
         )
 
-        logger.info("[CELERY] Starting daily notification email task")
+        logger.info("[CELERY] Starting daily notification email task (only_local_midnight=%s)", only_local_midnight)
 
-        threshold = timezone.now() - datetime.timedelta(hours=24)
+        now = timezone.now()
+        threshold = now - datetime.timedelta(hours=24)
 
         # Part 1: Re-send emails for existing OVERDUE notifications
         pending = Notification.objects.filter(
@@ -66,15 +73,19 @@ def send_daily_notification_emails(self):
 
         count = 0
         for notif in pending:
-            if send_notification_email(notif.member, notif):
-                count += 1
+            member_tz = getattr(notif.member.user, 'timezone', 'UTC') or 'UTC'
+            if only_local_midnight and timezone.localtime(now, _resolve_user_tz(member_tz)).hour != 0:
+                continue
+            with timezone.override(_resolve_user_tz(member_tz)):
+                if send_notification_email(notif.member, notif):
+                    count += 1
 
         if count > 0:
             logger.info(f"[CELERY] Re-sent {count} overdue email notification(s)")
         else:
             logger.info("[CELERY] No overdue emails to re-send")
 
-        # Part 2: CREATE NEW overdue and overbudget notifications for ALL family members
+        # Part 2: CREATE NEW overdue and overbudget notifications for family members
         all_families = Family.objects.all()
 
         summary = {
@@ -85,16 +96,18 @@ def send_daily_notification_emails(self):
         }
 
         for family in all_families:
-            all_members = family.members.all()
+            all_members = list(family.members.select_related('user'))
             family_overdue_count = 0
             family_overbudget_count = 0
 
             for member in all_members:
-                # Create overdue notifications for ALL members
-                family_overdue_count += create_overdue_notifications(family, member)
-
-                # Create overbudget notifications for ALL members
-                family_overbudget_count += create_overbudget_notifications(family, member)
+                member_tz = getattr(member.user, 'timezone', 'UTC') or 'UTC'
+                zone = _resolve_user_tz(member_tz)
+                if only_local_midnight and timezone.localtime(now, zone).hour != 0:
+                    continue
+                with timezone.override(zone):
+                    family_overdue_count += create_overdue_notifications(family, member)
+                    family_overbudget_count += create_overbudget_notifications(family, member)
 
             summary['new_overdue_created'] += family_overdue_count
             summary['new_overbudget_created'] += family_overbudget_count
@@ -103,12 +116,12 @@ def send_daily_notification_emails(self):
             if family_overdue_count > 0:
                 logger.info(
                     f"[CELERY] Family '{family.name}': Created {family_overdue_count} "
-                    f"new overdue notifications for {all_members.count()} members"
+                    f"new overdue notifications for {len(all_members)} members"
                 )
             if family_overbudget_count > 0:
                 logger.info(
                     f"[CELERY] Family '{family.name}': Created {family_overbudget_count} "
-                    f"new overbudget notifications for {all_members.count()} members"
+                    f"new overbudget notifications for {len(all_members)} members"
                 )
 
         logger.info(

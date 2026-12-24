@@ -502,6 +502,100 @@
     window.showSuccessMessage = showSuccessMessage;
     window.showErrorMessage = showErrorMessage;
 
-    console.log('[FinancesUtils] Utility functions loaded successfully (v20261220-001)');
+    // ========== PARTIAL NAVIGATION PAGE LIFECYCLE (v1.9.2) ==========
+    const _smRegistry = {};
+    let _smActivePage = null;
+    let _smController = null;
+    let _smCleanupFns = [];
+    let _smWsUnregs = [];
+    let _smBoundGlobals = {};
+
+    const SMPage = {
+        get activePage() {
+            return _smActivePage;
+        },
+        register: function(pageId, initFn) {
+            if (!pageId || typeof initFn !== 'function') return;
+            _smRegistry[pageId] = initFn;
+        },
+        isRegistered: function(pageId) {
+            return !!_smRegistry[pageId];
+        },
+        signal: function() {
+            if (!_smController) {
+                _smController = new AbortController();
+            }
+            return _smController.signal;
+        },
+        on: function(target, type, fn, opts) {
+            if (!target || !type || typeof fn !== 'function') return;
+            const options = (opts && typeof opts === 'object')
+                ? Object.assign({}, opts, { signal: this.signal() })
+                : { capture: !!opts, signal: this.signal() };
+            target.addEventListener(type, fn, options);
+        },
+        onWs: function(messageType, handler) {
+            if (!window.wsManager || !window.wsManager.registerHandler) return;
+            window.wsManager.registerHandler(messageType, handler);
+            _smWsUnregs.push([messageType, handler]);
+        },
+        bindGlobals: function(map) {
+            if (!map || typeof map !== 'object') return;
+            Object.keys(map).forEach(function(key) {
+                if (!(key in _smBoundGlobals)) {
+                    _smBoundGlobals[key] = window[key];
+                }
+                window[key] = map[key];
+            });
+        },
+        onCleanup: function(fn) {
+            if (typeof fn === 'function') {
+                _smCleanupFns.push(fn);
+            }
+        },
+        cleanup: function() {
+            if (_smController) {
+                try { _smController.abort(); } catch (e) {}
+                _smController = null;
+            }
+            while (_smWsUnregs.length) {
+                const pair = _smWsUnregs.pop();
+                if (window.wsManager && window.wsManager.unregisterHandler) {
+                    try { window.wsManager.unregisterHandler(pair[0], pair[1]); } catch (e) {}
+                }
+            }
+            while (_smCleanupFns.length) {
+                const fn = _smCleanupFns.pop();
+                try { fn(); } catch (e) { console.error('[SMPage] cleanup error:', e); }
+            }
+            Object.keys(_smBoundGlobals).forEach(function(key) {
+                if (_smBoundGlobals[key] === undefined) {
+                    try { delete window[key]; } catch (e) { window[key] = undefined; }
+                } else {
+                    window[key] = _smBoundGlobals[key];
+                }
+            });
+            _smBoundGlobals = {};
+            _smActivePage = null;
+        },
+        mount: function(pageId) {
+            this.cleanup();
+            const initFn = _smRegistry[pageId];
+            if (!initFn) return false;
+            _smController = new AbortController();
+            _smActivePage = pageId;
+            try {
+                initFn();
+            } catch (e) {
+                console.error('[SMPage] mount error for ' + pageId + ':', e);
+                return false;
+            }
+            return true;
+        }
+    };
+
+    window.SMPage = SMPage;
+
+    console.log('[FinancesUtils] Utility functions loaded successfully (v20261224-001)');
 
 })();

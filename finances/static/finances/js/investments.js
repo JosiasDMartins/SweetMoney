@@ -25,10 +25,31 @@
 
     var config, i18n;
 
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'investments') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
+    function _onWs(type, fn) {
+        if (window.SMPage && window.SMPage.activePage === 'investments') {
+            window.SMPage.onWs(type, fn);
+        } else if (window.wsManager && window.wsManager.registerHandler) {
+            window.wsManager.registerHandler(type, fn);
+        }
+    }
+
     function boot() {
         config = document.getElementById('investments-config');
         if (!config) return;
         i18n = window.INVESTMENTS_I18N = readI18N();
+        _onDoc('click', function (event) {
+            var target = event.target.closest('[data-action]');
+            if (!target) return;
+            handleAction(target.getAttribute('data-action'), target);
+        });
         registerRealtimeHandlers();
     }
 
@@ -751,29 +772,38 @@
         return false;
     }
 
-    document.addEventListener('click', function (event) {
-        var target = event.target.closest('[data-action]');
-        if (!target) return;
-        handleAction(target.getAttribute('data-action'), target);
-    });
-
     function registerRealtimeHandlers() {
         if (!window.wsManager || !window.wsManager.registerHandler) return;
-        window.wsManager.registerHandler('investment_updated', function (payload) {
+        _onWs('investment_updated', function (payload) {
             var inv = payload && payload.data ? payload.data : payload;
             if (!inv || !inv.id) return;
             upsertCard(inv);
         });
-        window.wsManager.registerHandler('investment_balance_updated', function (payload) {
+        _onWs('investment_balance_updated', function (payload) {
             var data = payload && payload.data ? payload.data : payload;
             if (!data || !data.currency) return;
             updateAvailableCard(data.currency, data.available_balance);
         });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', boot);
-    } else {
-        boot();
+    if (window.SMPage) {
+        window.SMPage.register('investments', boot);
+    }
+
+    function _bootInvestments() {
+        if (window.SMPage && !window.SMPage.isRegistered('investments')) {
+            window.SMPage.register('investments', boot);
+        }
+        if (document.getElementById('investments-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('investments');
+            } else {
+                boot();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootInvestments);
     }
 })();

@@ -272,7 +272,7 @@
 <div id="sim-list-config" class="hidden"
      data-url-create="{% url 'api_simulations_create' %}"
      data-active-currency="{{ active_currency }}"></div>
-<script type="application/json" id="sim-clone-options">{{ clone_options_json|safe }}</script>
+{{ clone_options_json|json_script:"sim-clone-options" }}
 <script type="application/json" id="sim-list-i18n">{
     "startBlank": "{% trans 'Start from scratch (blank)' %}",
     "nameRequired": "{% trans 'Simulation name is required.' %}",
@@ -281,5 +281,5 @@
     "networkError": "{% trans 'A server error occurred.' %}",
     "emptyState": "{% trans 'No simulations yet. Use the New Simulation block below to create your first scenario.' %}"
 }</script>
-<script src="{% static 'finances/js/simulations.js' %}?v=20261222-002" defer></script>
+<script src="{% static 'finances/js/simulations.js' %}?v=20261224-003" defer></script>
 {% endblock extra_js %}

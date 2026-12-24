@@ -50,7 +50,7 @@ from .views_utils import (
 
 def _simulation_member_guard(request, ajax=False):
     """Return (family, current_member, error_response_or_redirect)."""
-    family, current_member, _members = get_family_context(request.user)
+    family, current_member, _members = get_family_context(request.user, request=request)
     if not family or not current_member:
         if ajax:
             return None, None, JsonResponse({'error': _('User is not associated with a family.')}, status=403)
@@ -144,7 +144,7 @@ def simulations_list_view(request):
 
     context = {
         'simulation_cards': cards,
-        'clone_options_json': json.dumps(clone_options),
+        'clone_options_json': clone_options,
         'active_currency': active_currency,
         'currency_symbol': get_currency_symbol(active_currency),
         'hide_period_header': True,
@@ -174,7 +174,7 @@ def simulation_dashboard_view(request, sim_id):
         'income_transactions': data['income_transactions'],
         'income_group': data['income_group'],
         'summary_totals': data['summary_totals'],
-        'top_expenses_json': json.dumps(data['top_expenses']),
+        'top_expenses_json': data['top_expenses'],
         'currency_symbol': currency_symbol,
         'active_currency': simulation.currency,
         'today_date': timezone.localdate().strftime('%Y-%m-%d'),

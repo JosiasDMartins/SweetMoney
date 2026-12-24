@@ -958,8 +958,13 @@
         if (!base) return;
         const cardId = row.getAttribute('data-card-id');
         const period = cfg.selectedPeriod || '';
-        window.location.href = base.replace('/0/', '/' + cardId + '/') +
+        const targetUrl = base.replace('/0/', '/' + cardId + '/') +
             (period ? '?period=' + encodeURIComponent(period) : '');
+        if (window.SMRouter && window.SMRouter.canHandle(targetUrl)) {
+            window.SMRouter.navigate(targetUrl);
+        } else {
+            window.location.href = targetUrl;
+        }
     });
 
     // ---------- real-time sync ----------
@@ -1001,6 +1006,7 @@
 
     function registerRealtimeHandlers() {
         if (typeof window.wsManager === 'undefined') return;
+        _handlersRegistered = true;
 
         function matchesActiveSilo(data) {
             const cfg = document.getElementById('base-config');
@@ -1110,17 +1116,22 @@
         });
     }
 
+    let _handlersRegistered = false;
+
     function init() {
         if (!document.getElementById('credit-cards-body') &&
             !document.getElementById('id_linked_card') &&
             !document.getElementById('pay-bill-btn')) return;
         initDragAndDrop();
-        registerRealtimeHandlers();
+        if (!_handlersRegistered) {
+            registerRealtimeHandlers();
+        }
     }
 
-    if (document.readyState === 'loading') {
+    // Re-bind drag-and-drop after partial navigation swaps (SMRouter)
+    window.initCreditCardsPage = init;
+
+    if (document.readyState !== 'complete') {
         document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
     }
 })();

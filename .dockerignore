@@ -34,3 +34,9 @@ Thumbs.db
 flags/
 logs/
 config/
+extras/
+tailwindcss-*.exe
+tailwindcss-linux-*
+staticfiles/
+.claude/
+.agents/

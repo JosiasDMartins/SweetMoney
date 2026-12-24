@@ -584,7 +584,7 @@
      data-url-edit-group-base="/simulations/{{ simulation.id }}/flow-group/"
      data-url-investments-readonly="{% url 'api_simulations_investments_readonly' simulation.id %}"
      data-url-investments-withdraw="{% url 'api_simulations_investments_withdraw' simulation.id %}"></div>
-<script type="application/json" id="sim-top-expenses">{{ top_expenses_json|safe }}</script>
+{{ top_expenses_json|json_script:"sim-top-expenses" }}
 <script type="application/json" id="sim-dashboard-i18n">{
     "addCard": "{% trans 'Add Credit Card' %}",
     "editCard": "{% trans 'Edit Card' %}",
@@ -606,5 +606,5 @@
 }</script>
 <script src="{% static 'finances/js/chart.umd.min.js' %}" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/simulation_dashboard.js' %}?v=20261223-001" defer></script>
+<script src="{% static 'finances/js/simulation_dashboard.js' %}?v=20261224-003" defer></script>
 {% endblock extra_js %}

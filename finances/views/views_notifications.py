@@ -44,7 +44,7 @@ def get_notifications_ajax(request):
                 'type': notif.notification_type,
                 'message': notif.message,
                 'target_url': notif.target_url,
-                'created_at': notif.created_at.strftime('%Y-%m-%d %H:%M'),
+                'created_at': timezone.localtime(notif.created_at).strftime('%Y-%m-%d %H:%M'),
             })
 
 
@@ -147,6 +147,8 @@ def acknowledge_all_notifications_ajax(request):
             is_acknowledged=True,
             acknowledged_at=timezone.now()
         )
+        from ..utils.metrics_cache import invalidate_unread_notif_count
+        invalidate_unread_notif_count(member.id)
 
         if debug_enabled:
             print(f"[DEBUG NOTIF ACK ALL] Acknowledged {updated_count} notifications")

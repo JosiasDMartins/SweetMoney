@@ -1,6 +1,8 @@
 # finances/views/views_password_reset.py
 
-import random
+import hmac
+import logging
+import secrets
 import string
 from datetime import timedelta
 from django.shortcuts import render, redirect
@@ -12,9 +14,26 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_protect
-from finances.models import PasswordResetCode
+from finances.models import FamilyMember, PasswordResetCode
+from finances.utils.rate_limit import (
+    clear_rate_limit,
+    consume_rate_limit,
+    get_client_ip,
+    is_rate_limited,
+    record_failed_attempt,
+)
 
+logger = logging.getLogger(__name__)
 User = get_user_model()
+
+MAX_RESET_VERIFY_ATTEMPTS = 5
+_RESET_SESSION_KEYS = (
+    'password_reset_user_id',
+    'password_reset_code_id',
+    'password_reset_verified',
+    'password_reset_verified_code_id',
+    'password_reset_pending',
+)
 
 
 def is_email_configured():
@@ -29,19 +48,30 @@ def is_email_configured():
     )
 
 
-def generate_reset_code(length=5):
-    """Generate a random numeric code for password reset."""
-    return ''.join(random.choices(string.digits, k=length))
+def generate_reset_code(length=6):
+    """Generate a cryptographically random numeric code for password reset."""
+    return ''.join(secrets.choice(string.digits) for _ in range(length))
 
 
-def get_client_ip(request):
-    """Get the client's IP address from the request."""
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(',')[0]
-    else:
-        ip = request.META.get('REMOTE_ADDR')
-    return ip
+def _demo_mode_blocked(request):
+    """Return a redirect response if password reset is disabled in demo mode."""
+    if getattr(settings, 'DEMO_MODE', False):
+        messages.error(request, _('Password reset is disabled in demo mode.'))
+        return redirect('login')
+    return None
+
+
+def _clear_reset_session(request):
+    """Remove all password-reset state keys from the session."""
+    for key in _RESET_SESSION_KEYS:
+        request.session.pop(key, None)
+
+
+def _generic_request_sent_message(request):
+    messages.info(
+        request,
+        _('If an account with that email or username exists, a verification code has been sent.')
+    )
 
 
 @csrf_protect
@@ -50,52 +80,52 @@ def password_reset_request(request):
     """
     Step 1: User enters their username or email to request password reset.
     """
-    # Block password reset in demo mode
-    from django.conf import settings
-    if getattr(settings, 'DEMO_MODE', False):
-        messages.error(request, _('Password reset is disabled in demo mode.'))
-        return redirect('login')
+    blocked = _demo_mode_blocked(request)
+    if blocked:
+        return blocked
 
-    # Check if email is configured
     if not is_email_configured():
         messages.error(request, _('Password reset is not available. Email system is not configured.'))
         return redirect('login')
 
     if request.method == 'POST':
-        username_or_email = request.POST.get('username_or_email', '').strip()
+        allowed, _retry_after = consume_rate_limit(
+            'pw_reset_req', get_client_ip(request), max_attempts=10, window_seconds=900
+        )
+        if not allowed:
+            messages.error(request, _('Too many password reset requests. Please try again later.'))
+            return render(request, 'finances/password_reset_request.html', status=429)
 
+        username_or_email = request.POST.get('username_or_email', '').strip()
         if not username_or_email:
             messages.error(request, _('Please enter your username or email.'))
             return render(request, 'finances/password_reset_request.html')
 
-        # Try to find user by username or email
-        user = None
-        try:
-            user = User.objects.get(username=username_or_email)
-        except User.DoesNotExist:
-            try:
-                user = User.objects.get(email=username_or_email)
-            except User.DoesNotExist:
-                pass
+        _clear_reset_session(request)
 
-        if not user:
-            # Don't reveal if user exists or not (security)
-            messages.info(request, _('If an account exists with that information, a verification code has been sent to the registered email address.'))
-            return render(request, 'finances/password_reset_request.html')
+        # Look up by email first (login is email-based), falling back to username
+        user = (
+            User.objects.filter(email__iexact=username_or_email).first()
+            or User.objects.filter(username=username_or_email).first()
+        )
+        is_admin = bool(
+            user and FamilyMember.objects.filter(user=user, role='ADMIN').exists()
+        )
 
-        if not user.email:
-            messages.error(request, _('This account does not have an email address registered. Please contact an administrator.'))
-            return render(request, 'finances/password_reset_request.html')
+        # Do not disclose whether the account exists, has an email, or is an admin
+        if not user or not user.email or is_admin:
+            request.session['password_reset_pending'] = True
+            _generic_request_sent_message(request)
+            return redirect('password_reset_verify')
 
-        # Generate reset code
-        code = generate_reset_code(getattr(settings, 'PASSWORD_RESET_CODE_LENGTH', 5))
-        timeout = getattr(settings, 'PASSWORD_RESET_TIMEOUT', 3600)  # Default 1 hour
+        code_length = max(6, int(getattr(settings, 'PASSWORD_RESET_CODE_LENGTH', 6)))
+        code = generate_reset_code(code_length)
+        timeout = getattr(settings, 'PASSWORD_RESET_TIMEOUT', 3600)
         expires_at = timezone.now() + timedelta(seconds=timeout)
 
         # Invalidate any previous unused codes for this user
         PasswordResetCode.objects.filter(user=user, is_used=False).update(is_used=True)
 
-        # Create new reset code
         reset_code = PasswordResetCode.objects.create(
             user=user,
             code=code,
@@ -103,7 +133,6 @@ def password_reset_request(request):
             ip_address=get_client_ip(request)
         )
 
-        # Send email
         try:
             subject = 'SweetMoney - Password Reset Verification Code'
             message = f'''Hello {user.username},
@@ -128,16 +157,20 @@ SweetMoney Team
                 fail_silently=False,
             )
 
-            # Store user ID in session for next step
             request.session['password_reset_user_id'] = user.id
             request.session['password_reset_code_id'] = reset_code.id
+            request.session['password_reset_pending'] = True
 
-            messages.success(request, _('A verification code has been sent to your email address.'))
+            _generic_request_sent_message(request)
             return redirect('password_reset_verify')
 
         except Exception as e:
-            messages.error(request, _('Failed to send email. Please try again later or contact an administrator. Error: %(error)s') % {'error': str(e)})
+            logger.exception("[PASSWORD_RESET] Failed to send reset email: %s", e)
             reset_code.delete()
+            if settings.DEBUG:
+                messages.error(request, _('Failed to send email. Please try again later or contact an administrator. Error: %(error)s') % {'error': str(e)})
+            else:
+                messages.error(request, _('Failed to send email. Please try again later or contact an administrator.'))
             return render(request, 'finances/password_reset_request.html')
 
     return render(request, 'finances/password_reset_request.html')
@@ -149,61 +182,82 @@ def password_reset_verify(request):
     """
     Step 2: User enters the verification code sent to their email.
     """
+    blocked = _demo_mode_blocked(request)
+    if blocked:
+        return blocked
+
     if not is_email_configured():
         messages.error(request, _('Password reset is not available.'))
         return redirect('login')
 
-    # Check if user has a pending reset request
     user_id = request.session.get('password_reset_user_id')
     code_id = request.session.get('password_reset_code_id')
+    is_pending = bool(request.session.get('password_reset_pending'))
 
-    if not user_id or not code_id:
+    if not is_pending and (not user_id or not code_id):
         messages.error(request, _('No password reset request found. Please start the process again.'))
         return redirect('password_reset_request')
 
-    try:
-        user = User.objects.get(id=user_id)
-        reset_code = PasswordResetCode.objects.get(id=code_id, user=user)
-    except (User.DoesNotExist, PasswordResetCode.DoesNotExist):
-        # Clear session
-        request.session.pop('password_reset_user_id', None)
-        request.session.pop('password_reset_code_id', None)
-        messages.error(request, _('Invalid reset request. Please start again.'))
-        return redirect('password_reset_request')
+    user = None
+    reset_code = None
+    if user_id and code_id:
+        user = User.objects.filter(id=user_id).first()
+        if user:
+            reset_code = PasswordResetCode.objects.filter(id=code_id, user=user, is_used=False).first()
 
     if request.method == 'POST':
-        entered_code = request.POST.get('code', '').strip()
+        client_ip = get_client_ip(request)
+        limited, _retry_after = is_rate_limited(
+            'pw_reset_verify', client_ip, max_attempts=15, window_seconds=900
+        )
+        if limited:
+            messages.error(request, _('Too many invalid attempts. Please try again later.'))
+            return render(request, 'finances/password_reset_verify.html', status=429)
 
+        entered_code = request.POST.get('code', '').strip()
         if not entered_code:
             messages.error(request, _('Please enter the verification code.'))
             return render(request, 'finances/password_reset_verify.html')
 
-        # Check if code is valid
-        if not reset_code.is_valid():
-            messages.error(request, _('This verification code has expired or been used. Please request a new one.'))
-            # Clear session
-            request.session.pop('password_reset_user_id', None)
-            request.session.pop('password_reset_code_id', None)
-            return redirect('password_reset_request')
-
-        # Check if code matches
-        if entered_code != reset_code.code:
+        if not user or not reset_code:
+            record_failed_attempt('pw_reset_verify', client_ip, window_seconds=900)
             messages.error(request, _('Invalid verification code. Please try again.'))
             return render(request, 'finances/password_reset_verify.html')
 
-        # Code is valid, proceed to password reset
+        if not reset_code.is_valid():
+            _clear_reset_session(request)
+            messages.error(request, _('This verification code has expired or been used. Please request a new one.'))
+            return redirect('password_reset_request')
+
+        if not hmac.compare_digest(entered_code, reset_code.code):
+            record_failed_attempt('pw_reset_verify', client_ip, window_seconds=900)
+            attempts = record_failed_attempt('pw_reset_code', str(reset_code.id), window_seconds=900)
+            if attempts >= MAX_RESET_VERIFY_ATTEMPTS:
+                reset_code.is_used = True
+                reset_code.save(update_fields=['is_used'])
+                _clear_reset_session(request)
+                messages.error(request, _('Too many invalid attempts. Please request a new verification code.'))
+                return redirect('password_reset_request')
+            messages.error(request, _('Invalid verification code. Please try again.'))
+            return render(request, 'finances/password_reset_verify.html')
+
+        clear_rate_limit('pw_reset_code', str(reset_code.id))
+        request.session['password_reset_verified'] = True
+        request.session['password_reset_verified_code_id'] = reset_code.id
         messages.success(request, _('Code verified! You can now set your new password.'))
         return redirect('password_reset_confirm')
 
-    # Calculate remaining time
-    remaining_seconds = max(0, int((reset_code.expires_at - timezone.now()).total_seconds()))
-    remaining_minutes = remaining_seconds // 60
+    remaining_minutes = 60
+    masked_email = '***'
+    if reset_code and user and user.email and '@' in user.email:
+        remaining_seconds = max(0, int((reset_code.expires_at - timezone.now()).total_seconds()))
+        remaining_minutes = remaining_seconds // 60
+        masked_email = user.email[:3] + '***' + user.email[user.email.index('@'):]
 
     context = {
         'remaining_minutes': remaining_minutes,
-        'user_email': user.email[:3] + '***' + user.email[user.email.index('@'):] if '@' in user.email else '***'
+        'user_email': masked_email,
     }
-
     return render(request, 'finances/password_reset_verify.html', context)
 
 
@@ -213,63 +267,57 @@ def password_reset_confirm(request):
     """
     Step 3: User sets their new password after verification.
     """
+    blocked = _demo_mode_blocked(request)
+    if blocked:
+        return blocked
+
     if not is_email_configured():
         messages.error(request, _('Password reset is not available.'))
         return redirect('login')
 
-    # Check if user has verified the code
     user_id = request.session.get('password_reset_user_id')
     code_id = request.session.get('password_reset_code_id')
+    is_verified = request.session.get('password_reset_verified') is True
+    verified_code_id = request.session.get('password_reset_verified_code_id')
 
-    if not user_id or not code_id:
-        messages.error(request, _('No verified reset request found. Please start the process again.'))
+    if not user_id or not code_id or not is_verified or verified_code_id != code_id:
+        _clear_reset_session(request)
+        messages.error(request, _('Please verify your reset code first.'))
         return redirect('password_reset_request')
 
-    try:
-        user = User.objects.get(id=user_id)
-        reset_code = PasswordResetCode.objects.get(id=code_id, user=user)
-    except (User.DoesNotExist, PasswordResetCode.DoesNotExist):
-        # Clear session
-        request.session.pop('password_reset_user_id', None)
-        request.session.pop('password_reset_code_id', None)
+    user = User.objects.filter(id=user_id).first()
+    reset_code = PasswordResetCode.objects.filter(id=code_id, user_id=user_id, is_used=False).first()
+    if not user or not reset_code:
+        _clear_reset_session(request)
         messages.error(request, _('Invalid reset request. Please start again.'))
         return redirect('password_reset_request')
 
-    # Check if code is still valid
     if not reset_code.is_valid():
+        _clear_reset_session(request)
         messages.error(request, _('Your verification code has expired. Please request a new one.'))
-        # Clear session
-        request.session.pop('password_reset_user_id', None)
-        request.session.pop('password_reset_code_id', None)
         return redirect('password_reset_request')
 
     if request.method == 'POST':
         new_password = request.POST.get('new_password', '')
         confirm_password = request.POST.get('confirm_password', '')
 
-        # Validate passwords
         if not new_password or not confirm_password:
             messages.error(request, _('Please fill in both password fields.'))
-            return render(request, 'finances/password_reset_confirm.html')
+            return render(request, 'finances/password_reset_confirm.html', {'username': user.username})
 
         if new_password != confirm_password:
             messages.error(request, _('Passwords do not match.'))
-            return render(request, 'finances/password_reset_confirm.html')
+            return render(request, 'finances/password_reset_confirm.html', {'username': user.username})
 
         if len(new_password) < 8:
             messages.error(request, _('Password must be at least 8 characters long.'))
-            return render(request, 'finances/password_reset_confirm.html')
+            return render(request, 'finances/password_reset_confirm.html', {'username': user.username})
 
-        # Set new password
         user.set_password(new_password)
         user.save()
 
-        # Mark code as used
         reset_code.mark_as_used(get_client_ip(request))
-
-        # Clear session
-        request.session.pop('password_reset_user_id', None)
-        request.session.pop('password_reset_code_id', None)
+        _clear_reset_session(request)
 
         messages.success(request, _('Your password has been successfully reset! You can now log in with your new password.'))
         return redirect('login')
@@ -282,31 +330,42 @@ def password_reset_resend_code(request):
     """
     Resend verification code to user's email.
     """
+    blocked = _demo_mode_blocked(request)
+    if blocked:
+        return blocked
+
     if not is_email_configured():
         messages.error(request, _('Password reset is not available.'))
         return redirect('login')
 
-    user_id = request.session.get('password_reset_user_id')
+    allowed, _retry_after = consume_rate_limit(
+        'pw_reset_resend', get_client_ip(request), max_attempts=5, window_seconds=900
+    )
+    if not allowed:
+        messages.error(request, _('Too many resend requests. Please try again later.'))
+        return redirect('password_reset_verify')
 
+    user_id = request.session.get('password_reset_user_id')
     if not user_id:
+        if request.session.get('password_reset_pending'):
+            _generic_request_sent_message(request)
+            return redirect('password_reset_verify')
         messages.error(request, _('No password reset request found.'))
         return redirect('password_reset_request')
 
-    try:
-        user = User.objects.get(id=user_id)
-    except User.DoesNotExist:
-        messages.error(request, _('User not found.'))
+    user = User.objects.filter(id=user_id).first()
+    if not user or not user.email:
+        _clear_reset_session(request)
+        messages.error(request, _('Invalid reset request. Please start again.'))
         return redirect('password_reset_request')
 
-    # Generate new code
-    code = generate_reset_code(getattr(settings, 'PASSWORD_RESET_CODE_LENGTH', 5))
+    code_length = max(6, int(getattr(settings, 'PASSWORD_RESET_CODE_LENGTH', 6)))
+    code = generate_reset_code(code_length)
     timeout = getattr(settings, 'PASSWORD_RESET_TIMEOUT', 3600)
     expires_at = timezone.now() + timedelta(seconds=timeout)
 
-    # Invalidate previous codes
     PasswordResetCode.objects.filter(user=user, is_used=False).update(is_used=True)
 
-    # Create new code
     reset_code = PasswordResetCode.objects.create(
         user=user,
         code=code,
@@ -314,7 +373,6 @@ def password_reset_resend_code(request):
         ip_address=get_client_ip(request)
     )
 
-    # Send email
     try:
         subject = 'SweetMoney - Password Reset Verification Code (Resent)'
         message = f'''Hello {user.username},
@@ -339,13 +397,18 @@ SweetMoney Team
             fail_silently=False,
         )
 
-        # Update session with new code ID
         request.session['password_reset_code_id'] = reset_code.id
+        request.session['password_reset_verified'] = False
+        request.session.pop('password_reset_verified_code_id', None)
 
         messages.success(request, _('A new verification code has been sent to your email.'))
         return redirect('password_reset_verify')
 
     except Exception as e:
-        messages.error(request, _('Failed to send email. Please try again later. Error: %(error)s') % {'error': str(e)})
+        logger.exception("[PASSWORD_RESET] Failed to resend reset email: %s", e)
         reset_code.delete()
+        if settings.DEBUG:
+            messages.error(request, _('Failed to send email. Please try again later. Error: %(error)s') % {'error': str(e)})
+        else:
+            messages.error(request, _('Failed to send email. Please try again later.'))
         return redirect('password_reset_verify')

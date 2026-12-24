@@ -56,21 +56,24 @@ def display_name(user):
     return user.username
 
 
-def get_users_missing_email():
+def get_users_missing_email(family_id=None):
     """
     Return FamilyMember objects (non-ADMIN) whose user has no email set.
-    Used by the post-update 'assign emails' corrective step.
+    Used by the post-update 'assign emails' corrective step; ``family_id``
+    limits the result to the members of a single family.
     """
     from django.db.models import Q
     from .models import FamilyMember
 
-    return list(
+    qs = (
         FamilyMember.objects
         .exclude(role='ADMIN')
         .select_related('user', 'family')
         .filter(Q(user__email__isnull=True) | Q(user__email=''))
-        .order_by('family__id', 'user__username')
     )
+    if family_id is not None:
+        qs = qs.filter(family_id=family_id)
+    return list(qs.order_by('family__id', 'user__username'))
 
 
 def email_taken_by_non_admin(email, exclude_user_id=None):

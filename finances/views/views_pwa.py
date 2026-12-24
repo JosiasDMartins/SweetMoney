@@ -11,6 +11,7 @@ from django.conf import settings
 from django.template.loader import render_to_string
 from finances.middleware import get_cached_db_version
 from finances.context_processors import VERSION as APP_VERSION
+import hashlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -120,20 +121,22 @@ def service_worker(request):
             logger.debug(f"[SERVICE_WORKER] Cannot access database version, using APP_VERSION: {APP_VERSION}")
             db_version = APP_VERSION
 
-    # Support conditional GET (304 Not Modified) when version hasn't changed
-    etag = f'W/"sw-{db_version}"'
+    # Render service worker template with dynamic version
+    sw_content = render_to_string('finances/serviceworker.js', {
+        'cache_version': db_version.replace('.', '_'),  # e.g., "1_4_2" for cache name
+        'db_version': db_version,
+        'app_version': APP_VERSION,
+    })
+
+    # Hash rendered SW content into ETag so code or APP_VERSION changes always invalidate stale SWs
+    sw_hash = hashlib.sha256(sw_content.encode('utf-8')).hexdigest()[:12]
+    etag = f'W/"sw-{db_version}-{sw_hash}"'
     if request.META.get('HTTP_IF_NONE_MATCH') == etag:
         response = HttpResponseNotModified()
         response['ETag'] = etag
         response['Cache-Control'] = 'no-cache, must-revalidate'
         response['Service-Worker-Allowed'] = '/'
         return response
-
-    # Render service worker template with dynamic version
-    sw_content = render_to_string('finances/serviceworker.js', {
-        'cache_version': db_version.replace('.', '_'),  # e.g., "1_4_2" for cache name
-        'db_version': db_version
-    })
 
     response = HttpResponse(
         sw_content,

@@ -55,13 +55,24 @@ from .views_utils import (
 )
 
 
-def build_credit_cards_context(family, start_date, member_role, currency=None, pool_cache=None, cycle_start=None):
+def build_credit_cards_context(
+    family, start_date, member_role, currency=None,
+    pool_cache=None, cycle_start=None,
+    copies_map=None, payments_map=None, next_period_start=None,
+):
     """Builds the Credit Cards box data for the dashboard (cards + bill totals)."""
+    from django.core.cache import cache
     from ..models import FlowGroup
     from ..utils.credit_card_utils import (
         _card_currency_code, _get_cycle_pool_transactions,
         build_card_cycle_context, get_card_bill_total, get_card_cycle_start,
-        get_card_next_bill_total, is_card_bill_overdue,
+        get_card_next_bill_total, get_next_period_start_for_card,
+        is_card_bill_overdue,
+    )
+    from ..utils.metrics_cache import (
+        METRICS_CACHE_TTL,
+        get_family_cache_version,
+        is_metrics_cache_enabled,
     )
 
     if cycle_start is None:
@@ -74,12 +85,28 @@ def build_credit_cards_context(family, start_date, member_role, currency=None, p
             'card_mode': 'legacy',
         }
 
+    cache_key = None
+    if is_metrics_cache_enabled():
+        ver = get_family_cache_version(family.id)
+        if ver is not None:
+            today_iso = timezone.localdate().isoformat()
+            cache_key = (
+                f'sm:cc_ctx:{family.id}:v{ver}:{start_date.isoformat()}:'
+                f'{member_role}:{currency or ""}:{today_iso}'
+            )
+            try:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return cached
+            except Exception:
+                pass
+
     cards_qs = FlowGroup.objects.filter(
         family=family,
         period_start_date=start_date,
         is_credit_card=True,
         linked_card__isnull=True
-    ).select_related('linked_card').annotate(
+    ).select_related('linked_card', 'family', 'family__configuration').annotate(
         linked_count=Count('linked_groups')
     ).order_by('order', 'name')
 
@@ -87,25 +114,32 @@ def build_credit_cards_context(family, start_date, member_role, currency=None, p
         from ..utils.currency_utils import flowgroup_currency_q
         cards_qs = cards_qs.filter(flowgroup_currency_q(family, currency))
 
+    cards_list = list(cards_qs)
     can_manage = member_role in ['ADMIN', 'PARENT']
     cards_data = []
-    # Count pending Amazon queue items per card identity in one query (v1.9.0)
-    from ..models import AmazonSyncItem
     amazon_pending_map = {}
-    queue_statuses = ('PENDING_LAST_CLOSED', 'CONFLICT_DUPLICATE', 'CONFLICT_CURRENCY', 'CONFLICT_REFUND')
-    for row in (
-        AmazonSyncItem.objects.filter(family=family, status__in=queue_statuses)
-        .values('target_card_name', 'target_card_currency')
-        .annotate(cnt=Count('id'))
-    ):
-        amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
+    if cards_list:
+        # Count pending Amazon queue items per card identity in one query (v1.9.0)
+        from ..models import AmazonSyncItem
+        queue_statuses = ('PENDING_LAST_CLOSED', 'CONFLICT_DUPLICATE', 'CONFLICT_CURRENCY', 'CONFLICT_REFUND')
+        for row in (
+            AmazonSyncItem.objects.filter(family=family, status__in=queue_statuses)
+            .values('target_card_name', 'target_card_currency')
+            .annotate(cnt=Count('id'))
+        ):
+            amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
+
+        if next_period_start is None:
+            next_period_start = get_next_period_start_for_card(family, start_date)
 
     shared_pool_cache = pool_cache if pool_cache is not None else {}
 
-    for card in cards_qs:
+    for card in cards_list:
         card_key = (card.name, _card_currency_code(card))
         if card_key not in shared_pool_cache:
-            shared_pool_cache[card_key] = _get_cycle_pool_transactions(card, cycle_start=cycle_start)
+            shared_pool_cache[card_key] = _get_cycle_pool_transactions(
+                card, cycle_start=cycle_start, copies_map=copies_map
+            )
         pool_txs = shared_pool_cache[card_key]
         bill_total = get_card_bill_total(
             card, start_date, pool_txs=pool_txs, cycle_start=cycle_start
@@ -123,7 +157,8 @@ def build_credit_cards_context(family, start_date, member_role, currency=None, p
             'order': card.order,
             'bill_total': bill_total,
             'next_bill_total': get_card_next_bill_total(
-                card, start_date, pool_txs=pool_txs, cycle_start=cycle_start
+                card, start_date, pool_txs=pool_txs, cycle_start=cycle_start,
+                copies_map=copies_map, next_period_start=next_period_start,
             ),
             'bill_overdue': is_card_bill_overdue(card, start_date),
             'over_budget': False,
@@ -133,16 +168,23 @@ def build_credit_cards_context(family, start_date, member_role, currency=None, p
         }
         card_entry.update(
             build_card_cycle_context(
-                card, family, start_date, pool_txs=pool_txs, cycle_start=cycle_start
+                card, family, start_date, pool_txs=pool_txs, cycle_start=cycle_start,
+                copies_map=copies_map, payments_map=payments_map,
             )
         )
         cards_data.append(card_entry)
 
-    return {
+    result = {
         'cards': [c for c in cards_data if c['can_access']] if not can_manage else cards_data,
         'can_manage': can_manage,
         'card_mode': card_mode,
     }
+    if cache_key is not None:
+        try:
+            cache.set(cache_key, result, METRICS_CACHE_TTL)
+        except Exception:
+            pass
+    return result
 
 
 @login_required
@@ -156,14 +198,19 @@ def dashboard_view(request):
         return render(request, 'finances/setup.html') 
 
     query_period = request.GET.get('period')
-    start_date, end_date, current_period_label = get_current_period_dates(family, query_period)
+    available_periods = get_available_periods(family)
+    start_date, end_date, current_period_label = get_current_period_dates(
+        family, query_period, periods_list=available_periods
+    )
 
-    from ..utils.currency_utils import resolve_view_currency
+    from ..utils.currency_utils import ensure_period_exists_cached, resolve_view_currency
     active_currency = resolve_view_currency(request, family, query_period)
     request._resolved_view_currency = ((query_period, family.id), active_currency)
     config = getattr(family, 'configuration', None)
     if config:
-        ensure_period_exists(family, start_date, end_date, config.period_type)
+        ensure_period_exists_cached(family, start_date, end_date, config.period_type)
+        if not any(p['start_date'] == start_date for p in available_periods):
+            available_periods = get_available_periods(family)
 
     # Ensure recurring FlowGroups and fixed transactions are created for this period
     from ..recurring_utils import ensure_recurring_data_for_period
@@ -295,11 +342,42 @@ def dashboard_view(request):
 
     expense_groups = accessible_expense_list + display_only_expense_list
 
-    # Share a single cycle_start and credit card pool cache across every dashboard calculation
-    # (prevents 4x redundant historical credit-card scans per page load).
-    from ..utils.credit_card_utils import get_card_cycle_start
+    # Share a single cycle_start, preloaded card copies/payments, and credit card pool cache
+    # across every dashboard calculation (eliminates redundant historical scans per page load).
+    from django.core.cache import cache as _django_cache
+    from ..utils.credit_card_utils import (
+        get_card_cycle_start,
+        get_card_expense_totals_cache_key,
+        preload_family_card_data,
+    )
+    from ..utils.metrics_cache import get_family_cache_version, is_metrics_cache_enabled
+    from datetime import timedelta as _td
     cycle_start = get_card_cycle_start(family)
     card_pool_cache = {}
+
+    need_card_preload = True
+    if is_metrics_cache_enabled():
+        _ver = get_family_cache_version(family.id)
+        if _ver is not None:
+            _exp_key = get_card_expense_totals_cache_key(
+                family.id, _ver, start_date, end_date, active_currency
+            )
+            _ctx_key = (
+                f'sm:cc_ctx:{family.id}:v{_ver}:{start_date.isoformat()}:'
+                f'{member_role_for_period}:{active_currency or ""}:{timezone.localdate().isoformat()}'
+            )
+            try:
+                if _django_cache.get(_exp_key) is not None and _django_cache.get(_ctx_key) is not None:
+                    need_card_preload = False
+            except Exception:
+                pass
+
+    if need_card_preload:
+        copies_map, payments_map = preload_family_card_data(
+            family, currency=active_currency, cycle_start=cycle_start
+        )
+    else:
+        copies_map, payments_map = None, None
 
     # Always reuse already-fetched expense groups: in Cycle Mode, get_balance_summary
     # ignores is_credit_card groups anyway and adds expected/paid card totals separately.
@@ -311,6 +389,8 @@ def dashboard_view(request):
         member_role_for_period=member_role_for_period,
         card_pool_cache=card_pool_cache,
         cycle_start=cycle_start,
+        copies_map=copies_map,
+        payments_map=payments_map,
     )
 
     summary_totals = balance_data['summary_totals']
@@ -337,8 +417,10 @@ def dashboard_view(request):
         child_can_create_groups = child_manual_income_total > Decimal('0.00')
 
     # Trend chart should always be based on actual current period (today), not selected period
-    actual_current_start, _, _ = get_current_period_dates(family, None)
-    available_periods = get_available_periods(family)
+    actual_current_start, _, _ = get_current_period_dates(family, None, periods_list=available_periods)
+    next_period_start, _, _ = get_current_period_dates(
+        family, (end_date + _td(days=1)).isoformat(), periods_list=available_periods
+    )
     periods_history = get_periods_history(
         family, actual_current_start, currency=active_currency,
         available_periods=available_periods,
@@ -353,6 +435,8 @@ def dashboard_view(request):
     credit_cards_data = build_credit_cards_context(
         family, start_date, member_role_for_period, currency=active_currency,
         pool_cache=card_pool_cache, cycle_start=cycle_start,
+        copies_map=copies_map, payments_map=payments_map,
+        next_period_start=next_period_start,
     )
 
     # Server-render highest expense for instant initial Dashboard paint (no $ 0.00 flash)
@@ -394,7 +478,7 @@ def dashboard_view(request):
 @login_required
 def configuration_view(request):
     """View for family settings."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
 
     try:
         member = FamilyMember.objects.select_related('family', 'family__configuration').get(user=request.user)
@@ -428,7 +512,8 @@ def configuration_view(request):
     
     config_obj = getattr(family, 'configuration', None)
     if config_obj:
-        ensure_period_exists(family, start_date, end_date, config_obj.period_type)
+        from ..utils.currency_utils import ensure_period_exists_cached
+        ensure_period_exists_cached(family, start_date, end_date, config_obj.period_type)
     
     current_start, _unused1, _unused2 = get_current_period_dates(family, None)
     is_current_period = (start_date == current_start)
@@ -756,8 +841,12 @@ def configuration_view(request):
 @login_required
 def bank_reconciliation_view(request):
     """View of bank reconciliation."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
+        return redirect('dashboard')
+
+    if current_member.role == 'CHILD':
+        messages.error(request, _('You do not have permission to access Bank Reconciliation.'))
         return redirect('dashboard')
 
     # Get tolerance configuration
@@ -921,7 +1010,7 @@ def bank_reconciliation_view(request):
 @login_required
 def create_flow_group_view(request):
     """View to create a new FlowGroup."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -1025,6 +1114,15 @@ def create_flow_group_view(request):
                     return render(request, 'finances/FlowGroup.html', build_form_context(form))
                 
                 flow_group.is_shared = True
+                flow_group.is_credit_card = False
+                flow_group.is_investment = False
+                flow_group.is_amazon = False
+                flow_group.is_kids_group = False
+                flow_group.linked_card = None
+                flow_group.due_day = None
+                flow_group.card_last4 = ''
+                flow_group.card_brand = ''
+                flow_group.is_recurring = False
             
             if flow_group.is_kids_group:
                 flow_group.is_shared = True
@@ -1035,7 +1133,8 @@ def create_flow_group_view(request):
 
             config = getattr(family, 'configuration', None)
             if config:
-                ensure_period_exists(family, start_date, end_date, config.period_type)
+                from ..utils.currency_utils import ensure_period_exists_cached
+                ensure_period_exists_cached(family, start_date, end_date, config.period_type)
 
             if current_member.role == 'CHILD':
                 parents_admins = FamilyMember.objects.filter(family=family, role__in=['ADMIN', 'PARENT'])
@@ -1078,11 +1177,19 @@ def create_flow_group_view(request):
 @login_required
 def edit_flow_group_view(request, group_id):
     """View to edit an existing FlowGroup."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
-    group = get_object_or_404(FlowGroup, id=group_id, family=family)
+    group = get_object_or_404(
+        FlowGroup.objects.select_related(
+            'owner', 'family', 'family__configuration', 'linked_card'
+        ).prefetch_related(
+            'assigned_members__user', 'assigned_children__user'
+        ),
+        id=group_id,
+        family=family,
+    )
 
     if not can_access_flow_group(group, current_member):
         messages.error(request, _("You don't have permission to access this group."))
@@ -1202,7 +1309,18 @@ def edit_flow_group_view(request, group_id):
             group_currency = flow_group.currency or get_period_currency(family, start_date)
             if not flow_group.currency:
                 flow_group.currency = group_currency
-            if is_card_view:
+            if current_member.role == 'CHILD':
+                flow_group.is_credit_card = False
+                flow_group.is_investment = False
+                flow_group.is_amazon = False
+                flow_group.is_kids_group = False
+                flow_group.linked_card = None
+                flow_group.due_day = None
+                flow_group.card_last4 = ''
+                flow_group.card_brand = ''
+                flow_group.is_recurring = False
+                flow_group.budgeted_amount = group.budgeted_amount
+            elif is_card_view:
                 flow_group.budgeted_amount = Money(Decimal('0.00'), group_currency)
             else:
                 budget_decimal = form.cleaned_data.get('budgeted_amount')
@@ -1523,7 +1641,7 @@ def add_member_view(request):
         redirect_url = f"/settings/?period={query_period}" if query_period else "/settings/"
         return redirect(redirect_url)
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         messages.error(request, _('User is not associated with a family.'))
         return redirect('configuration')
@@ -1584,7 +1702,7 @@ def edit_member_view(request, member_id):
     """View (POST-redirect) to edit a member."""
     from ..permissions import can_edit_user, can_change_password
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -1697,7 +1815,7 @@ def remove_member_view(request, member_id):
         redirect_url = f"/settings/?period={query_period}" if query_period else "/settings/"
         return redirect(redirect_url)
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     if not family:
         messages.error(request, _('User is not associated with a family.'))
         return redirect('configuration')
@@ -1752,7 +1870,7 @@ def investments_view(request):
     """Investments screen: global grid (all currencies) plus one summary-card
     pair per currency that has investments (active silo first, v1.8.1).
     """
-    family, current_member, _unused2 = get_family_context(request.user)
+    family, current_member, _unused2 = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -1839,7 +1957,7 @@ def investments_view(request):
 @login_required
 def investment_detail_view(request, investment_id):
     """Investment detail: card data + full InvestmentEvent history (paged)."""
-    family, current_member, _unused2 = get_family_context(request.user)
+    family, current_member, _unused2 = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -1886,7 +2004,12 @@ def investment_detail_view(request, investment_id):
 @login_required
 def add_receipt_view(request):
     """Shortcut to add a recipe (redirects to the income group)."""
-    family, _unused1, _unused2 = get_family_context(request.user)
+    family, current_member, _unused2 = get_family_context(request.user, request=request)
+    if not family:
+        return redirect('dashboard')
+    if current_member.role == 'CHILD':
+        messages.error(request, _('You do not have permission to access family income.'))
+        return redirect('dashboard')
     query_period = request.GET.get('period')
     start_date, _unused1, _unused2 = get_current_period_dates(family, query_period)
     from ..utils.currency_utils import get_active_currency
@@ -1933,7 +2056,7 @@ def offline_view(request):
 @login_required
 def shop_lists_dashboard_view(request):
     """Dashboard showing all visible shopping lists."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -1961,16 +2084,15 @@ def shop_lists_dashboard_view(request):
         'currency_symbol': get_currency_symbol(currency),
         'is_child': current_member.role == 'CHILD',
     }
-    from django.utils import timezone
-    start_date = timezone.localdate()
-    context.update(get_base_template_context(family, None, start_date))
+    start_date, _unused_end, _unused_label = get_current_period_dates(family, request.GET.get('period'))
+    context.update(get_base_template_context(family, request.GET.get('period'), start_date))
     return render(request, 'finances/ShopListDashboard.html', context)
 
 
 @login_required
 def create_shop_list_view(request):
     """Create a new shopping list."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -2015,16 +2137,15 @@ def create_shop_list_view(request):
         'currency_symbol': get_currency_symbol(currency),
         'is_child': current_member.role == 'CHILD',
     }
-    from django.utils import timezone
-    start_date = timezone.localdate()
-    context.update(get_base_template_context(family, None, start_date))
+    start_date, _unused_end, _unused_label = get_current_period_dates(family, request.GET.get('period'))
+    context.update(get_base_template_context(family, request.GET.get('period'), start_date))
     return render(request, 'finances/ShopLists.html', context)
 
 
 @login_required
 def edit_shop_list_view(request, list_id):
     """Edit an existing shopping list."""
-    family, current_member, family_members = get_family_context(request.user)
+    family, current_member, family_members = get_family_context(request.user, request=request)
     if not family:
         return redirect('dashboard')
 
@@ -2090,9 +2211,8 @@ def edit_shop_list_view(request, list_id):
         'currency_symbol': get_currency_symbol(currency),
         'is_child': current_member.role == 'CHILD',
     }
-    from django.utils import timezone
-    start_date = timezone.localdate()
-    context.update(get_base_template_context(family, None, start_date))
+    start_date, _unused_end, _unused_label = get_current_period_dates(family, request.GET.get('period'))
+    context.update(get_base_template_context(family, request.GET.get('period'), start_date))
     return render(request, 'finances/ShopLists.html', context)
 
 
@@ -2101,7 +2221,7 @@ def whats_new_view(request):
     """Dedicated mobile-first What's New page showing release tutorials (v1.9.0)."""
     from ..whats_new_content import get_all_releases_for_user, get_latest_whats_new_version
 
-    family, current_member, _unused = get_family_context(request.user)
+    family, current_member, _unused = get_family_context(request.user, request=request)
     role = current_member.role if current_member else 'PARENT'
     all_releases = get_all_releases_for_user(role)
 
@@ -2116,6 +2236,6 @@ def whats_new_view(request):
         'current_member': current_member,
     }
     if family:
-        from django.utils import timezone
-        context.update(get_base_template_context(family, None, timezone.localdate()))
+        start_date, _unused_end, _unused_label = get_current_period_dates(family, request.GET.get('period'))
+        context.update(get_base_template_context(family, request.GET.get('period'), start_date))
     return render(request, 'finances/whats_new.html', context)

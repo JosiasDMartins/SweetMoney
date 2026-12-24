@@ -21,7 +21,7 @@ from ..models import Period, FlowGroup, Transaction
 logger = logging.getLogger(__name__)
 
 
-def get_current_period_dates(family, query_period=None):
+def get_current_period_dates(family, query_period=None, periods_list=None):
     """
     Determines the start and end dates of the financial period.
     If query_period is provided (format: YYYY-MM-DD), uses that date to calculate the period.
@@ -41,12 +41,21 @@ def get_current_period_dates(family, query_period=None):
     else:
         reference_date = timezone.localdate()
 
-    # Check if this date falls within a Period entry
-    period = Period.objects.filter(
-        family=family,
-        start_date__lte=reference_date,
-        end_date__gte=reference_date
-    ).first()
+    # Check if this date falls within a Period entry (reuse preloaded list if supplied)
+    period = None
+    if periods_list is not None:
+        for p in periods_list:
+            p_start = p['start_date'] if isinstance(p, dict) else p.start_date
+            p_end = p['end_date'] if isinstance(p, dict) else p.end_date
+            if p_start <= reference_date <= p_end:
+                period_label = f"{p_start.strftime('%b %d')} - {p_end.strftime('%b %d, %Y')}"
+                return p_start, p_end, period_label
+    else:
+        period = Period.objects.filter(
+            family=family,
+            start_date__lte=reference_date,
+            end_date__gte=reference_date
+        ).first()
 
     if period:
         # Return the period boundaries from Period table
@@ -430,10 +439,26 @@ def get_available_periods(family):
     Returns list of available periods for selection.
     Only shows periods that exist in the Period table.
     No automatic creation of retroactive periods.
+    Cached per-family version epoch in Redis when metrics cache is enabled.
     """
     config = getattr(family, 'configuration', None)
     if not config:
         return []
+
+    from django.core.cache import cache as django_cache
+    from .metrics_cache import METRICS_CACHE_TTL, get_family_cache_version, is_metrics_cache_enabled
+
+    cache_key = None
+    if is_metrics_cache_enabled():
+        ver = get_family_cache_version(family.id)
+        if ver is not None:
+            cache_key = f'sm:avail_periods:{family.id}:v{ver}'
+            try:
+                cached = django_cache.get(cache_key)
+                if cached is not None:
+                    return [dict(p) for p in cached]
+            except Exception:
+                pass
 
     today = timezone.localdate()
     periods = []
@@ -448,8 +473,10 @@ def get_available_periods(family):
         .distinct()
     )
 
-    # Get current period date range once
-    current_start, _current_end, _current_label = get_current_period_dates(family, None)
+    # Get current period date range once (reusing period_entries in memory)
+    current_start, _current_end, _current_label = get_current_period_dates(
+        family, None, periods_list=period_entries
+    )
 
     # Build list of available periods from Period table
     for period in period_entries:
@@ -470,6 +497,12 @@ def get_available_periods(family):
 
     # Sort by start_date descending (most recent first)
     periods.sort(key=lambda x: x['start_date'], reverse=True)
+
+    if cache_key:
+        try:
+            django_cache.set(cache_key, periods, METRICS_CACHE_TTL)
+        except Exception:
+            pass
 
     return periods
 

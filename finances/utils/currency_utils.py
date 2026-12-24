@@ -71,6 +71,46 @@ def ensure_period_exists(family, start_date, end_date, period_type):
     return period
 
 
+def ensure_period_exists_cached(family, start_date, end_date, period_type):
+    """Cached wrapper around ensure_period_exists() for fire-and-forget callers.
+
+    Returns False on a cache hit (0 DB queries; period already verified for this
+    family cache epoch) or True when ensure_period_exists() was executed.
+    """
+    from django.core.cache import cache
+    from .metrics_cache import (
+        METRICS_CACHE_TTL,
+        get_family_cache_version,
+        is_metrics_cache_enabled,
+    )
+
+    if not is_metrics_cache_enabled():
+        ensure_period_exists(family, start_date, end_date, period_type)
+        return True
+
+    ver = get_family_cache_version(family.id)
+    if ver is None:
+        ensure_period_exists(family, start_date, end_date, period_type)
+        return True
+
+    key = (
+        f'sm:period_ok:{family.id}:v{ver}:'
+        f'{start_date.isoformat()}:{end_date.isoformat()}:{period_type}'
+    )
+    try:
+        if cache.get(key):
+            return False
+    except Exception:
+        logger.debug("currency_utils: failed reading period_ok cache for family %s", family.id)
+
+    ensure_period_exists(family, start_date, end_date, period_type)
+    try:
+        cache.set(key, True, METRICS_CACHE_TTL)
+    except Exception:
+        logger.debug("currency_utils: failed setting period_ok cache for family %s", family.id)
+    return True
+
+
 def get_default_currency(family):
     """The family's default currency code (derived, never stored twice)."""
     config = getattr(family, 'configuration', None)
@@ -83,7 +123,26 @@ def get_family_currencies(family):
     The default (FamilyConfiguration.base_currency) is united with the
     FamilyCurrency rows, so it is always present exactly once.
     """
+    from django.core.cache import cache
+    from .metrics_cache import (
+        METRICS_CACHE_TTL,
+        get_family_cache_version,
+        is_metrics_cache_enabled,
+    )
+
     default = get_default_currency(family)
+    cache_key = None
+    if is_metrics_cache_enabled():
+        ver = get_family_cache_version(family.id)
+        if ver is not None:
+            cache_key = f'sm:fam_currencies:{family.id}:v{ver}:{default}'
+            try:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
+            except Exception:
+                logger.debug("currency_utils: failed reading currencies cache for family %s", family.id)
+
     codes = [default]
     secondary = (
         FamilyCurrency.objects
@@ -93,6 +152,12 @@ def get_family_currencies(family):
         .values_list('code', flat=True)
     )
     codes.extend(secondary)
+
+    if cache_key is not None:
+        try:
+            cache.set(cache_key, list(codes), METRICS_CACHE_TTL)
+        except Exception:
+            logger.debug("currency_utils: failed setting currencies cache for family %s", family.id)
     return codes
 
 

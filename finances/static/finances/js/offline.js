@@ -19,7 +19,7 @@
 
     // Check connection
     function checkConnection() {
-        fetch('/', { method: 'HEAD', cache: 'no-cache' })
+        fetch('/api/health-check/', { cache: 'no-store' })
             .then(response => {
                 if (response.ok) {
                     console.log('[Offline] Server is back online, redirecting...');

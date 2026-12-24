@@ -5,6 +5,7 @@ import hashlib
 import os
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -32,7 +33,13 @@ def _get_fernet():
             digest = hashlib.sha256(raw_key).digest()
             return Fernet(base64.urlsafe_b64encode(digest))
 
-    secret = str(settings.SECRET_KEY).encode('utf-8')
+    secret_str = str(settings.SECRET_KEY)
+    if secret_str.startswith('django-insecure-') and not getattr(settings, 'DEBUG', False):
+        raise ImproperlyConfigured(
+            "Refusing to derive Amazon encryption key from insecure default SECRET_KEY in production. "
+            "Set SWEETMONEY_ENCRYPTION_KEY or a non-default SECRET_KEY."
+        )
+    secret = secret_str.encode('utf-8')
     digest = hashlib.sha256(b'sweetmoney-amazon-v1:' + secret).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

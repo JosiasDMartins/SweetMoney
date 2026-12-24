@@ -8,6 +8,14 @@
 
     var config, i18n;
 
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'simulation_flow_group') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
     function boot() {
         config = document.getElementById('sim-group-config');
         if (!config) return;
@@ -391,7 +399,7 @@
             cb.addEventListener('change', function () { syncTypeCheckboxes(cb); });
         });
 
-        document.addEventListener('click', function (event) {
+        _onDoc('click', function (event) {
             var target = event.target.closest('[data-sim-action]');
             if (!target) return;
             var action = target.getAttribute('data-sim-action');
@@ -458,9 +466,24 @@
         });
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', boot);
-    } else {
-        boot();
+    if (window.SMPage) {
+        window.SMPage.register('simulation_flow_group', boot);
+    }
+
+    function _bootSimulationFlowGroup() {
+        if (window.SMPage && !window.SMPage.isRegistered('simulation_flow_group')) {
+            window.SMPage.register('simulation_flow_group', boot);
+        }
+        if (document.getElementById('sim-group-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('simulation_flow_group');
+            } else {
+                boot();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootSimulationFlowGroup);
     }
 })();

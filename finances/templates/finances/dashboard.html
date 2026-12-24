@@ -15,7 +15,7 @@
      data-decimal-separator="{{ decimal_separator }}"
      data-thousand-separator="{{ thousand_separator }}"
      data-currency-symbol="{{ currency_symbol }}"
-     data-periods-history='{{ periods_history_json|safe }}'
+     data-periods-history="{{ periods_history_json }}"
      data-income-commitment="{{ summary_totals.income_commitment|default:'0.0' }}"
      data-url-delete-item="{% url 'delete_flow_item_ajax' %}"
      data-url-save-item="{% url 'save_flow_item_ajax' %}"
@@ -601,9 +601,9 @@
 
 <script src="{% static 'finances/js/chart.umd.min.js' %}" defer></script>
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/dashboard.js' %}?v=20261223-002" defer></script>
-<script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261223-001" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261223-002" defer></script>
+<script src="{% static 'finances/js/dashboard.js' %}?v=20261224-003" defer></script>
+<script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261224-002" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261224-002" defer></script>
 
 <script type="application/json" id="credit-cards-i18n">
 {

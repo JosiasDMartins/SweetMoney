@@ -2701,6 +2701,18 @@ msgstr ""
 "Autentique-se com a senha do admin selecionado para autorizar as alterações "
 "desta tela de atualização."
 
+#: finances/templates/finances/post_update.html
+msgid "Admin Authorization"
+msgstr "Autorização do Admin"
+
+#: finances/templates/finances/post_update.html
+msgid ""
+"System updates and backup restores are admin tasks. Authenticate with an "
+"admin user to review and complete this update."
+msgstr ""
+"Atualizações do sistema e restauração de backup são tarefas do admin. "
+"Autentique-se com um usuário admin para revisar e concluir esta atualização."
+
 #: finances/templates/finances/post_update.html:177
 #, python-format
 msgid "Update to %(target_version)s completed successfully!"
@@ -4584,6 +4596,14 @@ msgstr "Etapas de atualização já aplicadas para esta versão."
 #: finances/views/views_post_update.py:196
 msgid "Select an admin user and enter its password."
 msgstr "Selecione um usuário admin e informe a senha."
+
+#: finances/views/views_post_update.py
+msgid ""
+"This family has nothing left to do in this update. Select an admin of a "
+"family with pending steps."
+msgstr ""
+"Esta família não tem mais nada a fazer nesta atualização. Selecione um admin "
+"de uma família com etapas pendentes."
 
 #: finances/views/views_post_update.py:201
 msgid "Too many attempts. Restart your browser and try again."

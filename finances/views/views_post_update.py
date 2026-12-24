@@ -6,25 +6,24 @@ OTA GitHub or backup restore) and locks the system until finalized.
 Flow:
 1. GET  /post-update/               - runs migrations + pending update scripts
                                       (once, retried on failure) and renders
-                                      the screen with corrective steps
-2. POST /post-update/identify/      - step "assign_emails" (stage 1): selects
-                                      an admin user from a dropdown and
-                                      authenticates with that admin's password
-3. POST /post-update/choose-admin/  - stage 2: chooses the single general
-                                      admin of the account (an existing admin
-                                      or a newly created one), sets its
+                                      the screen
+2. POST /post-update/identify/      - authorization gate: selects an admin
+                                      user from a dropdown and authenticates
+                                      with that admin's password
+3. POST /post-update/choose-admin/  - assign_emails stage: chooses the single
+                                      general admin of the family (an existing
+                                      admin or a newly created one), sets its
                                       password and demotes every other admin
-                                      to PARENT
+                                      of that family to PARENT
 4. GET  /post-update/step-data/     - stage payloads for the current stage
-5. POST /post-update/save-emails/   - stage 3: saves emails for all non-admin
-                                      users, re-validating (loop until every
-                                      non-admin user of every family has a
-                                      unique email)
+5. POST /post-update/save-emails/   - saves emails for the non-admin users
+                                      of the identified family
 6. POST /post-update/finalize/      - writes SystemVersion = VERSION and
                                       unlocks the system
 
-The screen works without login because users may be unable to log in
-(login is strictly by email and emails may be missing at this point).
+Updating and restoring are admin duties: every action below (retry, card
+boundary, emails, finalize) requires an admin identification on this screen
+or an authenticated ADMIN/PARENT session, and is scoped to that family.
 """
 
 from datetime import date
@@ -34,7 +33,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction as db_transaction
-from django.http import JsonResponse, HttpResponseRedirect
+from django.http import HttpResponseForbidden, JsonResponse, HttpResponseRedirect
 from django.shortcuts import render, redirect
 from django.urls import reverse
 from django.utils.translation import gettext as _
@@ -43,7 +42,13 @@ from django.views.decorators.http import require_GET, require_POST
 from ..context_processors import VERSION
 from ..models import Family, FamilyConfiguration, FamilyMember, SystemVersion, UpdatePhaseState
 from ..post_update_steps import get_pending_steps
-from ..utils_user import build_admin_username, email_taken_by_non_admin
+from ..utils.rate_limit import (
+    clear_rate_limit,
+    get_client_ip,
+    is_rate_limited,
+    record_failed_attempt,
+)
+from ..utils_user import build_admin_username, email_taken_by_non_admin, get_users_missing_email
 from .views_updater import (
     execute_update_script,
     get_available_update_scripts,
@@ -53,9 +58,127 @@ from .views_updater import (
 
 MAX_PASSWORD_ATTEMPTS = 5
 
+# Session keys granted by the identify step; they belong to a single family
+IDENTIFICATION_SESSION_KEYS = (
+    'post_update_authed',
+    'post_update_admin_family_id',
+    'post_update_family_id',
+)
+
 
 def _redirect_to_post_update():
     return HttpResponseRedirect(reverse('post_update'))
+
+
+def _is_ajax_request(request):
+    return (
+        request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+        or request.content_type == 'application/json'
+    )
+
+
+def _require_update_in_progress(request):
+    """Block all post-update endpoints once DB version matches code version."""
+    if get_db_version() == VERSION:
+        msg = _('No update in progress.')
+        if _is_ajax_request(request) or request.path.endswith(('/step-data/', '/identify/', '/choose-admin/', '/save-emails/', '/save-card-cycle/')):
+            return _json_error(msg, status=403)
+        return HttpResponseForbidden(msg)
+    return None
+
+
+def _is_authorized_for_post_update(request):
+    """Return (authorized: bool, member: FamilyMember | None).
+
+    Allows either a post-update admin identification (``post_update_authed``
+    session) or an authenticated ADMIN/PARENT user. ``member`` carries the
+    family of the authenticated user and is None when the authorization comes
+    from the identify step.
+    """
+    if request.session.get('post_update_authed'):
+        return True, None
+    if request.user.is_authenticated:
+        member = FamilyMember.objects.filter(user=request.user).select_related('family').first()
+        if member and member.role in ('ADMIN', 'PARENT'):
+            return True, member
+    return False, None
+
+
+def _family_has_pending_work(family_id):
+    """True while the family still has users without email or a credit-card
+    billing boundary left to confirm."""
+    if get_users_missing_email(family_id=family_id):
+        return True
+    return FamilyConfiguration.objects.filter(
+        card_cycle_migrated=False,
+        family_id=family_id,
+        family__flow_groups__is_credit_card=True,
+    ).exists()
+
+
+def _identify_candidate_family_ids():
+    """Family ids whose admins may identify: the ones with pending work.
+
+    Returns None when no family has pending work, meaning any admin may
+    identify to review the applied steps and finalize.
+    """
+    candidates = {
+        family_id
+        for family_id in FamilyMember.objects.filter(role='ADMIN')
+        .values_list('family_id', flat=True)
+        .distinct()
+        if _family_has_pending_work(family_id)
+    }
+    return candidates or None
+
+
+def _identify_admins_payload():
+    """Admins offered on the identification gate."""
+    admins = _admins_payload()
+    candidate_family_ids = _identify_candidate_family_ids()
+    if candidate_family_ids is None:
+        return admins
+    return [admin for admin in admins if admin['family_id'] in candidate_family_ids]
+
+
+def _release_identification_if_idle(request):
+    """Drop the identification once its family has nothing left while another
+    family still has: the screen returns to the identification gate so an
+    admin of that family can continue. With no pending family the session is
+    kept, so the final OK stays authorized.
+    """
+    if not request.session.get('post_update_authed'):
+        return
+    family_id = request.session.get('post_update_admin_family_id')
+    candidate_family_ids = _identify_candidate_family_ids()
+    if candidate_family_ids is not None and family_id not in candidate_family_ids:
+        for key in IDENTIFICATION_SESSION_KEYS:
+            request.session.pop(key, None)
+
+
+def _scope_steps_to_family(steps, family_id):
+    """Narrow the pending steps payload to what the authorized family still
+    has to do, so the screen never shows another family's data."""
+    if family_id is None:
+        return steps
+    scoped = []
+    for step in steps:
+        if step.get('error'):
+            # Unknown payload: keep it visible so the step is not hidden
+            scoped.append(step)
+        elif step['id'] == 'assign_emails':
+            missing = get_users_missing_email(family_id=family_id)
+            if missing:
+                scoped.append({
+                    **step,
+                    'count': len(missing),
+                    'families': sorted({m.family.name for m in missing}),
+                })
+        elif step['id'] == 'credit_card_cycle_boundary':
+            families = [fam for fam in step['families'] if fam['family_id'] == family_id]
+            if families:
+                scoped.append({**step, 'families': families})
+    return scoped
 
 
 def _apply_update_phase():
@@ -84,24 +207,27 @@ def _apply_update_phase():
     return True, results
 
 
-def _admins_payload():
-    """Every ADMIN member in the system (technical accounts, one per family
-    is the norm, but legacy data may hold more)."""
+def _admins_payload(family_id=None):
+    """ADMIN members (optionally scoped to one family)."""
+    qs = FamilyMember.objects.filter(role='ADMIN').select_related('user', 'family')
+    if family_id is not None:
+        qs = qs.filter(family_id=family_id)
     return [
         {
             'member_id': m.id,
+            'family_id': m.family_id,
             'username': m.user.username,
             'family': m.family.name,
         }
-        for m in FamilyMember.objects.filter(role='ADMIN')
-        .select_related('user', 'family')
-        .order_by('family__name', 'user__username')
+        for m in qs.order_by('family__name', 'user__username')
     ]
 
 
-def _users_payload():
-    """Every non-ADMIN member in the system: each of them must end up with a
-    unique email before the update can be finalized."""
+def _users_payload(family_id=None):
+    """Non-ADMIN members (optionally scoped to one family)."""
+    qs = FamilyMember.objects.exclude(role='ADMIN').select_related('user', 'family')
+    if family_id is not None:
+        qs = qs.filter(family_id=family_id)
     return [
         {
             'member_id': m.id,
@@ -110,10 +236,7 @@ def _users_payload():
             'role': m.role,
             'email': m.user.email or '',
         }
-        for m in FamilyMember.objects
-        .exclude(role='ADMIN')
-        .select_related('user', 'family')
-        .order_by('family__name', 'user__username')
+        for m in qs.order_by('family__name', 'user__username')
     ]
 
 
@@ -127,9 +250,6 @@ def post_update_view(request):
     phase_ok = request.session.get('post_update_phase_ok')
 
     if results is None or not phase_ok:
-        # Persistent once-per-target guard (issue #44 comment 230): the
-        # session-scoped cache re-ran the scripts on every fresh browser
-        # session and every reboot while the DB version lagged behind.
         if UpdatePhaseState.has_run_for(VERSION):
             phase_ok = True
             results = [{'type': 'script', 'status': 'ok',
@@ -141,15 +261,38 @@ def post_update_view(request):
             request.session['post_update_phase_ok'] = phase_ok
             request.session['post_update_results'] = results
 
+    _release_identification_if_idle(request)
+    authorized, member = _is_authorized_for_post_update(request)
+    authed = bool(request.session.get('post_update_authed'))
+    admin_family_id = request.session.get('post_update_admin_family_id')
+    scope_family_id = member.family_id if member is not None else (admin_family_id if authorized else None)
+
+    all_pending = get_pending_steps() if phase_ok else []
+    # The assign-emails step resets the family admin password, so even an
+    # authenticated adult must identify while it is pending.
+    needs_identification = not authed and (
+        not authorized
+        or any(step['id'] == 'assign_emails' for step in all_pending)
+    )
+
+    if authed:
+        admins = _admins_payload(family_id=admin_family_id)
+    elif needs_identification:
+        admins = _identify_admins_payload()
+    else:
+        admins = []
+
     context = {
         'db_version': get_db_version(),
         'target_version': VERSION,
         'phase_results': results,
         'phase_ok': phase_ok,
-        'pending_steps': get_pending_steps() if phase_ok else [],
-        'admins': _admins_payload(),
-        'authed': bool(request.session.get('post_update_authed')),
-        'family_id': request.session.get('post_update_family_id'),
+        'pending_steps': _scope_steps_to_family(all_pending, scope_family_id),
+        'has_pending_steps': bool(all_pending),
+        'admins': admins,
+        'authed': authed,
+        'family_id': request.session.get('post_update_family_id') if authed else None,
+        'needs_identification': needs_identification,
         'show_card_review_notice': bool(request.session.get('post_update_card_cycle_notice')),
     }
     return render(request, 'finances/post_update.html', context)
@@ -158,10 +301,16 @@ def post_update_view(request):
 @require_POST
 def post_update_retry(request):
     """Clear the recorded phase result and retry migrations/scripts."""
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
+    authorized, _member = _is_authorized_for_post_update(request)
+    if not authorized:
+        return HttpResponseForbidden(_('Authorization required.'))
+
     request.session.pop('post_update_results', None)
     request.session.pop('post_update_phase_ok', None)
-    # Retry must also clear the persistent once-per-target marker, otherwise
-    # the phase would be skipped as already applied (issue #44 comment 230).
     UpdatePhaseState.clear_for(VERSION)
     return _redirect_to_post_update()
 
@@ -180,9 +329,13 @@ def _parse_json_body(request):
 @require_POST
 def post_update_identify(request):
     """
-    Stage 1 of the assign-emails step: authenticate with one of the admin
-    users listed in the dropdown. Rate-limited by session.
+    Authorization gate of the post-update screen: authenticate with one of
+    the admin users listed in the dropdown. Rate-limited server-side via cache.
     """
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
     data, error = _parse_json_body(request)
     if error:
         return error
@@ -197,10 +350,13 @@ def post_update_identify(request):
     if not password:
         return _json_error(_('Select an admin user and enter its password.'))
 
-    attempts = request.session.get('post_update_attempts', 0)
-    if attempts >= MAX_PASSWORD_ATTEMPTS:
+    rl_key = f"{get_client_ip(request)}:{admin_id}"
+    limited, _retry_after = is_rate_limited(
+        'post_update_identify', rl_key, max_attempts=MAX_PASSWORD_ATTEMPTS, window_seconds=900
+    )
+    if limited:
         return _json_error(
-            _('Too many attempts. Restart your browser and try again.'), status=429
+            _('Too many attempts. Please try again later.'), status=429
         )
 
     admin_member = FamilyMember.objects.filter(
@@ -209,27 +365,42 @@ def post_update_identify(request):
     ).select_related('user', 'family').first()
 
     if not admin_member or not admin_member.user.check_password(password):
-        request.session['post_update_attempts'] = attempts + 1
-        remaining = MAX_PASSWORD_ATTEMPTS - (attempts + 1)
+        attempts = record_failed_attempt('post_update_identify', rl_key, window_seconds=900)
+        remaining = max(0, MAX_PASSWORD_ATTEMPTS - attempts)
         return _json_error(
             _('Incorrect admin password. Attempts left: %(remaining)s') % {'remaining': remaining}
         )
 
+    candidate_family_ids = _identify_candidate_family_ids()
+    if candidate_family_ids is not None and admin_member.family_id not in candidate_family_ids:
+        return _json_error(
+            _('This family has nothing left to do in this update. '
+              'Select an admin of a family with pending steps.')
+        )
+
+    clear_rate_limit('post_update_identify', rl_key)
     request.session['post_update_authed'] = True
     request.session['post_update_admin_family_id'] = admin_member.family_id
-    request.session['post_update_attempts'] = 0
-    return JsonResponse({'success': True, 'admins': _admins_payload()})
+    request.session.pop('post_update_family_id', None)
+    return JsonResponse({'success': True, 'admins': _admins_payload(family_id=admin_member.family_id)})
 
 
 @require_POST
 def post_update_choose_admin(request):
     """
-    Stage 2 of the assign-emails step: choose the single general admin of
-    the account - either an existing admin or a newly created one - set its
-    password and demote every other admin to PARENT.
+    Stage 2 of the assign-emails step: choose the general admin scoped to
+    the identified admin's family.
     """
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
     if not request.session.get('post_update_authed'):
-        return _json_error(_('Identify with an admin user first.'))
+        return _json_error(_('Identify with an admin user first.'), status=403)
+
+    admin_family_id = request.session.get('post_update_admin_family_id')
+    if not admin_family_id:
+        return _json_error(_('Identify with an admin user first.'), status=403)
 
     data, error = _parse_json_body(request)
     if error:
@@ -246,16 +417,7 @@ def post_update_choose_admin(request):
 
     with db_transaction.atomic():
         if choice == 'new':
-            # New admin for the identified family, standard naming pattern
-            family_id = request.session.get('post_update_admin_family_id')
-            family = None
-            if family_id:
-                member = FamilyMember.objects.filter(
-                    family_id=family_id
-                ).select_related('family').first()
-                family = member.family if member else None
-            if family is None:
-                family = Family.objects.first()
+            family = Family.objects.filter(id=admin_family_id).first()
             if family is None:
                 return _json_error(_('No family found to create the admin for.'))
 
@@ -276,6 +438,7 @@ def post_update_choose_admin(request):
                 return _json_error(_('Invalid admin selection.'))
             chosen = FamilyMember.objects.filter(
                 id=member_id,
+                family_id=admin_family_id,
                 role='ADMIN',
             ).select_related('user', 'family').first()
             if not chosen:
@@ -283,41 +446,48 @@ def post_update_choose_admin(request):
             chosen.user.set_password(password)
             chosen.user.save()
 
-        # The chosen admin is the only ADMIN left in the account; every
-        # other admin is demoted to PARENT (and will then need an email).
-        FamilyMember.objects.filter(role='ADMIN').exclude(id=chosen.id).update(role='PARENT')
+        # Demote other admins strictly within the authenticated family
+        FamilyMember.objects.filter(
+            family_id=admin_family_id, role='ADMIN'
+        ).exclude(id=chosen.id).update(role='PARENT')
 
     request.session['post_update_family_id'] = chosen.family_id
     return JsonResponse({
         'success': True,
         'admin_username': chosen.user.username,
-        'members': _users_payload(),
+        'members': _users_payload(family_id=chosen.family_id),
     })
 
 
 @require_GET
 def post_update_step_data(request):
     """Return the payload of the current assign-emails stage."""
-    if request.session.get('post_update_family_id'):
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
+    family_id = request.session.get('post_update_family_id')
+    if family_id and request.session.get('post_update_authed'):
         return JsonResponse({
             'success': True,
             'stage': 'emails',
-            'members': _users_payload(),
+            'members': _users_payload(family_id=family_id),
             'pending_steps': [p['id'] for p in get_pending_steps()],
         })
 
     if request.session.get('post_update_authed'):
+        admin_family_id = request.session.get('post_update_admin_family_id')
         return JsonResponse({
             'success': True,
             'stage': 'choose_admin',
-            'admins': _admins_payload(),
+            'admins': _admins_payload(family_id=admin_family_id),
             'pending_steps': [p['id'] for p in get_pending_steps()],
         })
 
     return JsonResponse({
         'success': True,
         'stage': 'identify',
-        'admins': _admins_payload(),
+        'admins': [],
         'pending_steps': [p['id'] for p in get_pending_steps()],
     })
 
@@ -325,12 +495,15 @@ def post_update_step_data(request):
 @require_POST
 def post_update_save_emails(request):
     """
-    Save emails for the non-admin users. Validates format and uniqueness
-    among non-admin users (across every family); keeps the system locked
-    until every non-admin user of every family has an email assigned.
+    Save emails for non-admin users within the identified admin's family.
     """
-    if not request.session.get('post_update_family_id'):
-        return _json_error(_('Complete the admin selection step first.'))
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
+    family_id = request.session.get('post_update_family_id')
+    if not request.session.get('post_update_authed') or not family_id:
+        return _json_error(_('Complete the admin selection step first.'), status=403)
 
     data, error = _parse_json_body(request)
     if error:
@@ -342,6 +515,7 @@ def post_update_save_emails(request):
 
     members = {
         m.id: m for m in FamilyMember.objects
+        .filter(family_id=family_id)
         .exclude(role='ADMIN')
         .select_related('user')
     }
@@ -377,6 +551,8 @@ def post_update_save_emails(request):
         member.user.save()
 
     pending = get_pending_steps()
+    if not errors:
+        _release_identification_if_idle(request)
     return JsonResponse({
         'success': len(errors) == 0,
         'errors': errors,
@@ -388,6 +564,14 @@ def post_update_save_emails(request):
 @require_POST
 def post_update_save_card_cycle(request):
     """Apply the user-selected last legacy period for credit-card migration."""
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
+    authorized, member = _is_authorized_for_post_update(request)
+    if not authorized:
+        return _json_error(_('Authorization required.'), status=403)
+
     from ..utils.credit_card_utils import apply_credit_card_cycle_boundary
 
     data, error = _parse_json_body(request)
@@ -398,12 +582,16 @@ def post_update_save_card_cycle(request):
     if not isinstance(selections, dict):
         return _json_error(_('Invalid period selection.'))
 
+    if request.session.get('post_update_authed'):
+        scope_family_id = request.session.get('post_update_admin_family_id')
+    else:
+        scope_family_id = member.family_id if member is not None else None
+
     pending_configs = list(
-        FamilyConfiguration.objects
-        .filter(card_cycle_migrated=False, family__flow_groups__is_credit_card=True)
-        .select_related('family')
-        .distinct()
-        .order_by('id')
+        FamilyConfiguration.objects.filter(
+            card_cycle_migrated=False, family_id=scope_family_id,
+            family__flow_groups__is_credit_card=True,
+        ).select_related('family').distinct().order_by('id')
     )
 
     parsed = []
@@ -426,6 +614,7 @@ def post_update_save_card_cycle(request):
 
     request.session['post_update_card_cycle_notice'] = True
     pending = get_pending_steps()
+    _release_identification_if_idle(request)
     return JsonResponse({
         'success': True,
         'pending_steps': [p['id'] for p in pending],
@@ -436,17 +625,24 @@ def post_update_save_card_cycle(request):
 @require_POST
 def post_update_finalize(request):
     """Write the code version to the DB and unlock the system."""
+    blocked = _require_update_in_progress(request)
+    if blocked:
+        return blocked
+
+    authorized, _member = _is_authorized_for_post_update(request)
+    if not authorized:
+        if _is_ajax_request(request):
+            return _json_error(_('Authorization required.'), status=403)
+        return HttpResponseForbidden(_('Authorization required.'))
+
     pending = get_pending_steps()
     if pending:
-        is_ajax = (request.headers.get('X-Requested-With') == 'XMLHttpRequest'
-                   or request.content_type == 'application/json')
-        if is_ajax:
+        if _is_ajax_request(request):
             return JsonResponse({
                 'success': False,
                 'error': _('There are still pending post-update steps.'),
                 'pending_steps': [p['id'] for p in pending],
             }, status=400)
-        # Plain form post: render the screen again (steps still pending)
         return _redirect_to_post_update()
 
     with db_transaction.atomic():
@@ -455,21 +651,13 @@ def post_update_finalize(request):
         )
         SystemVersion.set_version(VERSION)
 
-    for key in (
-        'post_update_family_id',
-        'post_update_admin_family_id',
-        'post_update_authed',
-        'post_update_attempts',
+    for key in IDENTIFICATION_SESSION_KEYS + (
         'post_update_results',
         'post_update_phase_ok',
         'post_update_card_cycle_notice',
     ):
         request.session.pop(key, None)
 
-    # The OK button is a native form post and expects a redirect; JSON
-    # clients (API/tests) get a success payload instead.
-    is_ajax = (request.headers.get('X-Requested-With') == 'XMLHttpRequest'
-               or request.content_type == 'application/json')
-    if is_ajax:
+    if _is_ajax_request(request):
         return JsonResponse({'success': True, 'redirect_url': reverse('dashboard')})
     return redirect('dashboard')

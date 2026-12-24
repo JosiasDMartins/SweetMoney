@@ -4,7 +4,7 @@
  * Centralized utility functions used across multiple templates
  * to avoid code duplication and maintain consistency.
  *
- * Version: 20260219-6
+ * Version: 20261220-001
  * Created: 2025-12-31
  */
 
@@ -36,27 +36,40 @@
     // ========== MONEY/CURRENCY UTILITIES ==========
 
     /**
-     * Get raw numeric value from masked money input
-     * Removes thousand separators and converts decimal separator to dot
-     * Preserves negative sign for credit card refunds
-     * @param {string} maskedValue - Formatted money value
-     * @param {string} thousandSeparator - Thousand separator character (default: '.')
-     * @param {string} decimalSeparator - Decimal separator character (default: ',')
-     * @returns {string} Raw numeric value with dot as decimal separator
+     * Parse a locale-formatted number string to a JS-usable numeric string.
+     * Removes thousand separators and converts decimal separator to dot.
+     * Used for internal JS calculations only (not for sending to backend).
+     * @param {string} maskedValue - Formatted money value (e.g., "1.234,56" or "1,234.56")
+     * @param {string} thousandSeparator - Thousand separator character
+     * @param {string} decimalSeparator - Decimal separator character
+     * @returns {string} Standard numeric value with dot as decimal separator
      */
-    function getRawValue(maskedValue, thousandSeparator = '.', decimalSeparator = ',') {
-        if (!maskedValue || maskedValue === '') return '0';
+    function parseLocaleNumber(maskedValue, thousandSeparator, decimalSeparator) {
+        thousandSeparator = thousandSeparator || window.thousandSeparator || ',';
+        decimalSeparator = decimalSeparator || window.decimalSeparator || '.';
+        if (maskedValue === null || maskedValue === undefined || maskedValue === '') return '0';
+        const trimmed = String(maskedValue).trim();
+        if (trimmed === '') return '0';
 
-        // Check for negative sign at the start and preserve it
-        const isNegative = maskedValue.startsWith('-');
-        let value = maskedValue.substring(isNegative ? 1 : 0);
+        const isNegative = trimmed.startsWith('-');
+        let value = trimmed.substring(isNegative ? 1 : 0);
 
-        // Escape special regex characters in the separator
-        const escapedSeparator = thousandSeparator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        value = value.replace(new RegExp(escapedSeparator, 'g'), '');
+        // Remove currency symbols and whitespace
+        value = value.replace(/[^\d.,]/g, '');
+
+        // Defense-in-depth: in comma-decimal locales (e.g. PT-BR), a string with no
+        // decimal separator and exactly 1-2 digits after a single dot (e.g. "2224.00",
+        // "12.5") is unambiguously canonical dot-decimal, not thousand-grouped.
+        if (decimalSeparator !== '.' && !value.includes(decimalSeparator) && /^\d+\.\d{1,2}$/.test(value)) {
+            return (isNegative ? '-' : '') + value;
+        }
+
+        // Remove thousand separators
+        const escapedSep = thousandSeparator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        value = value.replace(new RegExp(escapedSep, 'g'), '');
+        // Convert decimal separator to dot
         value = value.replace(decimalSeparator, '.');
 
-        // Restore negative sign if present
         if (isNegative) {
             value = '-' + value;
         }
@@ -68,7 +81,10 @@
      * Apply money mask to input field with robust cursor positioning
      * Now supports negative values for credit card refunds
      */
-    function applyMoneyMask(event, thousandSeparator = '.', decimalSeparator = ',') {
+    function applyMoneyMask(event, thousandSeparator, decimalSeparator) {
+        // Use window globals from template config if not provided
+        thousandSeparator = thousandSeparator || window.thousandSeparator || '.';
+        decimalSeparator = decimalSeparator || window.decimalSeparator || ',';
         const input = event.target;
         // The current cursor position AFTER the user typed/deleted but BEFORE we reformat
         let cursorPos = input.selectionStart;
@@ -195,7 +211,10 @@
      * @param {string} decimalSeparator - Decimal separator (default: ',')
      * @returns {string} Formatted amount
      */
-    function formatAmountForInput(amount, thousandSeparator = '.', decimalSeparator = ',') {
+    function formatAmountForInput(amount, thousandSeparator, decimalSeparator) {
+        // Use window globals from template config if not provided
+        thousandSeparator = thousandSeparator || window.thousandSeparator || '.';
+        decimalSeparator = decimalSeparator || window.decimalSeparator || ',';
         if (amount === null || amount === undefined || amount === '') {
             return '0' + decimalSeparator + '00';
         }
@@ -230,7 +249,11 @@
      * @param {string} decimalSeparator - Decimal separator (default: ',')
      * @returns {string} Formatted currency string
      */
-    function formatCurrency(amount, currencySymbol = 'R$', thousandSeparator = '.', decimalSeparator = ',') {
+    function formatCurrency(amount, currencySymbol, thousandSeparator, decimalSeparator) {
+        // Use window globals from template config if not provided
+        currencySymbol = currencySymbol || window.currencySymbol || '$';
+        thousandSeparator = thousandSeparator || window.thousandSeparator || '.';
+        decimalSeparator = decimalSeparator || window.decimalSeparator || ',';
         const num = parseFloat(amount);
         if (isNaN(num)) return amount;
 
@@ -255,7 +278,10 @@
      * Initialize money input fields with proper event handling
      * Rule: First focus -> Cursor to end. Subsequent clicks -> Free movement.
      */
-    function initializeMoneyInputs(selector, thousandSeparator = '.', decimalSeparator = ',') {
+    function initializeMoneyInputs(selector, thousandSeparator, decimalSeparator) {
+        // Use window globals from template config if not provided
+        thousandSeparator = thousandSeparator || window.thousandSeparator || '.';
+        decimalSeparator = decimalSeparator || window.decimalSeparator || ',';
         const initKey = 'data-money-init-' + selector.replace(/[^a-zA-Z0-9]/g, '_');
         if (document.body.hasAttribute(initKey)) return;
         document.body.setAttribute(initKey, 'true');
@@ -451,7 +477,7 @@
         getCookie: getCookie,
 
         // Money/Currency utilities
-        getRawValue: getRawValue,
+        parseLocaleNumber: parseLocaleNumber,
         applyMoneyMask: applyMoneyMask,
         formatAmountForInput: formatAmountForInput,
         formatCurrency: formatCurrency,
@@ -467,7 +493,7 @@
 
     // Also export individual functions for backward compatibility
     window.getCookie = getCookie;
-    window.getRawValue = getRawValue;
+    window.parseLocaleNumber = parseLocaleNumber;
     window.applyMoneyMask = applyMoneyMask;
     window.formatAmountForInput = formatAmountForInput;
     window.formatCurrency = formatCurrency;
@@ -476,6 +502,100 @@
     window.showSuccessMessage = showSuccessMessage;
     window.showErrorMessage = showErrorMessage;
 
-    console.log('[FinancesUtils] Utility functions loaded successfully (v20260219-5)');
+    // ========== PARTIAL NAVIGATION PAGE LIFECYCLE (v1.9.2) ==========
+    const _smRegistry = {};
+    let _smActivePage = null;
+    let _smController = null;
+    let _smCleanupFns = [];
+    let _smWsUnregs = [];
+    let _smBoundGlobals = {};
+
+    const SMPage = {
+        get activePage() {
+            return _smActivePage;
+        },
+        register: function(pageId, initFn) {
+            if (!pageId || typeof initFn !== 'function') return;
+            _smRegistry[pageId] = initFn;
+        },
+        isRegistered: function(pageId) {
+            return !!_smRegistry[pageId];
+        },
+        signal: function() {
+            if (!_smController) {
+                _smController = new AbortController();
+            }
+            return _smController.signal;
+        },
+        on: function(target, type, fn, opts) {
+            if (!target || !type || typeof fn !== 'function') return;
+            const options = (opts && typeof opts === 'object')
+                ? Object.assign({}, opts, { signal: this.signal() })
+                : { capture: !!opts, signal: this.signal() };
+            target.addEventListener(type, fn, options);
+        },
+        onWs: function(messageType, handler) {
+            if (!window.wsManager || !window.wsManager.registerHandler) return;
+            window.wsManager.registerHandler(messageType, handler);
+            _smWsUnregs.push([messageType, handler]);
+        },
+        bindGlobals: function(map) {
+            if (!map || typeof map !== 'object') return;
+            Object.keys(map).forEach(function(key) {
+                if (!(key in _smBoundGlobals)) {
+                    _smBoundGlobals[key] = window[key];
+                }
+                window[key] = map[key];
+            });
+        },
+        onCleanup: function(fn) {
+            if (typeof fn === 'function') {
+                _smCleanupFns.push(fn);
+            }
+        },
+        cleanup: function() {
+            if (_smController) {
+                try { _smController.abort(); } catch (e) {}
+                _smController = null;
+            }
+            while (_smWsUnregs.length) {
+                const pair = _smWsUnregs.pop();
+                if (window.wsManager && window.wsManager.unregisterHandler) {
+                    try { window.wsManager.unregisterHandler(pair[0], pair[1]); } catch (e) {}
+                }
+            }
+            while (_smCleanupFns.length) {
+                const fn = _smCleanupFns.pop();
+                try { fn(); } catch (e) { console.error('[SMPage] cleanup error:', e); }
+            }
+            Object.keys(_smBoundGlobals).forEach(function(key) {
+                if (_smBoundGlobals[key] === undefined) {
+                    try { delete window[key]; } catch (e) { window[key] = undefined; }
+                } else {
+                    window[key] = _smBoundGlobals[key];
+                }
+            });
+            _smBoundGlobals = {};
+            _smActivePage = null;
+        },
+        mount: function(pageId) {
+            this.cleanup();
+            const initFn = _smRegistry[pageId];
+            if (!initFn) return false;
+            _smController = new AbortController();
+            _smActivePage = pageId;
+            try {
+                initFn();
+            } catch (e) {
+                console.error('[SMPage] mount error for ' + pageId + ':', e);
+                return false;
+            }
+            return true;
+        }
+    };
+
+    window.SMPage = SMPage;
+
+    console.log('[FinancesUtils] Utility functions loaded successfully (v20261224-001)');
 
 })();

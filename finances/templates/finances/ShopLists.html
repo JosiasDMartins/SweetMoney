@@ -205,8 +205,8 @@
                         <!-- Link -->
                         <td class="px-6 py-4 text-sm">
                             <div class="cell-link-display truncate">
-                                {% if item.link %}
-                                <a href="{{ item.link }}" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">
+                                {% if item.safe_link %}
+                                <a href="{{ item.safe_link }}" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">
                                     {{ item.link_domain }}
                                 </a>
                                 {% else %}
@@ -603,6 +603,6 @@
 </style>
 
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/ShopLists.js' %}?v=20261223-001" defer></script>
+<script src="{% static 'finances/js/ShopLists.js' %}?v=20261224-004" defer></script>
 
 {% endblock content %}

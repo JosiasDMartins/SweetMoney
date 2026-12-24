@@ -298,10 +298,40 @@ if os.path.exists(EXTERNAL_SETTINGS_PATH):
     if 'DEBUG' not in dir():
         DEBUG = False
 
+    # Auto-generate and persist a strong SECRET_KEY in /app/config/.secret_key if still default
+    if str(SECRET_KEY).startswith('django-insecure-'):
+        import secrets as _secrets
+        _secret_key_path = Path(EXTERNAL_SETTINGS_PATH).parent / '.secret_key'
+        if _secret_key_path.exists():
+            _stored_key = _secret_key_path.read_text(encoding='utf-8').strip()
+            if _stored_key:
+                SECRET_KEY = _stored_key
+        if str(SECRET_KEY).startswith('django-insecure-'):
+            _generated_key = _secrets.token_urlsafe(50)
+            try:
+                _fd = os.open(str(_secret_key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(_fd, 'w', encoding='utf-8') as _kf:
+                    _kf.write(_generated_key)
+                SECRET_KEY = _generated_key
+            except FileExistsError:
+                _stored_key = _secret_key_path.read_text(encoding='utf-8').strip()
+                if _stored_key:
+                    SECRET_KEY = _stored_key
+            except OSError as _exc:
+                print(f"Warning: could not persist generated SECRET_KEY to {_secret_key_path}: {_exc}")
+                SECRET_KEY = _generated_key
+
+    # Ensure persistent DB connections & health checks for PostgreSQL unless explicitly overridden
+    if 'DATABASES' in globals() and 'default' in DATABASES:
+        _default_db = DATABASES['default']
+        if 'postgresql' in _default_db.get('ENGINE', ''):
+            _default_db.setdefault('CONN_MAX_AGE', 600)
+            _default_db.setdefault('CONN_HEALTH_CHECKS', True)
+
 else:
-    # SECURITY WARNING: don't run with debug turned on in production!
+    # Local development fallback (external /app/config/local_settings.py not present)
     print('Devel mode')
-    DEBUG = True
+    DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() in ('1', 'true', 'yes')
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
@@ -626,11 +656,11 @@ CELERY_RESULT_BACKEND = celery_broker_url
 from celery.schedules import crontab
 
 CELERY_BEAT_SCHEDULE = {
-    # Send daily notification emails at midnight
-    # This task sends overdue and overbudget notification emails
+    # Run hourly and process each member at their own local midnight (00:xx)
     'send-daily-notification-emails': {
         'task': 'finances.tasks.send_daily_notification_emails',
-        'schedule': crontab(hour=0, minute=0),  # Runs at midnight every day
+        'schedule': crontab(minute=0),
+        'kwargs': {'only_local_midnight': True},
     },
     # Sync experimental Amazon connections daily at 03:30 (v1.9.0)
     'sync-all-amazon-connections': {

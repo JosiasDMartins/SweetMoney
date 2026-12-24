@@ -332,6 +332,8 @@ def create_overdue_notifications(family, member):
 
     if to_remove:
         Notification.objects.filter(id__in=[item[0] for item in to_remove]).delete()
+        from finances.utils.metrics_cache import invalidate_unread_notif_count
+        invalidate_unread_notif_count(member.id)
         for notif_id, notif_type, tx_id in to_remove:
             WebSocketBroadcaster.broadcast_to_family(
                 family_id=family.id,
@@ -515,6 +517,8 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
 
     if to_remove:
         Notification.objects.filter(id__in=[item[0] for item in to_remove]).delete()
+        from finances.utils.metrics_cache import invalidate_unread_notif_count
+        invalidate_unread_notif_count(member.id)
         for notif_id, fg_id in to_remove:
             WebSocketBroadcaster.broadcast_to_family(
                 family_id=family.id,
@@ -604,6 +608,9 @@ def create_new_transaction_notification(transaction, exclude_member=None, is_edi
         member_id__in=members_to_notify_ids
     ).delete()[0]
 
+    if deleted_count > 0:
+        from finances.utils.metrics_cache import invalidate_family_notif_counts
+        invalidate_family_notif_counts(family.id)
     if debug_enabled and deleted_count > 0:
         print(f"[DEBUG NOTIF] Deleted {deleted_count} notifications for members who lost access")
 

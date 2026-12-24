@@ -80,11 +80,30 @@ def convert_sql_to_json(sql_file_path, output_path=None):
 
         logger.info(f"[SQL_TO_JSON] Temporary database created")
 
+        # Validate SQL dump against psql meta-commands and dangerous SQL before running psql
+        from finances.utils.db_utils_common import validate_pg_sql_backup
+        is_safe, safety_error = validate_pg_sql_backup(sql_file_path)
+        if not is_safe:
+            logger.warning(f"[SQL_TO_JSON] Unsafe SQL backup rejected: {safety_error}")
+            conn = psycopg2.connect(dbname='postgres', user=db_user, password=db_password,
+                                   host=db_host, port=db_port)
+            conn.set_isolation_level(0)
+            cursor = conn.cursor()
+            cursor.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(temp_db_name)))
+            cursor.close()
+            conn.close()
+            return {
+                'success': False,
+                'error': _('Invalid or unsafe SQL backup file.'),
+            }
+
         # STEP 2: Restore SQL to temp DB
         logger.info(f"[SQL_TO_JSON] Restoring SQL to temporary database...")
 
         cmd = [
             'psql',
+            '--no-psqlrc',
+            '--set=ON_ERROR_STOP=1',
             '--username', db_user,
             '--host', db_host,
             '--port', str(db_port),

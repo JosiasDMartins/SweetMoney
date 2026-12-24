@@ -5,12 +5,67 @@ This module provides functions that are used by both SQLite and PostgreSQL
 specific modules, such as database engine detection and backup type detection.
 """
 
+import re
 import sqlite3
 import logging
 from pathlib import Path
 from django.conf import settings
 
 logger = logging.getLogger(__name__)
+
+_COPY_FROM_STDIN_RE = re.compile(r'^\s*COPY\b.*\bFROM\s+stdin\s*;', re.IGNORECASE)
+_FORBIDDEN_SQL_PATTERNS = (
+    re.compile(r'\bCOPY\b.*\bPROGRAM\b', re.IGNORECASE),
+    re.compile(r"\bCOPY\b.*\b(?:TO|FROM)\s+'", re.IGNORECASE),
+    re.compile(
+        r'\b(?:lo_import|lo_export|pg_read_file|pg_read_binary_file|'
+        r'pg_ls_dir|pg_stat_file|pg_execute_server_program|dblink|dblink_exec)\s*\(',
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r'\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b.*\bLANGUAGE\s+(?:c|plpython\w*|plperlu|plsh)\b',
+        re.IGNORECASE,
+    ),
+)
+
+
+def validate_pg_sql_backup(file_path):
+    """Validate a plain-text PostgreSQL dump before passing it to psql -f.
+
+    Rejects psql meta-commands (outside COPY ... FROM stdin data blocks) and
+    dangerous SQL constructs such as COPY ... PROGRAM or server-side file I/O.
+    Returns (is_valid: bool, error_message: str | None).
+    """
+    in_copy_stdin = False
+    try:
+        with open(file_path, 'r', encoding='utf-8', errors='replace') as handle:
+            for line_num, raw_line in enumerate(handle, start=1):
+                stripped_nl = raw_line.rstrip('\r\n')
+                if in_copy_stdin:
+                    if stripped_nl == r'\.':
+                        in_copy_stdin = False
+                    continue
+
+                lstrip = stripped_nl.lstrip()
+                if not lstrip or lstrip.startswith('--'):
+                    continue
+
+                if lstrip.startswith('\\'):
+                    logger.warning("[SQL_VALIDATE] Rejected psql meta-command at line %s", line_num)
+                    return False, f"Disallowed psql meta-command at line {line_num}."
+
+                for pattern in _FORBIDDEN_SQL_PATTERNS:
+                    if pattern.search(stripped_nl):
+                        logger.warning("[SQL_VALIDATE] Rejected forbidden SQL construct at line %s", line_num)
+                        return False, f"Disallowed SQL construct at line {line_num}."
+
+                if _COPY_FROM_STDIN_RE.match(stripped_nl):
+                    in_copy_stdin = True
+    except OSError as exc:
+        logger.error("[SQL_VALIDATE] Failed to read SQL backup: %s", exc)
+        return False, "Could not read SQL backup file."
+
+    return True, None
 
 
 def get_database_engine():

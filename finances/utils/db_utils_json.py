@@ -144,9 +144,9 @@ def create_family_json_backup(family_id):
                 'error': _('Family with ID %(family_id)s not found') % {'family_id': family_id}
             }
 
-        # Create backups directory
+        # Create per-family backups directory
         base_dir = Path(settings.BASE_DIR)
-        backups_dir = base_dir / 'db' / 'backups'
+        backups_dir = base_dir / 'db' / 'backups' / f'family_{family_id}'
         backups_dir.mkdir(parents=True, exist_ok=True)
 
         # Generate backup filename
@@ -333,6 +333,7 @@ def restore_json_backup(uploaded_file):
     - Clears existing family data before restore.
     """
     temp_backup_path = None
+    loaddata_path = None
 
     try:
         User = get_user_model()
@@ -399,14 +400,31 @@ def restore_json_backup(uploaded_file):
             'finances.shoplistitem',
         ]
 
-        def get_priority(obj):
-            model_name = obj.get('model', '').lower()
-            try:
-                return model_priority.index(model_name)
-            except ValueError:
-                return 999  # Low priority for unknown models
+        ALLOWED_BACKUP_MODELS = set(model_priority)
 
         raw_objects = backup_data['objects']
+        if not isinstance(raw_objects, list):
+            return {'success': False, 'error': _('Invalid backup file format')}
+
+        for obj in raw_objects:
+            if not isinstance(obj, dict):
+                return {'success': False, 'error': _('Invalid backup file format')}
+            model_name = str(obj.get('model', '')).lower()
+            if model_name not in ALLOWED_BACKUP_MODELS:
+                logger.warning(f"[JSON_RESTORE] Rejected disallowed model: {model_name}")
+                return {'success': False, 'error': _('Backup contains unsupported or disallowed model types.')}
+            if model_name in ('finances.customuser', 'auth.user'):
+                fields = obj.get('fields')
+                if isinstance(fields, dict):
+                    fields['is_superuser'] = False
+                    fields['is_staff'] = False
+                    fields.pop('groups', None)
+                    fields.pop('user_permissions', None)
+
+        def get_priority(obj):
+            model_name = obj.get('model', '').lower()
+            return model_priority.index(model_name)
+
         sorted_objects = sorted(raw_objects, key=get_priority)
         
         logger.info(f"[JSON_RESTORE] Objects reordered for dependency safety")
@@ -454,19 +472,11 @@ def restore_json_backup(uploaded_file):
                     backup_name_normalized = target_family_name.strip().lower()
 
                     if existing_name_normalized != backup_name_normalized:
-                        # Different families - block the restore
+                        # Different families - block the restore without disclosing existing family name
                         logger.error(f"[JSON_RESTORE] Family mismatch: DB has '{existing_family.name}', backup has '{target_family_name}'")
                         return {
                             'success': False,
-                            'error': _('Cannot restore backup from different family. '
-                                      'Current database has family "%(current)s", but backup is from "%(backup)s". '
-                                      'To restore this backup, you need to: '
-                                      '1) Log in with an admin account from the "%(backup)s" family, or '
-                                      '2) Start with a fresh database, or '
-                                      '3) Create a new family account for "%(backup)s" before restoring.') % {
-                                          'current': existing_family.name,
-                                          'backup': target_family_name
-                                      }
+                            'error': _('Cannot restore backup: database already contains data for a different family.')
                         }
 
                     # Same family - log and continue
@@ -536,8 +546,10 @@ def restore_json_backup(uploaded_file):
         logger.error(f"[JSON_RESTORE] Error: {e}", exc_info=True)
         return {'success': False, 'error': str(e), 'details': str(e)}
     finally:
-        # Cleanup
-        if temp_backup_path and temp_backup_path.exists():
-            try:
-                temp_backup_path.unlink()
-            except: pass
+        # Cleanup temporary files
+        for tmp_path in (temp_backup_path, loaddata_path):
+            if tmp_path and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass

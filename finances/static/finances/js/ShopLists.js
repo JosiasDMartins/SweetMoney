@@ -1,11 +1,30 @@
 /**
  * ShopLists.js - Shopping List detail page functionality.
  * CSP Compliance: All config from #shoplist-config div.
- * Version: 20261202-001 - T23: apply shoplist item broadcasts and remote reorders
+ * Version: 20261224-004 - Enforce safe http/https URLs via DOM APIs
  */
 
-document.addEventListener('DOMContentLoaded', function() {
-    const configEl = document.getElementById('shoplist-config');
+(function() {
+    'use strict';
+
+    function _onDoc(type, fn, opts) {
+        if (window.SMPage && window.SMPage.activePage === 'shoplist') {
+            window.SMPage.on(document, type, fn, opts);
+        } else {
+            document.addEventListener(type, fn, opts);
+        }
+    }
+
+    function _onWs(type, fn) {
+        if (window.SMPage && window.SMPage.activePage === 'shoplist') {
+            window.SMPage.onWs(type, fn);
+        } else if (window.wsManager && window.wsManager.registerHandler) {
+            window.wsManager.registerHandler(type, fn);
+        }
+    }
+
+    function mountShopListPage() {
+        const configEl = document.getElementById('shoplist-config');
     if (!configEl) return;
 
     // Read config
@@ -373,11 +392,7 @@ document.addEventListener('DOMContentLoaded', function() {
         newRow.querySelector('.cell-link-edit').classList.add('hidden');
         var linkDisplay = newRow.querySelector('.cell-link-display');
         linkDisplay.classList.remove('hidden');
-        if (data.link) {
-            linkDisplay.innerHTML = '<a href="' + escapeHtml(data.link) + '" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">' + escapeHtml(data.link_domain) + '</a>';
-        } else {
-            linkDisplay.innerHTML = '<span class="text-gray-400 dark:text-gray-500">-</span>';
-        }
+        renderSafeLink(linkDisplay, data.link, data.link_domain);
 
         // Update realized toggle - replace new-style toggle with full toggle button
         var realizedCell = newRow.querySelector('.mobile-hide-column');
@@ -518,11 +533,7 @@ document.addEventListener('DOMContentLoaded', function() {
         var linkDisplay = row.querySelector('.cell-link-display');
         linkDisplay.classList.remove('hidden');
         row.querySelector('.cell-link-edit').classList.add('hidden');
-        if (data.link) {
-            linkDisplay.innerHTML = '<a href="' + escapeHtml(data.link) + '" target="_blank" rel="noopener noreferrer" class="text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline">' + escapeHtml(data.link_domain) + '</a>';
-        } else {
-            linkDisplay.innerHTML = '<span class="text-gray-400 dark:text-gray-500">-</span>';
-        }
+        renderSafeLink(linkDisplay, data.link, data.link_domain);
 
         // Amount
         row.querySelector('.cell-budget-display').classList.remove('hidden');
@@ -772,7 +783,7 @@ document.addEventListener('DOMContentLoaded', function() {
             initializeMobileSwipeForRow(row);
         });
 
-        document.addEventListener('touchstart', function(e) {
+        _onDoc('touchstart', function(e) {
             if (currentRevealedRow && !currentRevealedRow.contains(e.target)) {
                 currentRevealedRow.classList.remove('actions-revealed');
                 currentRevealedRow.style.transform = '';
@@ -1076,6 +1087,34 @@ document.addEventListener('DOMContentLoaded', function() {
         return formatted + window.SHOPLIST_CONFIG.decimalSeparator + decPart;
     }
 
+    function isSafeHttpUrl(url) {
+        if (!url) return false;
+        try {
+            var parsed = new URL(url);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.host);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function renderSafeLink(container, url, label) {
+        container.textContent = '';
+        if (isSafeHttpUrl(url)) {
+            var anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.target = '_blank';
+            anchor.rel = 'noopener noreferrer';
+            anchor.className = 'text-blue-500 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 hover:underline';
+            anchor.textContent = label || url;
+            container.appendChild(anchor);
+        } else {
+            var dash = document.createElement('span');
+            dash.className = 'text-gray-400 dark:text-gray-500';
+            dash.textContent = '-';
+            container.appendChild(dash);
+        }
+    }
+
     function escapeHtml(str) {
         var div = document.createElement('div');
         div.appendChild(document.createTextNode(str));
@@ -1118,13 +1157,13 @@ document.addEventListener('DOMContentLoaded', function() {
             updateTotals();
         }
 
-        window.wsManager.registerHandler('shoplist_item_saved', function (data) {
+        _onWs('shoplist_item_saved', function (data) {
             console.log('[ShopList RT] item saved:', data);
             if (isOwnRealtimeAction(data.actor) || !belongsToThisList(data.data)) return;
             upsertRemoteItemRow(data.data);
         });
 
-        window.wsManager.registerHandler('shoplist_item_deleted', function (data) {
+        _onWs('shoplist_item_deleted', function (data) {
             console.log('[ShopList RT] item deleted:', data);
             if (isOwnRealtimeAction(data.actor) || !belongsToThisList(data.data)) return;
             var row = document.getElementById('item-' + data.data.item_id);
@@ -1132,7 +1171,7 @@ document.addEventListener('DOMContentLoaded', function() {
             updateTotals();
         });
 
-        window.wsManager.registerHandler('shoplist_items_reordered', function (data) {
+        _onWs('shoplist_items_reordered', function (data) {
             console.log('[ShopList RT] items reordered:', data);
             if (isOwnRealtimeAction(data.actor)) return;
             var orders = {};
@@ -1159,4 +1198,26 @@ document.addEventListener('DOMContentLoaded', function() {
 
         console.log('[ShopList RT] Realtime item handlers registered');
     }
-});
+    }
+
+    if (window.SMPage) {
+        window.SMPage.register('shoplist', mountShopListPage);
+    }
+
+    function _bootShopList() {
+        if (window.SMPage && !window.SMPage.isRegistered('shoplist')) {
+            window.SMPage.register('shoplist', mountShopListPage);
+        }
+        if (document.getElementById('shoplist-config')) {
+            if (window.SMPage) {
+                window.SMPage.mount('shoplist');
+            } else {
+                mountShopListPage();
+            }
+        }
+    }
+
+    if (document.readyState !== 'complete') {
+        document.addEventListener('DOMContentLoaded', _bootShopList);
+    }
+})();

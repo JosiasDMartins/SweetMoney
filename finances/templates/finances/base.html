@@ -8,6 +8,7 @@
     <!-- PHASE 3 CSP Compliance: Dark mode init moved to external file -->
     <!-- NOTE: NO defer - dark mode init must run immediately to prevent FOUC -->
     <script src="{% static 'finances/js/dark_mode_init.js' %}?v=20261223-001"></script>
+    <script src="{% static 'finances/js/utils.js' %}?v=20261224-002" defer></script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes" />
     <meta name="service-worker-url" content="{% url 'service_worker' %}" />
     <title>{% block title %}{% trans "SweetMoney | Family Financial Flow" %}{% endblock title %}</title>
@@ -31,12 +32,9 @@
         href="{% static 'finances/images/favicons/android-chrome-512x512.png' %}">
 
     <link rel="preload" href="{% static 'finances/fonts/MaterialSymbolsOutlined.woff2' %}" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="{% static 'finances/fonts/Manrope-400.ttf' %}" as="font" type="font/ttf" crossorigin />
-    <link rel="preload" href="{% static 'finances/fonts/Manrope-600.ttf' %}" as="font" type="font/ttf" crossorigin />
-    <link rel="preload" href="{% static 'finances/fonts/Manrope-700.ttf' %}" as="font" type="font/ttf" crossorigin />
     <link href="{% static 'finances/css/tailwind.css' %}?v=20261223-001" rel="stylesheet" />
-    <link href="{% static 'finances/css/fonts.css' %}?v=20261223-001" rel="stylesheet" />
-    <link href="{% static 'finances/css/transitions.css' %}?v=20261223-001" rel="stylesheet" />
+    <link href="{% static 'finances/css/fonts.css' %}?v=20261224-001" rel="stylesheet" />
+    <link href="{% static 'finances/css/transitions.css' %}?v=20261224-005" rel="stylesheet" />
 
     <style>
         /* Auto-adjust for Windows DPI scaling */
@@ -119,7 +117,7 @@
 
     <div class="flex h-full">
         <aside id="mobile-sidebar"
-            class="fixed inset-y-0 left-0 z-30 flex flex-col w-64 px-4 py-8 bg-white dark:bg-gray-800 border-r dark:border-gray-700 transform -translate-x-full transition-transform duration-300 ease-in-out md:translate-x-0 md:static">
+            class="fixed inset-y-0 left-0 z-30 flex flex-col w-64 px-4 pt-6 pb-4 bg-white dark:bg-gray-800 border-r dark:border-gray-700 transform -translate-x-full transition-transform duration-300 ease-in-out md:translate-x-0 md:static">
 
             <div class="flex items-center justify-between">
                 <a href="{% url 'dashboard' %}{% if selected_period %}?period={{ selected_period }}{% endif %}"
@@ -248,19 +246,18 @@
                         </button>
                     </div>
 
-                    <!-- Version & What's New -->
+                    <!-- Version & What's New (clickable together) -->
                     <div class="px-4 py-2 pb-0 text-center space-y-1">
                         <a href="{% url 'whats_new' %}"
-                           class="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-primary hover:underline">
-                            <span class="material-symbols-outlined text-sm">auto_awesome</span>
-                            <span>{% trans "What's New" %}</span>
-                            {% if has_unseen_whats_new %}
-                            <span class="whats-new-unread-dot inline-block w-2 h-2 rounded-full bg-amber-500 animate-pulse" aria-label="{% trans 'New updates' %}"></span>
-                            {% endif %}
+                           class="inline-flex flex-col items-center justify-center group">
+                            <span id="sidebar-version" class="text-xs text-gray-500 dark:text-gray-400 group-hover:text-primary transition-colors">{% trans "Version" %} {{ db_version }}</span>
+                            <span class="inline-flex items-center justify-center gap-1 text-[10px] leading-tight text-primary/80 group-hover:text-primary group-hover:underline">
+                                <span>{% trans "What's New" %}</span>
+                                {% if has_unseen_whats_new %}
+                                <span class="whats-new-unread-dot inline-block w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" aria-label="{% trans 'New updates' %}"></span>
+                                {% endif %}
+                            </span>
                         </a>
-                        <div>
-                            <span id="sidebar-version" class="text-xs text-gray-500 dark:text-gray-600">{% trans "Version" %} {{ db_version }}</span>
-                        </div>
                         <div id="sidebar-update-indicator"
                             class="hidden text-xs text-orange-500 dark:text-orange-400 mt-1">
                             ({% trans "Update Available" %})
@@ -272,14 +269,14 @@
 
         <div class="flex-1 flex flex-col overflow-hidden">
             <header id="app-header"
-                class="flex items-center justify-between p-4 bg-white dark:bg-gray-800 border-b dark:border-gray-700 w-full">
+                class="relative z-20 flex items-center justify-between p-4 bg-white dark:bg-gray-800 border-b dark:border-gray-700 w-full">
 
                 <button data-action="open-sidebar" class="md:hidden text-gray-600 dark:text-gray-400">
                     <span class="material-symbols-outlined">menu</span>
                 </button>
 
                 <div class="flex items-center space-x-4 ml-auto">
-                    <div class="flex items-center space-x-3">
+                    <div id="header-period-controls" class="flex items-center space-x-3">
 
                         {% if not is_child and is_dashboard %}
                         <button data-modal-action="open" data-modal="create-period"
@@ -387,7 +384,7 @@
                 </div>
             </header>
 
-            <main id="app-main" class="flex-1 overflow-x-hidden overflow-y-auto bg-background-light dark:bg-background-dark">
+            <main id="app-main" class="relative z-0 flex-1 overflow-x-hidden overflow-y-auto bg-background-light dark:bg-background-dark">
                 {% if messages %}
                 <div class="p-4">
                     {% for message in messages %}
@@ -427,6 +424,7 @@
     </div>
     {% endif %}
 
+    {% if not is_partial %}
     {% if user.is_authenticated and not is_child %}
     {% include 'finances/update_modal.html' %}
     {% endif %}
@@ -611,13 +609,16 @@
         </div>
     </div>
 
-    <script src="{% static 'finances/js/notifications.js' %}?v=20260216-002" defer></script>
+    {% endif %}
+
+    <script src="{% static 'finances/js/notifications.js' %}?v=20261224-001" defer></script>
 
 
 
-    {% block extra_js %}
-    {% endblock %}
+    <div id="app-extra-js">{% block extra_js %}
+    {% endblock %}</div>
 
+    {% if not is_partial %}
     <!-- Generic Alert/Confirm Modal -->
     <div id="generic-modal" class="hidden fixed inset-0 z-[9999] overflow-y-auto" aria-labelledby="modal-title"
         role="dialog" aria-modal="true">
@@ -662,6 +663,8 @@
         </div>
     </div>
 
+    {% endif %}
+
     <!-- Generic Modal JavaScript -->
 
 
@@ -671,11 +674,8 @@
     <!-- WebSocket Real-time Updates -->
     {% if user.is_authenticated %}
     <script src="{% static 'finances/js/websocket_manager.js' %}?v=20261223-002" defer></script>
-    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20261223-002" defer></script>
+    <script src="{% static 'finances/js/realtime_ui.js' %}?v=20261224-001" defer></script>
     {% endif %}
-
-    <!-- Common Utilities - Must load before other scripts -->
-    <script src="{% static 'finances/js/utils.js' %}?v=20261220-001" defer></script>
 
     <!-- PHASE 3: Generic Modal System (Promise-based API) -->
     <script src="{% static 'finances/js/generic_modal.js' %}?v=20260125-001" defer></script>
@@ -685,8 +685,8 @@
 
     <!-- PHASE 3 CSP Compliance: All inline scripts moved to external base.js -->
     <!-- Initial dark mode and DPI scaling run synchronously in <head> via dark_mode_init.js -->
-    <script src="{% static 'finances/js/base.js' %}?v=20261223-002" defer></script>
-    <script src="{% static 'finances/js/nav_transitions.js' %}?v=20261223-001" defer></script>
+    <script src="{% static 'finances/js/base.js' %}?v=20261224-003" defer></script>
+    <script src="{% static 'finances/js/nav_transitions.js' %}?v=20261224-003" defer></script>
 
     {% if user.is_authenticated %}
     <!-- Multi-currency sidebar menu (v1.8.0) -->
@@ -709,14 +709,15 @@
     }</script>
     <script src="{% static 'finances/js/currency_menu.js' %}?v=20261120-001" defer></script>
 
-    {% if has_unseen_whats_new and is_dashboard and whats_new_modal_release %}
+    {% if not is_partial and has_unseen_whats_new and is_dashboard and whats_new_modal_release %}
     <!-- Mobile-First What's New Auto Modal (v1.9.0) -->
     <div id="whats-new-modal"
          data-url-dismiss="{% url 'dismiss_whats_new_ajax' %}"
          role="dialog"
          aria-modal="true"
          aria-labelledby="wn-modal-title"
-         class="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4">
+         style="z-index: 9990;"
+         class="fixed inset-0 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4">
         <div class="bg-white dark:bg-gray-800 w-full sm:max-w-lg max-h-[92vh] sm:max-h-[85vh] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             <!-- Sticky Header -->
             <div class="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0">
@@ -799,48 +800,52 @@
                         <span>{{ slide.tip }}</span>
                     </div>
                     {% endif %}
-                    {% if slide.cta_url and slide.cta_label and slide.id != 'amazon-refunds' %}
-                    <div class="pt-1">
-                        <a href="{{ slide.cta_url }}" class="inline-flex items-center gap-1 min-h-[40px] px-3 py-1.5 rounded-lg bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors">
-                            <span>{{ slide.cta_label }}</span>
+                    {% if forloop.last and slide.actions %}
+                    <div class="flex flex-wrap gap-2 pt-1">
+                        {% for act in slide.actions %}
+                        <a href="{{ act.url }}" class="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors">
+                            <span class="material-symbols-outlined text-base">{{ act.icon }}</span>
+                            <span>{{ act.label }}</span>
                             <span class="material-symbols-outlined text-sm">arrow_forward</span>
                         </a>
+                        {% endfor %}
                     </div>
                     {% endif %}
                 </div>
                 {% endfor %}
             </div>
 
-            <!-- Progress dots -->
-            <div class="flex items-center justify-center gap-1.5 py-2 shrink-0">
-                {% for slide in whats_new_modal_release.slides %}
-                <button type="button" data-wn-dot="{{ forloop.counter0 }}"
-                        aria-label="{% trans 'Go to slide' %} {{ forloop.counter }}"
-                        class="h-2 rounded-full transition-all duration-200 {% if forloop.first %}w-6 bg-primary{% else %}w-2 bg-gray-300 dark:bg-gray-600{% endif %}"></button>
-                {% endfor %}
-            </div>
-
             <!-- Sticky Mobile-Friendly Footer (>=44px touch targets) -->
-            <div class="px-5 py-3 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0 bg-white dark:bg-gray-800">
-                <button type="button" id="wn-prev-btn"
-                        class="min-h-[44px] px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
-                    {% trans "Previous" %}
-                </button>
-                <div class="flex items-center gap-2">
-                    <button type="button" id="wn-next-btn"
-                            class="min-h-[44px] px-6 py-2 rounded-lg bg-primary text-white text-sm font-semibold hover:bg-primary/90">
-                        {% trans "Next" %}
+            <div class="px-5 py-3 border-t border-gray-200 dark:border-gray-700 shrink-0 bg-white dark:bg-gray-800 space-y-2.5">
+                <div class="flex items-center justify-between gap-3">
+                    <button type="button" id="wn-prev-btn"
+                            class="min-h-[44px] px-4 py-2 rounded-lg border border-gray-300 dark:border-gray-600 text-sm font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed">
+                        {% trans "Previous" %}
                     </button>
-                    <button type="button" id="wn-done-btn"
-                            class="hidden min-h-[44px] px-6 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700">
-                        {% trans "Got it!" %}
-                    </button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="wn-next-btn"
+                                class="min-h-[44px] px-6 py-2 rounded-lg bg-primary text-white text-sm font-semibold hover:bg-primary/90">
+                            {% trans "Next" %}
+                        </button>
+                        <button type="button" id="wn-done-btn"
+                                class="hidden min-h-[44px] px-6 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold hover:bg-green-700">
+                            {% trans "Got it!" %}
+                        </button>
+                    </div>
+                </div>
+                <!-- Progress dots underneath buttons -->
+                <div class="flex items-center justify-center gap-1.5 pt-0.5">
+                    {% for slide in whats_new_modal_release.slides %}
+                    <button type="button" data-wn-dot="{{ forloop.counter0 }}"
+                            aria-label="{% trans 'Go to slide' %} {{ forloop.counter }}"
+                            class="h-2 rounded-full transition-all duration-200 {% if forloop.first %}w-6 bg-primary{% else %}w-2 bg-gray-300 dark:bg-gray-600{% endif %}"></button>
+                    {% endfor %}
                 </div>
             </div>
         </div>
     </div>
     {% endif %}
-    <script src="{% static 'finances/js/whats_new.js' %}?v=20261220-001" defer></script>
+    <script src="{% static 'finances/js/whats_new.js' %}?v=20261224-006" defer></script>
     {% endif %}
 </body>
 

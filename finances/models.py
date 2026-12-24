@@ -856,6 +856,17 @@ class ShopListItem(models.Model):
     def __str__(self):
         return f"{self.description}: {self.amount}"
 
+    @property
+    def safe_link(self):
+        """Return link only when it uses http/https with a non-empty host."""
+        if not self.link:
+            return ''
+        from urllib.parse import urlparse
+        parsed = urlparse(self.link)
+        if parsed.scheme.lower() in ('http', 'https') and parsed.netloc:
+            return self.link
+        return ''
+
 
 class BankBalance(models.Model):
     """
