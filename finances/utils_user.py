@@ -29,12 +29,20 @@ def build_admin_username(family_name):
     """
     Return the next available admin username for a family name, following
     the pattern admin_<slug>_<NN> (NN zero-padded, starting at 01).
+    Gap-safe: probes for the first unused NN instead of using count() + 1.
     """
     slug = slugify_family_name(family_name)
     UserModel = get_user_model()
-    pattern = r'^admin_%s_[0-9]{2}$' % re.escape(slug)
-    existing = UserModel.objects.filter(username__regex=pattern).count()
-    return 'admin_%s_%02d' % (slug, existing + 1)
+    pattern = r'^admin_%s_[0-9]{2,}$' % re.escape(slug)
+    existing_usernames = set(
+        UserModel.objects.filter(username__regex=pattern).values_list('username', flat=True)
+    )
+    number = 1
+    while True:
+        candidate = 'admin_%s_%02d' % (slug, number)
+        if candidate not in existing_usernames:
+            return candidate
+        number += 1
 
 
 def display_name(user):

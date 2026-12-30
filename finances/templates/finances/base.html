@@ -32,7 +32,7 @@
         href="{% static 'finances/images/favicons/android-chrome-512x512.png' %}">
 
     <link rel="preload" href="{% static 'finances/fonts/MaterialSymbolsOutlined.woff2' %}" as="font" type="font/woff2" crossorigin />
-    <link href="{% static 'finances/css/tailwind.css' %}?v=20261223-001" rel="stylesheet" />
+    <link href="{% static 'finances/css/tailwind.css' %}?v=20261229-003" rel="stylesheet" />
     <link href="{% static 'finances/css/fonts.css' %}?v=20261224-001" rel="stylesheet" />
     <link href="{% static 'finances/css/transitions.css' %}?v=20261224-005" rel="stylesheet" />
 
@@ -648,9 +648,9 @@
                                 {% trans "Notification" %}
                             </h3>
                             <div class="mt-2">
-                                <p class="text-sm text-gray-500 dark:text-gray-300" id="modal-message">
+                                <div class="text-sm text-gray-500 dark:text-gray-300" id="modal-message">
                                     <!-- Message will be injected by JavaScript -->
-                                </p>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -678,10 +678,10 @@
     {% endif %}
 
     <!-- PHASE 3: Generic Modal System (Promise-based API) -->
-    <script src="{% static 'finances/js/generic_modal.js' %}?v=20260125-001" defer></script>
+    <script src="{% static 'finances/js/generic_modal.js' %}?v=20261229-001" defer></script>
 
     <!-- PHASE 3: Event Delegation Manager -->
-    <script src="{% static 'finances/js/event_delegation.js' %}?v=20261220-001" defer></script>
+    <script src="{% static 'finances/js/event_delegation.js' %}?v=20261229-001" defer></script>
 
     <!-- PHASE 3 CSP Compliance: All inline scripts moved to external base.js -->
     <!-- Initial dark mode and DPI scaling run synchronously in <head> via dark_mode_init.js -->

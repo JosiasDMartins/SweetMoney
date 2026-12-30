@@ -527,23 +527,25 @@ class SimulationModeTests(TestCase):
                 self.assertTrue(result['success'], result)
                 raw_bytes = Path(result['backup_path']).read_bytes()
                 data = json.loads(raw_bytes.decode('utf-8'))
-                models_exported = [obj['model'] for obj in data['objects']]
-                self.assertIn('finances.simulation', models_exported)
-                self.assertIn('finances.simulationflowgroup', models_exported)
-                self.assertIn('finances.simulationtransaction', models_exported)
-                self.assertIn('finances.shoplist', models_exported)
-                self.assertIn('finances.shoplistitem', models_exported)
-                self.assertIn('finances.investmentavailablebalance', models_exported)
+                self.assertEqual(data['format_version'], '3.0')
+                self.assertTrue(data['checksum'].startswith('sha256:'))
+                sections = data['data']
+                self.assertTrue(sections['finances.simulation'])
+                self.assertTrue(sections['finances.simulationflowgroup'])
+                self.assertTrue(sections['finances.simulationtransaction'])
+                self.assertTrue(sections['finances.shoplist'])
+                self.assertTrue(sections['finances.shoplistitem'])
+                self.assertTrue(sections['finances.investmentavailablebalance'])
 
                 # Verify card container appears before linked group for safe self-FK restore (real & simulation)
-                real_fg_objs = [o for o in data['objects'] if o['model'] == 'finances.flowgroup']
-                real_card_idx = next(i for i, o in enumerate(real_fg_objs) if o['pk'] == self.card_usd.id)
-                real_linked_idx = next(i for i, o in enumerate(real_fg_objs) if o['pk'] == self.card_linked_usd.id)
+                real_fg_objs = sections['finances.flowgroup']
+                real_card_idx = next(i for i, o in enumerate(real_fg_objs) if o['ref'] == self.card_usd.id)
+                real_linked_idx = next(i for i, o in enumerate(real_fg_objs) if o['ref'] == self.card_linked_usd.id)
                 self.assertLess(real_card_idx, real_linked_idx)
 
-                fg_objs = [o for o in data['objects'] if o['model'] == 'finances.simulationflowgroup']
-                card_idx = next(i for i, o in enumerate(fg_objs) if o['pk'] == card.id)
-                linked_idx = next(i for i, o in enumerate(fg_objs) if o['pk'] == linked.id)
+                fg_objs = sections['finances.simulationflowgroup']
+                card_idx = next(i for i, o in enumerate(fg_objs) if o['ref'] == card.id)
+                linked_idx = next(i for i, o in enumerate(fg_objs) if o['ref'] == linked.id)
                 self.assertLess(card_idx, linked_idx)
 
                 # Round-trip restore check (single-family DB)

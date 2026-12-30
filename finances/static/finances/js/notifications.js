@@ -426,14 +426,17 @@
                     notificationList.innerHTML = '<div class="px-4 py-3 text-sm text-gray-500 dark:text-gray-400 text-center">No notifications</div>';
                 }
 
-                // Navigate to target URL
-                window.location.href = targetUrl;
+                // Navigate only to same-origin single-slash relative URLs
+                if (typeof targetUrl === 'string' && targetUrl.startsWith('/') && !targetUrl.startsWith('//')) {
+                    window.location.href = targetUrl;
+                }
             }
         })
         .catch(error => {
             console.error('[NOTIF JS] Error acknowledging notification:', error);
-            // Navigate anyway
-            window.location.href = targetUrl;
+            if (typeof targetUrl === 'string' && targetUrl.startsWith('/') && !targetUrl.startsWith('//')) {
+                window.location.href = targetUrl;
+            }
         });
     }
 

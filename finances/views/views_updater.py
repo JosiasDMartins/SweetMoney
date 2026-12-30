@@ -1,4 +1,5 @@
 import io
+import os
 import sys
 import time
 import json
@@ -96,13 +97,17 @@ def check_for_updates(request):
 
     if local_update_needed:
         local_scripts = get_available_update_scripts(db_version, target_version)
+        public_scripts = [
+            {'filename': s['filename'], 'version': s['version'], 'description': s['description']}
+            for s in local_scripts
+        ] if is_admin else []
         return JsonResponse({
             'needs_update': True,
             'update_type': 'local',
             'current_version': db_version,
             'target_version': target_version,
             'has_scripts': len(local_scripts) > 0,
-            'update_scripts': local_scripts,
+            'update_scripts': public_scripts,
             'can_skip': False,
             'is_admin': is_admin
         })
@@ -163,13 +168,17 @@ def manual_check_updates(request):
 
     if local_update_needed:
         local_scripts = get_available_update_scripts(db_version, target_version)
+        public_scripts = [
+            {'filename': s['filename'], 'version': s['version'], 'description': s['description']}
+            for s in local_scripts
+        ] if is_admin else []
         return JsonResponse({
             'needs_update': True,
             'update_type': 'local',
             'current_version': db_version,
             'target_version': target_version,
             'has_scripts': len(local_scripts) > 0,
-            'update_scripts': local_scripts,
+            'update_scripts': public_scripts,
             'can_skip': False,
             'is_admin': is_admin
         })
@@ -243,11 +252,18 @@ def get_available_update_scripts(from_version, to_version):
     return applicable_scripts
 
 
+def _web_updates_allowed():
+    """Return False when in-app web updates are disabled (e.g. immutable Docker container)."""
+    setting_val = getattr(settings, 'ALLOW_WEB_UPDATES', None)
+    if isinstance(setting_val, bool):
+        return setting_val
+    return os.environ.get('ALLOW_WEB_UPDATES', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
 def run_migrations():
-    """Execute 'makemigrations' and 'migrate'."""
+    """Execute Django 'migrate' without generating migrations at runtime."""
     try:
         output = io.StringIO()
-        call_command('makemigrations', stdout=output, stderr=output, interactive=False)
         call_command('migrate', stdout=output, stderr=output, interactive=False)
         return True, output.getvalue()
     except Exception as e:
@@ -265,6 +281,13 @@ def apply_local_updates(request):
     if not _has_recent_admin_auth(request, admin_member.family_id):
         return JsonResponse(
             {'success': False, 'error': _('Admin password verification required.')},
+            status=403,
+        )
+
+    from ..models import Family
+    if Family.objects.count() > 1 and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': _('Superuser permission is required for global updates on multi-family servers.')},
             status=403,
         )
 
@@ -448,6 +471,15 @@ def download_github_update(request):
             status=403,
         )
 
+    if not _web_updates_allowed():
+        return JsonResponse(
+            {
+                'success': False,
+                'error': _('Web updates are disabled in this container. Please update by pulling the latest Docker image.'),
+            },
+            status=403,
+        )
+
     try:
         data = json.loads(request.body)
         zipball_url = data.get('zipball_url')
@@ -458,7 +490,14 @@ def download_github_update(request):
                 'error': _('Missing required parameter: zipball_url'),
             }, status=400)
 
-        has_github_update, github_release = check_github_update(VERSION)
+        from ..models import Family
+        if Family.objects.count() > 1 and not request.user.is_superuser:
+            return JsonResponse(
+                {'success': False, 'error': _('Superuser permission is required for global updates on multi-family servers.')},
+                status=403,
+            )
+
+        has_github_update, github_release = check_github_update(VERSION, force_refresh=True)
         if not has_github_update or not github_release:
             return JsonResponse({
                 'success': False,
@@ -566,10 +605,6 @@ def verify_admin_password(request):
         return JsonResponse({'success': False, 'error': _('Only Parents and Admins can verify the admin password.')}, status=403)
 
     rl_key = f"{request.user.id}:{get_client_ip(request)}"
-    limited, _retry_after = is_rate_limited('verify_admin_pw', rl_key, max_attempts=5, window_seconds=900)
-    if limited:
-        return JsonResponse({'success': False, 'error': _('Too many failed attempts. Please try again later.')}, status=429)
-
     admin_member = FamilyMember.objects.filter(
         family=member.family,
         role='ADMIN'
@@ -578,11 +613,20 @@ def verify_admin_password(request):
     if not admin_member:
         return JsonResponse({'success': False, 'error': _('No Admin user found for this family.')}, status=400)
 
+    admin_rl_key = str(admin_member.user_id)
+    limited, _retry_after = is_rate_limited('verify_admin_pw', rl_key, max_attempts=5, window_seconds=900)
+    admin_limited, _admin_retry = is_rate_limited('admin_pw_check', admin_rl_key, max_attempts=10, window_seconds=900)
+    if limited or admin_limited:
+        return JsonResponse({'success': False, 'error': _('Too many failed attempts. Please try again later.')}, status=429)
+
     if not admin_member.user.check_password(password):
         record_failed_attempt('verify_admin_pw', rl_key, window_seconds=900)
+        record_failed_attempt('admin_pw_check', admin_rl_key, window_seconds=900)
         return JsonResponse({'success': False, 'error': _('Incorrect admin password.')}, status=400)
 
     clear_rate_limit('verify_admin_pw', rl_key)
+    clear_rate_limit('admin_pw_check', admin_rl_key)
+    request.session.cycle_key()
     request.session['admin_update_verified_at'] = time.time()
     request.session['admin_update_verified_family_id'] = member.family_id
     return JsonResponse({'success': True, 'message': _('Admin password verified.')})
@@ -594,6 +638,13 @@ def skip_updates(request):
     _admin_member, error_response = _require_admin(request)
     if error_response:
         return error_response
+
+    from ..models import Family
+    if Family.objects.count() > 1 and not request.user.is_superuser:
+        return JsonResponse(
+            {'success': False, 'error': _('Superuser permission is required to skip updates on multi-family servers.')},
+            status=403,
+        )
 
     try:
         data = json.loads(request.body)

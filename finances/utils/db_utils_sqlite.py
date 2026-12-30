@@ -19,6 +19,11 @@ from django.utils.translation import gettext as _
 logger = logging.getLogger(__name__)
 
 
+def _quote_sqlite_ident(name):
+    """Safely double-quote a SQLite identifier to prevent SQL injection."""
+    return '"' + str(name).replace('"', '""') + '"'
+
+
 # ============================================================
 # SQLite Detection and Verification Functions
 # ============================================================
@@ -476,7 +481,7 @@ def restore_sqlite_from_file(uploaded_file):
             'details': str (only if success=False)
         }
     """
-    lock_file = Path(settings.BASE_DIR) / '.restore_lock'
+    lock_file = Path(tempfile.gettempdir()) / 'sweetmoney_restore.lock'
     temp_backup_path = None
     backup_old = None
 
@@ -653,7 +658,7 @@ def restore_sqlite_from_file(uploaded_file):
                 wipe_cursor.execute("PRAGMA foreign_keys = OFF")  # Disable FK constraints
                 for table in tables:
                     try:
-                        wipe_cursor.execute(f"DROP TABLE IF EXISTS {table}")
+                        wipe_cursor.execute(f"DROP TABLE IF EXISTS {_quote_sqlite_ident(table)}")
                     except Exception as drop_error:
                         logger.warning(f"[SQLITE_RESTORE] Could not drop table {table}: {drop_error}")
 
@@ -662,7 +667,7 @@ def restore_sqlite_from_file(uploaded_file):
                 indexes = [row[0] for row in wipe_cursor.fetchall()]
                 for index in indexes:
                     try:
-                        wipe_cursor.execute(f"DROP INDEX IF EXISTS {index}")
+                        wipe_cursor.execute(f"DROP INDEX IF EXISTS {_quote_sqlite_ident(index)}")
                     except Exception:
                         pass
 
@@ -670,7 +675,7 @@ def restore_sqlite_from_file(uploaded_file):
                 views = [row[0] for row in wipe_cursor.fetchall()]
                 for view in views:
                     try:
-                        wipe_cursor.execute(f"DROP VIEW IF EXISTS {view}")
+                        wipe_cursor.execute(f"DROP VIEW IF EXISTS {_quote_sqlite_ident(view)}")
                     except Exception:
                         pass
 
@@ -678,7 +683,7 @@ def restore_sqlite_from_file(uploaded_file):
                 triggers = [row[0] for row in wipe_cursor.fetchall()]
                 for trigger in triggers:
                     try:
-                        wipe_cursor.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                        wipe_cursor.execute(f"DROP TRIGGER IF EXISTS {_quote_sqlite_ident(trigger)}")
                     except Exception:
                         pass
 

@@ -1,10 +1,12 @@
 import json
+import logging
 import decimal
 from decimal import Decimal, InvalidOperation
 from datetime import datetime as dt_datetime
 from datetime import date
 
-from django.http import JsonResponse, HttpResponseBadRequest, HttpResponseForbidden
+from django.conf import settings
+from django.http import Http404, JsonResponse, HttpResponseBadRequest, HttpResponseForbidden
 from django.contrib.auth.decorators import login_required
 from django.utils.translation import gettext as _
 from django.utils import timezone
@@ -51,6 +53,18 @@ from .views_utils import (
     money_to_decimal,
     normalize_decimal_input
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+def _ajax_server_error(exc, include_status=False, fallback=None):
+    logger.exception("[AJAX] Unexpected server error: %s", exc)
+    msg = str(exc) if settings.DEBUG else (fallback or _('A server error occurred.'))
+    payload = {'error': msg}
+    if include_status:
+        payload['status'] = 'error'
+    return JsonResponse(payload, status=500)
 
 
 @login_required
@@ -103,44 +117,40 @@ def reorder_flow_items_ajax(request):
                         to_update.append(tx)
             if to_update:
                 Transaction.objects.bulk_update(to_update, ['order'])
+                updated_ids = [t.id for t in to_update]
 
-        # v1.8.1 (T18): broadcast the new order so other clients re-sort
-        # their rows without a reload. Deferred to on_commit: this view is
-        # atomic and the broadcast must never fire for a rolled-back save.
-        affected_ids = [d.get('id') for d in items_data if d.get('id')]
+                def _broadcast_flow_items_reordered():
+                    reordered_items = Transaction.objects.filter(
+                        id__in=updated_ids, flow_group__family=family
+                    ).order_by('order')
+                    if not reordered_items.exists():
+                        return
+                    first = reordered_items.first()
+                    broadcast_data = {
+                        'currency': (first.flow_group.currency if first.flow_group else '') or '',
+                        'flow_group_id': first.flow_group_id,
+                        'items': [
+                            {'id': t.id, 'order': t.order}
+                            for t in reordered_items
+                        ],
+                    }
+                    try:
+                        child_ids = WebSocketBroadcaster._flowgroup_child_recipient_ids(first.flow_group) if first.flow_group else []
+                        WebSocketBroadcaster.broadcast_to_adults_and_children(
+                            family_id=family.id,
+                            child_member_ids=child_ids,
+                            message_type='flowgroup_items_reordered',
+                            data=broadcast_data,
+                            actor_user=request.user
+                        )
+                    except Exception as e:
+                        print(f"[WebSocket] Broadcast error on flow items reorder: {e}")
 
-        def _broadcast_flow_items_reordered():
-            reordered_items = Transaction.objects.filter(
-                id__in=affected_ids, flow_group__family=family
-            ).order_by('order')
-            if not reordered_items.exists():
-                return
-            first = reordered_items.first()
-            broadcast_data = {
-                # Transaction carries no currency of its own: the silo lives
-                # on the FlowGroup (empty for the default currency).
-                'currency': (first.flow_group.currency if first.flow_group else '') or '',
-                'flow_group_id': first.flow_group_id,
-                'items': [
-                    {'id': t.id, 'order': t.order}
-                    for t in reordered_items
-                ],
-            }
-            try:
-                WebSocketBroadcaster.broadcast_to_family(
-                    family_id=family.id,
-                    message_type='flowgroup_items_reordered',
-                    data=broadcast_data,
-                    actor_user=request.user
-                )
-            except Exception as e:
-                print(f"[WebSocket] Broadcast error on flow items reorder: {e}")
-
-        db_transaction.on_commit(_broadcast_flow_items_reordered)
+                db_transaction.on_commit(_broadcast_flow_items_reordered)
 
         return JsonResponse({'status': 'success'})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 def _is_post_closing_next_bill_tx(family, flow_group, tx_date):
@@ -230,6 +240,10 @@ def save_flow_item_ajax(request):
             
         old_flow_group = None
         old_date = None
+        old_was_investment = False
+        old_realized = False
+        old_amount = Decimal('0.00')
+        old_currency = currency.strip().upper() if currency else ''
         if is_new:
             # Nova transação
             max_order = Transaction.objects.filter(flow_group=flow_group).aggregate(max_order=Max('order'))['max_order']
@@ -267,20 +281,40 @@ def save_flow_item_ajax(request):
             ):
                 return HttpResponseForbidden(_("You don't have permission to edit this income entry."))
 
+            if not can_access_flow_group(transaction.flow_group, current_member):
+                return HttpResponseForbidden(_("You don't have permission to edit transactions in this group."))
+
+            if current_member.role == 'CHILD' and flow_group.is_kids_group and (
+                not transaction.is_child_expense or transaction.member_id != current_member.id
+            ):
+                return HttpResponseForbidden(_("You don't have permission to edit this entry."))
+
             old_flow_group = transaction.flow_group
             old_date = transaction.date
+            from ..utils.investment_utils import resolve_flowgroup_currency
+            old_was_investment = bool(transaction.flow_group.is_investment)
+            old_realized = bool(transaction.realized)
+            old_amount = transaction.amount.amount if transaction.amount is not None else Decimal('0.00')
+            old_currency = resolve_flowgroup_currency(family, transaction.flow_group)
             if current_member.role == 'CHILD':
                 transaction.member = current_member
             elif member_id:
                 member = get_object_or_404(FamilyMember, id=member_id, family=family)
                 transaction.member = member
 
-        # Backend-first lock enforcement for closed/paid credit card bills
+        # Backend-first lock enforcement for closed/paid credit card bills (check target and source copy)
         if flow_group.is_credit_card:
             from ..utils.credit_card_utils import is_card_bill_locked
-            if is_card_bill_locked(flow_group, family, flow_group.period_start_date):
+            target_locked = is_card_bill_locked(flow_group, family, flow_group.period_start_date)
+            source_locked = (
+                not is_new
+                and transaction.flow_group_id != flow_group.id
+                and is_card_bill_locked(transaction.flow_group, family, transaction.flow_group.period_start_date)
+            )
+            if target_locked or source_locked:
                 is_next_bill_only = (
-                    _is_post_closing_next_bill_tx(family, flow_group, date)
+                    not source_locked
+                    and _is_post_closing_next_bill_tx(family, flow_group, date)
                     and (is_new or _is_post_closing_next_bill_tx(family, flow_group, old_date))
                 )
                 if not is_next_bill_only:
@@ -288,11 +322,17 @@ def save_flow_item_ajax(request):
                         return HttpResponseForbidden(
                             _("Only Parents and Admins can edit a closed credit card bill.")
                         )
-                    if data.get('allow_closed_edit') is False:
+                    if not data.get('allow_closed_edit'):
                         return JsonResponse(
                             {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
                             status=400,
                         )
+
+        # Enforce CHILD accounting locks (cannot flip is_child_expense or create recurring items)
+        if current_member.role == 'CHILD':
+            is_fixed = False
+            if flow_group.is_kids_group:
+                transaction.is_child_expense = True
 
         transaction.description = description
         # Allow negative amounts for Credit Card groups (refunds), use abs() for other types
@@ -431,6 +471,26 @@ def save_flow_item_ajax(request):
                         groups_to_sync.add(copy_for_bill)
         for sync_group in groups_to_sync:
             _sync_card_bill_after_item_change(family, sync_group)
+
+        # Keep stored Available Investment Balance in sync with realized investment items
+        from ..utils.investment_utils import adjust_available_balance, resolve_flowgroup_currency
+        old_contrib = old_amount if (old_was_investment and old_realized and old_amount > 0) else Decimal('0.00')
+        new_currency = resolve_flowgroup_currency(family, target_flow_group)
+        new_amount = transaction.amount.amount
+        new_contrib = (
+            new_amount
+            if (target_flow_group.is_investment and transaction.realized and new_amount > 0)
+            else Decimal('0.00')
+        )
+        if old_currency == new_currency:
+            if new_contrib != old_contrib:
+                adjust_available_balance(family, new_currency, new_contrib - old_contrib, user=request.user)
+        else:
+            if old_contrib > 0:
+                adjust_available_balance(family, old_currency, -old_contrib, user=request.user)
+            if new_contrib > 0:
+                adjust_available_balance(family, new_currency, new_contrib, user=request.user)
+
         if _dbg:
             print(f"[DEBUG] Transaction saved with ID: {transaction.id}")
             print(f"[DEBUG] After save - transaction.amount.amount: {transaction.amount.amount}")
@@ -546,7 +606,7 @@ def save_flow_item_ajax(request):
         import traceback
         error_trace = traceback.format_exc()
         print(f"[ERROR] Error in save_flow_item_ajax: {error_trace}")
-        return JsonResponse({'error': f'A server error occurred: {str(e)}'}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -575,6 +635,10 @@ def delete_flow_item_ajax(request):
                 return HttpResponseForbidden(_("You don't have permission to delete this income entry."))
         elif not can_access_flow_group(transaction.flow_group, current_member):
             return HttpResponseForbidden(_("You don't have permission to delete from this group."))
+        elif current_member.role == 'CHILD' and transaction.flow_group.is_kids_group and (
+            not transaction.is_child_expense or transaction.member_id != current_member.id
+        ):
+            return HttpResponseForbidden(_("You don't have permission to delete this entry."))
 
         if transaction.flow_group.is_credit_card:
             from ..utils.credit_card_utils import is_card_bill_locked
@@ -584,20 +648,26 @@ def delete_flow_item_ajax(request):
                         return HttpResponseForbidden(
                             _("Only Parents and Admins can edit a closed credit card bill.")
                         )
-                    if data.get('allow_closed_edit') is False:
+                    if not data.get('allow_closed_edit'):
                         return JsonResponse(
                             {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
                             status=400,
                         )
 
         # Store data before deleting
+        from ..utils.investment_utils import adjust_available_balance, resolve_flowgroup_currency
         family_id = transaction.flow_group.family.id
         flow_group = transaction.flow_group
         tx_date = transaction.date
         is_investment = transaction.flow_group.is_investment
         is_income = transaction.flow_group.group_type == 'INCOME'
+        was_realized = bool(transaction.realized)
+        tx_amount = transaction.amount.amount if transaction.amount is not None else Decimal('0.00')
+        tx_currency = resolve_flowgroup_currency(family, flow_group)
 
         transaction.delete()
+        if is_investment and was_realized and tx_amount > 0:
+            adjust_available_balance(family, tx_currency, -tx_amount, user=request.user)
         delete_sync_groups = {flow_group}
         card_ref = flow_group.linked_card if flow_group.linked_card_id else (
             flow_group if flow_group.is_credit_card else None
@@ -639,7 +709,7 @@ def delete_flow_item_ajax(request):
         return JsonResponse({'status': 'success', 'transaction_id': transaction_id})
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 def _sync_card_bill_after_item_change(family, flow_group):
@@ -742,7 +812,7 @@ def toggle_kids_group_realized_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -769,6 +839,8 @@ def toggle_credit_card_closed_ajax(request):
             return JsonResponse({'error': _('Missing flow_group_id.')}, status=400)
 
         flow_group = get_object_or_404(FlowGroup, id=flow_group_id, family=family)
+        if not can_access_flow_group(flow_group, current_member):
+            return HttpResponseForbidden(_("You don't have permission to access this credit card."))
 
         if not flow_group.is_credit_card:
             return JsonResponse({'error': _('Can only toggle closed for Credit Card groups.')}, status=400)
@@ -820,7 +892,7 @@ def toggle_credit_card_closed_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 def _serialize_credit_card(card):
@@ -857,6 +929,8 @@ def list_credit_card_closed_cycles_ajax(request):
     card = get_object_or_404(
         FlowGroup, id=card_id, family=family,
         is_credit_card=True, linked_card__isnull=True)
+    if not can_access_flow_group(card, current_member):
+        return HttpResponseForbidden(_("You don't have permission to access this credit card."))
 
     from ..utils.credit_card_utils import (
         _bill_label, get_card_bill_payment, get_payable_bills,
@@ -931,6 +1005,8 @@ def mark_credit_card_bill_paid_ajax(request):
         card = get_object_or_404(
             FlowGroup, id=card_id, family=family,
             is_credit_card=True, linked_card__isnull=True)
+        if not can_access_flow_group(card, current_member):
+            return HttpResponseForbidden(_("You don't have permission to access this credit card."))
 
         try:
             paid_in_period = date.fromisoformat(str(paid_in_period_raw))
@@ -1020,10 +1096,10 @@ def _validate_credit_card_payload(family, data, exclude_id=None):
         due_day = int(due_day_raw)
     except (TypeError, ValueError):
         return None, None, None, None, None, JsonResponse(
-            {'error': _('Due day must be a number between 1 and 31.')}, status=400)
-    if not 1 <= due_day <= 31:
+            {'error': _('Due day must be a number between 1 and 28.')}, status=400)
+    if not 1 <= due_day <= 28:
         return None, None, None, None, None, JsonResponse(
-            {'error': _('Due day must be a number between 1 and 31.')}, status=400)
+            {'error': _('Due day must be a number between 1 and 28.')}, status=400)
 
     is_shared = bool(data.get('is_shared', False))
 
@@ -1149,7 +1225,7 @@ def create_credit_card_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1174,6 +1250,8 @@ def update_credit_card_ajax(request):
             return JsonResponse({'error': _('Missing credit_card_id.')}, status=400)
 
         card = get_object_or_404(FlowGroup, id=card_id, family=family)
+        if not can_access_flow_group(card, current_member):
+            return HttpResponseForbidden(_("You don't have permission to access this credit card."))
         if not card.is_card:
             return JsonResponse({'error': _('This Flow Group is not a credit card.')}, status=400)
 
@@ -1267,7 +1345,7 @@ def update_credit_card_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1324,6 +1402,8 @@ def list_credit_cards_ajax(request):
             ):
                 amazon_pending_map[(row['target_card_name'], row['target_card_currency'])] = row['cnt']
         for card in cards:
+            if not can_access_flow_group(card, current_member):
+                continue
             card_data = _serialize_credit_card(card)
             if include_totals:
                 pool_txs = _get_cycle_pool_transactions(card, cycle_start=shared_cycle_start)
@@ -1351,7 +1431,7 @@ def list_credit_cards_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1395,36 +1475,32 @@ def reorder_flow_groups_ajax(request):
         if to_update:
             FlowGroup.objects.bulk_update(to_update, ['order'])
 
-        # Real-time WebSocket broadcast for reorder.
-        # v1.8.1 (T17): rebuild the payload from the DB so it carries the
-        # currency silo — clients ignore broadcasts from another currency
-        # silo (see base.js broadcastMatchesActiveCurrency). Legacy keys
-        # ('id', 'order') are preserved; 'currency' is added per group.
-        affected_ids = [g.get('id') for g in groups_data if g.get('id')]
-        reordered_groups = FlowGroup.objects.filter(
-            id__in=affected_ids, family=family
-        ).order_by('order')
-        broadcast_data = {
-            'currency': reordered_groups.first().currency if reordered_groups.exists() else '',
-            'groups': [
-                {'id': g.id, 'order': g.order, 'currency': g.currency}
-                for g in reordered_groups
-            ],
-        }
-        try:
-            WebSocketBroadcaster.broadcast_to_family(
-                family_id=family.id,
-                message_type='flowgroup_reordered',
-                data=broadcast_data,
-                actor_user=request.user
-            )
-        except Exception as e:
-            print(f"[WebSocket] Broadcast error on FlowGroup reorder: {e}")
+            # Only broadcast groups that the caller actually updated
+            updated_ids = [g.id for g in to_update]
+            reordered_groups = FlowGroup.objects.filter(
+                id__in=updated_ids, family=family
+            ).order_by('order')
+            broadcast_data = {
+                'currency': reordered_groups.first().currency if reordered_groups.exists() else '',
+                'groups': [
+                    {'id': g.id, 'order': g.order, 'currency': g.currency}
+                    for g in reordered_groups
+                ],
+            }
+            try:
+                WebSocketBroadcaster.broadcast_to_adults(
+                    family_id=family.id,
+                    message_type='flowgroup_reordered',
+                    data=broadcast_data,
+                    actor_user=request.user
+                )
+            except Exception as e:
+                print(f"[WebSocket] Broadcast error on FlowGroup reorder: {e}")
 
         return JsonResponse({'status': 'success'})
         
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1476,43 +1552,42 @@ def reorder_income_items_ajax(request):
 
         if to_update:
             Transaction.objects.bulk_update(to_update, ['order'])
+            updated_ids = [t.id for t in to_update]
 
-        def _broadcast_income_items_reordered():
-            reordered_items = list(
-                Transaction.objects.filter(
-                    id__in=affected_ids,
-                    flow_group__family=family,
-                    flow_group__group_type='INCOME'
-                ).select_related('flow_group').order_by('order')
-            )
-            if not reordered_items:
-                return
-            first = reordered_items[0]
-            broadcast_data = {
-                # Transaction carries no currency of its own: the silo lives
-                # on the FlowGroup (empty for the default currency).
-                'currency': (first.flow_group.currency if first.flow_group else '') or '',
-                'items': [
-                    {'id': t.id, 'order': t.order}
-                    for t in reordered_items
-                ],
-            }
-            try:
-                WebSocketBroadcaster.broadcast_to_family(
-                    family_id=family.id,
-                    message_type='income_items_reordered',
-                    data=broadcast_data,
-                    actor_user=request.user
+            def _broadcast_income_items_reordered():
+                reordered_items = list(
+                    Transaction.objects.filter(
+                        id__in=updated_ids,
+                        flow_group__family=family,
+                        flow_group__group_type='INCOME'
+                    ).select_related('flow_group').order_by('order')
                 )
-            except Exception as e:
-                print(f"[WebSocket] Broadcast error on income items reorder: {e}")
+                if not reordered_items:
+                    return
+                first = reordered_items[0]
+                broadcast_data = {
+                    'currency': (first.flow_group.currency if first.flow_group else '') or '',
+                    'items': [
+                        {'id': t.id, 'order': t.order}
+                        for t in reordered_items
+                    ],
+                }
+                try:
+                    WebSocketBroadcaster.broadcast_to_adults(
+                        family_id=family.id,
+                        message_type='income_items_reordered',
+                        data=broadcast_data,
+                        actor_user=request.user
+                    )
+                except Exception as e:
+                    print(f"[WebSocket] Broadcast error on income items reorder: {e}")
 
-        db_transaction.on_commit(_broadcast_income_items_reordered)
+            db_transaction.on_commit(_broadcast_income_items_reordered)
 
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1533,20 +1608,35 @@ def delete_flow_group_view(request, group_id):
         group_name = flow_group.name
         group_id_str = str(flow_group.id)
         family_id = flow_group.family.id
+        delete_child_ids = WebSocketBroadcaster._flowgroup_child_recipient_ids(flow_group)
 
         # Steps 1-3: unmark the recurring chain so nothing is recreated later
         from ..recurring_utils import suppress_group_recreation
         suppress_group_recreation(family, flow_group)
 
+        from ..utils.investment_utils import (
+            adjust_available_balance,
+            flowgroup_realized_investment_total,
+            resolve_flowgroup_currency,
+        )
+        inv_total = Decimal('0.00')
+        group_currency = ''
+        if flow_group.is_investment:
+            inv_total = flowgroup_realized_investment_total(flow_group)
+            group_currency = resolve_flowgroup_currency(family, flow_group)
+
         # Step 4: Now safely delete the FlowGroup
         flow_group.delete()
+        if inv_total > 0:
+            adjust_available_balance(family, group_currency, -inv_total, user=request.user)
         from ..recurring_utils import invalidate_recurring_cache
         invalidate_recurring_cache(family_id)
 
-        # Real-time WebSocket broadcast
+        # Real-time WebSocket broadcast scoped to authorized recipients only
         try:
-            WebSocketBroadcaster.broadcast_to_family(
+            WebSocketBroadcaster.broadcast_to_adults_and_children(
                 family_id=family_id,
+                child_member_ids=delete_child_ids,
                 message_type='flowgroup_deleted',
                 data={'id': group_id_str, 'name': group_name},
                 actor_user=request.user
@@ -1560,7 +1650,7 @@ def delete_flow_group_view(request, group_id):
         })
         
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -1634,7 +1724,7 @@ def copy_previous_period_ajax(request):
         })
         
     except Exception as e:
-        return JsonResponse({'error': _('Error copying period: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('Error copying period.'))
 
 
 @login_required
@@ -1657,7 +1747,7 @@ def check_period_empty_ajax(request):
         })
         
     except Exception as e:
-        return JsonResponse({'error': _('Error checking period: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('Error checking period.'))
 
 
 @login_required
@@ -1804,7 +1894,7 @@ def delete_bank_balance_ajax(request):
         # Real-time WebSocket broadcast
         try:
             db_transaction.on_commit(
-                lambda: WebSocketBroadcaster.broadcast_to_family(
+                lambda: WebSocketBroadcaster.broadcast_to_adults(
                     family_id=family_id,
                     message_type='bank_balance_deleted',
                     data={
@@ -2134,10 +2224,24 @@ def delete_period_ajax(request):
 
         if is_current_period:
             # Current period: Clear all FlowGroups and Transactions, but keep Period entry
+            from ..utils.investment_utils import adjust_available_balance, resolve_flowgroup_currency
             flow_groups = FlowGroup.objects.filter(
                 family=family,
                 period_start_date=period_start
             )
+
+            # Capture realized investment totals per currency before deleting current period data
+            inv_totals_by_currency = {}
+            for tx in Transaction.objects.filter(
+                flow_group__in=flow_groups,
+                flow_group__is_investment=True,
+                realized=True,
+                amount__gt=0,
+            ).select_related('flow_group'):
+                curr = resolve_flowgroup_currency(family, tx.flow_group)
+                inv_totals_by_currency[curr] = (
+                    inv_totals_by_currency.get(curr, Decimal('0.00')) + tx.amount.amount
+                )
 
             # Delete transactions first
             transaction_count = Transaction.objects.filter(
@@ -2149,6 +2253,10 @@ def delete_period_ajax(request):
             # Delete flow groups
             flow_group_count = flow_groups.count()
             flow_groups.delete()
+
+            for curr, total in inv_totals_by_currency.items():
+                if total > 0:
+                    adjust_available_balance(family, curr, -total, user=request.user)
 
             # Delete bank balances for this period
             BankBalance.objects.filter(
@@ -2291,7 +2399,7 @@ def get_balance_summary_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2335,7 +2443,7 @@ def get_ytd_metrics_ajax(request):
         import traceback
         error_trace = traceback.format_exc()
         print(f"[ERROR] Error in get_ytd_metrics_ajax: {error_trace}")
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2419,8 +2527,10 @@ def toggle_flowgroup_recurring_ajax(request):
             'message': _('Recurring status updated successfully')
         })
 
+    except Http404:
+        raise
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2461,7 +2571,7 @@ def toggle_transaction_fixed_ajax(request):
             if is_card_bill_locked(flow_group, family, flow_group.period_start_date):
                 if (
                     not _is_post_closing_next_bill_tx(family, flow_group, transaction.date)
-                    and data.get('allow_closed_edit') is False
+                    and not data.get('allow_closed_edit')
                 ):
                     return JsonResponse(
                         {'error': _('This bill is closed. Click Edit Bill to make corrections.')},
@@ -2526,43 +2636,29 @@ def toggle_transaction_fixed_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 def health_check_api(request):
     """
-    Simple health check endpoint for the updater to verify the server is running.
-    Returns 200 OK if the server is responsive.
-    This is used after updates to check if the server has restarted successfully.
-
-    NOTE: This endpoint does NOT require authentication because it's used to verify
-    the server is back online after a restart, when the user's session may be invalid.
+    Simple health check endpoint for the updater and Docker healthchecks.
+    Returns minimal {"status": "ok"} for unauthenticated callers and includes
+    version diagnostics only for authenticated ADMIN users.
     """
     from ..models import SystemVersion
-    from django.conf import settings
     from ..context_processors import VERSION
 
     try:
-        # Try to access the database to ensure it's responsive
         db_version = SystemVersion.get_current_version()
-
-        return JsonResponse({
-            'status': 'ok',
-            'db_version': db_version or '0.0.0',
-            # Code version next to the DB version: after an update the pair
-            # instantly shows whether the new code is actually serving
-            # (issue #47: a release cut from the wrong ref serves the old
-            # code with db_version == code_version while the release tag
-            # stays higher).
-            'code_version': VERSION,
-            'debug': getattr(settings, 'DEBUG', False)
-        })
-    except Exception as e:
-        # If there's any error, return 503 Service Unavailable
-        return JsonResponse({
-            'status': 'error',
-            'error': str(e)
-        }, status=503)
+        payload = {'status': 'ok'}
+        if request.user.is_authenticated:
+            is_admin = FamilyMember.objects.filter(user=request.user, role='ADMIN').exists()
+            if is_admin:
+                payload['db_version'] = db_version or '0.0.0'
+                payload['code_version'] = VERSION
+        return JsonResponse(payload)
+    except Exception:
+        return JsonResponse({'status': 'error'}, status=503)
 
 @login_required
 def get_bank_reconciliation_summary_ajax(request):
@@ -2686,7 +2782,7 @@ def get_bank_reconciliation_summary_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2719,7 +2815,7 @@ def toggle_reconciliation_mode_ajax(request):
 
         # Broadcast to all family members
         db_transaction.on_commit(
-            lambda: WebSocketBroadcaster.broadcast_to_family(
+            lambda: WebSocketBroadcaster.broadcast_to_adults(
                 family_id=family.id,
                 message_type='reconciliation_mode_changed',
                 data={'mode': mode},
@@ -2733,7 +2829,7 @@ def toggle_reconciliation_mode_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2768,7 +2864,7 @@ def get_investment_balance_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'status': 'error', 'error': str(e)}, status=500)
+        return _ajax_server_error(e, include_status=True, fallback=_('A server error occurred.'))
 
 
 # --- Shopping List AJAX Views ---
@@ -2869,7 +2965,7 @@ def save_shop_list_item_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2908,7 +3004,7 @@ def delete_shop_list_item_ajax(request):
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -2973,7 +3069,7 @@ def reorder_shop_list_items_ajax(request):
         return JsonResponse({'status': 'success'})
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3012,7 +3108,7 @@ def delete_shop_list_ajax(request, list_id):
         })
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3076,7 +3172,7 @@ def clone_shop_list_ajax(request, list_id):
         })
 
     except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3131,7 +3227,7 @@ def add_family_currency_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3207,7 +3303,7 @@ def remove_family_currency_ajax(request):
         })
 
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 # --- Investments AJAX (v1.8.0) ---
@@ -3244,9 +3340,14 @@ def _validate_silo_currency(family, currency):
     if not re.fullmatch(r'[A-Z]{3}', currency or ''):
         return JsonResponse({'error': _('Invalid currency.')}, status=400)
     from ..utils.currency_utils import get_family_currencies
-    from ..models import Investment
-    if currency not in get_family_currencies(family) and \
-            not Investment.objects.filter(family=family, currency=currency).exists():
+    from ..models import Investment, InvestmentAvailableBalance
+    if (
+        currency not in get_family_currencies(family)
+        and not Investment.objects.filter(family=family, currency=currency).exists()
+        and not InvestmentAvailableBalance.objects.filter(
+            family=family, currency=currency, amount__gt=0
+        ).exists()
+    ):
         return JsonResponse({'error': _('Unknown currency for this family.')}, status=400)
     return None
 
@@ -3335,7 +3436,7 @@ def add_investment_ajax(request):
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid numeric value.')}, status=400)
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3391,7 +3492,7 @@ def edit_investment_ajax(request, investment_id):
             new_balance = _parse_amount(data.get('new_balance'))
             if new_balance < 0:
                 return JsonResponse({'error': _('Balance cannot be negative.')}, status=400)
-            adjust_balance(
+            investment = adjust_balance(
                 investment, new_balance,
                 user=request.user,
                 note=data.get('adjust_note') or '',
@@ -3406,7 +3507,7 @@ def edit_investment_ajax(request, investment_id):
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid numeric value.')}, status=400)
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3426,17 +3527,21 @@ def deposit_investment_ajax(request, investment_id):
         data = json.loads(request.body)
         amount = _parse_amount(data.get('amount'))
         from ..utils.investment_utils import deposit, InsufficientBalanceError
-        deposit(investment, amount, user=request.user)
+        investment = deposit(investment, amount, user=request.user)
+        currency = investment.currency or str(investment.balance.currency)
+        from ..views.views_utils import get_total_invested
         return JsonResponse({
             'status': 'success',
             'investment': WebSocketBroadcaster.investment_payload(investment),
+            'available_balance': str(get_available_investment_balance(family, currency)),
+            'total_invested': str(get_total_invested(family, currency)),
         })
     except InsufficientBalanceError as e:
         return JsonResponse({'error': str(e)}, status=400)
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3456,17 +3561,21 @@ def withdraw_investment_ajax(request, investment_id):
         amount = _parse_amount(data.get('amount'))
         period = _resolve_period(family, data.get('period'))
         from ..utils.investment_utils import withdraw, InsufficientBalanceError
-        withdraw(investment, amount, user=request.user, period=period)
+        investment = withdraw(investment, amount, user=request.user, period=period)
+        currency = investment.currency or str(investment.balance.currency)
+        from ..views.views_utils import get_total_invested
         return JsonResponse({
             'status': 'success',
             'investment': WebSocketBroadcaster.investment_payload(investment),
+            'available_balance': str(get_available_investment_balance(family, currency)),
+            'total_invested': str(get_total_invested(family, currency)),
         })
     except InsufficientBalanceError as e:
         return JsonResponse({'error': str(e)}, status=400)
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3496,7 +3605,7 @@ def list_investments_ajax(request):
             'total_invested': str(total),
         })
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required
@@ -3536,7 +3645,7 @@ def edit_available_balance_ajax(request):
     except (InvalidOperation, ValueError):
         return JsonResponse({'error': _('Invalid amount.')}, status=400)
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _ajax_server_error(e, fallback=_('A server error occurred.'))
 
 
 @login_required

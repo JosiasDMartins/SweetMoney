@@ -1,0 +1,20 @@
+{% extends "finances/base_simple.html" %}
+{% load i18n %}
+
+{% block title %}{% trans "Invalid Link | SweetMoney" %}{% endblock title %}
+
+{% block content %}
+<div class="flex items-center justify-center min-h-screen px-4 py-8">
+    <div class="w-full max-w-md bg-white dark:bg-gray-800 rounded-xl shadow-lg p-8 text-center space-y-4">
+        <span class="material-symbols-outlined text-5xl text-red-500">error</span>
+        <h1 class="text-xl font-bold text-gray-900 dark:text-white">{% trans "Invalid Unsubscribe Link" %}</h1>
+        <p class="text-sm text-gray-600 dark:text-gray-300">
+            {% trans "This unsubscribe link is invalid or has expired." %}
+        </p>
+        <a href="{% url 'dashboard' %}"
+           class="inline-block px-6 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 font-medium transition-colors">
+            {% trans "Back to Dashboard" %}
+        </a>
+    </div>
+</div>
+{% endblock content %}

@@ -603,7 +603,7 @@
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
 <script src="{% static 'finances/js/dashboard.js' %}?v=20261224-003" defer></script>
 <script src="{% static 'finances/js/dashboard_realtime.js' %}?v=20261224-002" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261224-002" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261229-002" defer></script>
 
 <script type="application/json" id="credit-cards-i18n">
 {
@@ -616,7 +616,10 @@
     "errorInvalidLast4": "{% trans 'Last 4 digits must be exactly 4 numbers.' %}",
     "shared": "{% trans 'Shared' %}",
     "dueDate": "{% trans 'Due Date' %}",
-    "dueDayHint": "{% trans 'Day of the month the bill closes (1-31)' %}",
+    "dueDayHint": "{% trans 'Day of the month the bill closes (1-28)' %}",
+    "closingDayTitle": "{% trans 'Closing Day' %}",
+    "selectClosingDay": "{% trans 'Select the closing day (1-28)' %}",
+    "closingDayPlaceholder": "--",
     "budgetedAmount": "{% trans 'Budgeted amount (optional)' %}",
     "save": "{% trans 'Save' %}",
     "cancel": "{% trans 'Cancel' %}",
@@ -624,7 +627,7 @@
     "reopenBillConfirm": "{% trans 'Reopen the bill for this card?' %}",
     "deleteCardConfirm": "{% trans 'Delete this credit card and all its transactions?' %}",
     "errorNetwork": "{% trans 'Network error. Please try again.' %}",
-    "errorInvalidDueDay": "{% trans 'Due day must be a number between 1 and 31.' %}",
+    "errorInvalidDueDay": "{% trans 'Due day must be a number between 1 and 28.' %}",
     "errorNameRequired": "{% trans 'Card name is required.' %}",
     "setClosingDate": "{% trans 'Set closing date' %}",
     "billClosed": "{% trans 'Bill closed' %}",

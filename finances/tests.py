@@ -716,7 +716,7 @@ class CreditCardBillPaymentTest(TestCase):
         self.client.force_login(self.user)
         self._set_payments(card=self.card_p1, bill_periods=[self.p0], paid_in=self.p1)
 
-        with patch.object(WebSocketBroadcaster, 'broadcast_to_family') as mock_broadcast:
+        with patch.object(WebSocketBroadcaster, 'broadcast_to_adults') as mock_broadcast:
             WebSocketBroadcaster.broadcast_credit_card_bill_paid(
                 card=self.card_p1, paid_in_period=self.p1, actor_user=self.user)
 
@@ -1415,6 +1415,29 @@ class CreditCardBillPaymentTest(TestCase):
         self.assertEqual(self.card_p1.budgeted_amount.amount, Decimal('500.00'))
         self.assertEqual(legacy_card.budgeted_amount.amount, Decimal('100.00'))
 
+    def test_flowgroup_payload_uses_cycle_bill_totals_for_cards(self):
+        """Cycle card WebSocket payload excludes prior-bill and next-bill items stored on the same FlowGroup."""
+        from finances.websocket_utils import WebSocketBroadcaster
+
+        self._card_expense(self.card_p2, 10, '100.00', realized=True)
+        self._card_expense(self.card_p2, 15, '50.00', realized=False)
+        # Prior-bill legacy-shifted realized item stored directly on card_p2
+        Transaction.objects.create(
+            description='Legacy Prior Bill Item',
+            amount=Money('922.36', 'USD'),
+            date=date(self.p1.year, self.p1.month, 10),
+            flow_group=self.card_p2,
+            member=self.member,
+            realized=True,
+        )
+        # Post-closing next-bill item stored directly on card_p2 (DUE_DAY = 25)
+        self._card_expense(self.card_p2, 28, '40.00', realized=True)
+
+        payload = WebSocketBroadcaster._flowgroup_payload(self.card_p2)
+        self.assertEqual(payload['total_estimated'], '150.00')
+        self.assertEqual(payload['total_realized'], '100.00')
+        self.assertEqual(payload['next_bill_total'], '40.00')
+
     def test_json_restore_clears_update_phase_state_and_shows_card_boundary(self):
         """Restoring a v1.8.0 JSON backup clears UpdatePhaseState so /post-update/ runs migration and card boundary."""
         from unittest.mock import patch
@@ -1485,6 +1508,7 @@ class CreditCardBillPaymentTest(TestCase):
         # Subsequent fresh authenticated (PARENT) session (UpdatePhaseState
         # already set) displays non-blank message
         self.client.session.flush()
+        self.user = User.objects.get(email=self.user.email)
         self.client.force_login(self.user)
         resp2 = self.client.get(reverse('post_update'))
         self.assertEqual(resp2.status_code, 200)
@@ -2224,6 +2248,105 @@ class CreditCardBillPaymentTest(TestCase):
 
         cycle_ctx = build_card_cycle_context(card, self.family, self.p0)
         self.assertTrue(cycle_ctx['paid_toggle_on'])
+
+    def test_due_day_limited_to_1_28_and_pending_bills_context_and_ui(self):
+        """due_day validates 1-28; card_cycle exposes pending_bills; card UI renders picker & panel."""
+        from finances.forms import FlowGroupForm
+        from finances.utils.credit_card_utils import build_card_cycle_context, set_bill_payments
+
+        self.client.force_login(self.user)
+
+        # 1. FlowGroupForm validation accepts 1 and 28, rejects 0 and 29
+        for valid_day in (1, 28):
+            form = FlowGroupForm(
+                data={
+                    'name': f'Form Card {valid_day}',
+                    'budgeted_amount': '0.00',
+                    'is_credit_card': True,
+                    'due_day': valid_day,
+                },
+                family=self.family,
+                period=self.p0,
+            )
+            self.assertTrue(form.is_valid(), f'Expected due_day={valid_day} to be valid: {form.errors}')
+
+        for invalid_day in (0, 29, 31):
+            form = FlowGroupForm(
+                data={
+                    'name': f'Form Card {invalid_day}',
+                    'budgeted_amount': '0.00',
+                    'is_credit_card': True,
+                    'due_day': invalid_day,
+                },
+                family=self.family,
+                period=self.p0,
+            )
+            self.assertFalse(form.is_valid())
+            self.assertIn('due_day', form.errors)
+
+        # 2. AJAX create/update endpoints reject 29 and 0, accept 28
+        create_bad = self.client.post(
+            reverse('create_credit_card_ajax'),
+            data=json.dumps({'name': 'Bad Day Card', 'due_day': 29}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(create_bad.status_code, 400)
+
+        create_zero = self.client.post(
+            reverse('create_credit_card_ajax'),
+            data=json.dumps({'name': 'Zero Day Card', 'due_day': 0}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(create_zero.status_code, 400)
+
+        create_ok = self.client.post(
+            reverse('create_credit_card_ajax'),
+            data=json.dumps({'name': 'Valid 28 Card', 'due_day': 28}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(create_ok.status_code, 200)
+        new_card_id = create_ok.json()['credit_card']['id']
+
+        update_bad = self.client.post(
+            reverse('update_credit_card_ajax'),
+            data=json.dumps({'credit_card_id': new_card_id, 'name': 'Valid 28 Card', 'due_day': 29}),
+            content_type='application/json',
+            HTTP_X_REQUESTED_WITH='XMLHttpRequest',
+        )
+        self.assertEqual(update_bad.status_code, 400)
+
+        # 3. build_card_cycle_context exposes pending_bills (unpaid & > 0) and updates after payment
+        self._card_expense(self.card_p0, 10, '100.00')
+        self._card_expense(self.card_p1, 10, '250.00')
+        # card_p2 intentionally left at 0.00 to verify zero-value bills are excluded
+
+        ctx_before = build_card_cycle_context(self.card_p1, self.family, self.p1)
+        pending_periods = [b['bill_period'] for b in ctx_before['pending_bills']]
+        self.assertEqual(pending_periods, [self.p1.isoformat(), self.p0.isoformat()])
+        self.assertEqual(ctx_before['pending_bills_total'], '350.00')
+        by_period = {b['bill_period']: b for b in ctx_before['pending_bills']}
+        self.assertTrue(by_period[self.p1.isoformat()]['is_current_period'])
+        self.assertFalse(by_period[self.p0.isoformat()]['is_current_period'])
+        self.assertIn('bill_url', by_period[self.p0.isoformat()])
+
+        # Card detail page renders compact closing picker, pending bills panel & mobile overflow menu
+        fg_resp = self.client.get(
+            reverse('edit_flow_group', args=[self.card_p1.id]),
+            {'period': self.p1.isoformat()},
+        )
+        self.assertEqual(fg_resp.status_code, 200)
+        self.assertContains(fg_resp, 'id="closing-day-picker-btn"')
+        self.assertContains(fg_resp, 'id="card-pending-bills-panel"')
+        self.assertContains(fg_resp, 'id="fg-mobile-more-btn"')
+
+        # After paying p0 in p1, p0 leaves pending_bills
+        set_bill_payments(self.card_p1, self.family, self.p1, [self.p0], user=self.user)
+        ctx_after = build_card_cycle_context(self.card_p1, self.family, self.p1)
+        self.assertEqual([b['bill_period'] for b in ctx_after['pending_bills']], [self.p1.isoformat()])
+        self.assertEqual(ctx_after['pending_bills_total'], '250.00')
 
 
 class PostUpdateAuthorizationTest(TestCase):
@@ -3365,7 +3488,9 @@ class AmazonIntegrationEngineTest(TestCase):
             self.assertNotIn('SECRET-COOKIE-TOKEN', content)
             self.assertNotIn('SECRET-PASSWORD-TOKEN', content)
             parsed = json.loads(content)
-            conn_objs = [o for o in parsed['objects'] if o['model'] == 'finances.amazonconnection']
+            self.assertEqual(parsed['format_version'], '3.0')
+            self.assertTrue(parsed['checksum'].startswith('sha256:'))
+            conn_objs = parsed['data']['finances.amazonconnection']
             self.assertEqual(len(conn_objs), 2)
             self.assertEqual(conn_objs[0]['fields']['encrypted_cookies'], '')
         finally:
@@ -4135,18 +4260,76 @@ class PerformanceImprovementsTests(TestCase):
         self.assertEqual(self.group.order, 1)
         self.assertEqual(self.group2.order, 0)
 
-    def test_need_container_update_v192(self):
+    def test_need_container_update_v193(self):
         from pathlib import Path
         from unittest.mock import patch
         from finances.github_utils import requires_container_update
 
         ncu_path = Path(__file__).resolve().parent.parent / 'need_container_update.txt'
         content = ncu_path.read_text(encoding='utf-8').strip()
-        self.assertEqual(content, 'v1.9.2')
+        self.assertEqual(content, 'v1.9.3')
 
-        with patch('finances.github_utils.get_min_container_version_from_github', return_value='1.9.2'):
-            self.assertTrue(requires_container_update('1.9.1', '1.9.2'))
-            self.assertFalse(requires_container_update('1.9.2', '1.9.2'))
+        with patch('finances.github_utils.get_min_container_version_from_github', return_value='1.9.3'):
+            self.assertTrue(requires_container_update('1.9.2', '1.9.3'))
+            self.assertFalse(requires_container_update('1.9.3', '1.9.3'))
+
+    def test_non_root_container_hardening(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        build_scripts = root / 'extras' / 'docker_build' / 'build_scripts'
+
+        for rel in [
+            root / 'need_container_update.txt',
+            root / '.dockerignore',
+            build_scripts / 'entrypoint.sh',
+            build_scripts / 'nginx.conf',
+            build_scripts / 'supervisord.conf',
+            build_scripts / 'Dockerfile',
+            build_scripts / 'update_monitor.py',
+            build_scripts / 'healthcheck.py',
+            build_scripts / 'requirements.txt',
+            build_scripts / 'docker-compose.yml',
+            root / 'extras' / 'docker_build' / 'docker-compose.example.yml',
+            root / 'extras' / 'docker_build' / 'docker-compose.postgres.example.yml',
+        ]:
+            raw = rel.read_bytes()
+            self.assertNotIn(b'\r\n', raw, f'CRLF found in {rel.name}')
+
+        dockerfile = (build_scripts / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertIn('sweetuser', dockerfile)
+        self.assertIn('PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright', dockerfile)
+        self.assertIn('/opt/venv', dockerfile)
+        self.assertIn('rm -rf /tmp/nginx.pid /tmp/nginx_*_temp /tmp/daphne_upstream.conf', dockerfile)
+
+        entrypoint = (build_scripts / 'entrypoint.sh').read_text(encoding='utf-8')
+        self.assertIn('setpriv', entrypoint)
+        self.assertIn('PUID', entrypoint)
+        self.assertIn('PGID', entrypoint)
+        self.assertIn('os.environ.get', entrypoint)
+        self.assertIn('/app/config/.secret_key', entrypoint)
+        self.assertIn('rm -rf /tmp/nginx.pid /tmp/nginx_*_temp', entrypoint)
+        self.assertIn('rm -f "$UPSTREAM_CONF"', entrypoint)
+        self.assertNotIn("password='${POSTGRES_PASSWORD", entrypoint)
+
+        sup_conf = (build_scripts / 'supervisord.conf').read_text(encoding='utf-8')
+        self.assertNotIn('user=root', sup_conf)
+        self.assertNotIn('stderr_logfile=', sup_conf)
+        self.assertNotIn('/dev/stdout', sup_conf)
+        self.assertIn('-e stderr', sup_conf)
+        self.assertIn('--schedule=/tmp/celerybeat-schedule', sup_conf)
+
+        nginx_conf = (build_scripts / 'nginx.conf').read_text(encoding='utf-8')
+        self.assertIn('client_body_temp_path /tmp/nginx_client_temp;', nginx_conf)
+        self.assertIn('error_log stderr warn;', nginx_conf)
+
+        compose = (build_scripts / 'docker-compose.yml').read_text(encoding='utf-8')
+        self.assertNotIn('6379:6379', compose)
+        self.assertIn('no-new-privileges:true', compose)
+
+        reqs = (build_scripts / 'requirements.txt').read_text(encoding='utf-8').lower()
+        self.assertNotIn('supervisor', reqs)
+        self.assertNotIn('bleach', reqs)
 
     def test_multi_worker_daphne_nginx_config_and_update_monitor(self):
         import importlib.util
@@ -4187,7 +4370,7 @@ class PerformanceImprovementsTests(TestCase):
         dockerfile = (build_scripts / 'Dockerfile').read_text(encoding='utf-8')
         self.assertIn('DAPHNE_WORKERS=2', dockerfile)
         self.assertIn('nginx', dockerfile)
-        self.assertIn('nginx -t', dockerfile)
+        self.assertIn('nginx -e stderr -t', dockerfile)
 
         entrypoint = (build_scripts / 'entrypoint.sh').read_text(encoding='utf-8')
         self.assertIn('DAPHNE_WORKERS="${DAPHNE_WORKERS:-2}"', entrypoint)
@@ -4530,3 +4713,365 @@ class TimezoneSupportTest(TestCase):
             src = path.read_text(encoding='utf-8')
             self.assertNotIn("T00:00:00')", src, path.name)
             self.assertNotIn("T00:00:00' +", src, path.name)
+
+
+class FlowGroupInvestmentAvailableBalanceTest(TestCase):
+    """Ensure realized items in investment FlowGroups sync InvestmentAvailableBalance."""
+
+    def setUp(self):
+        import calendar
+        from finances.context_processors import VERSION
+        from finances.models import FamilyCurrency, InvestmentAvailableBalance
+
+        SystemVersion.set_version(VERSION)
+        self.InvestmentAvailableBalance = InvestmentAvailableBalance
+        User = get_user_model()
+        self.user = User.objects.create_user(
+            username='inv_sync_user', email='inv_sync@example.com', password='pw',
+        )
+        self.family = Family.objects.create(name='InvSync Family')
+        FamilyConfiguration.objects.create(
+            family=self.family,
+            period_type='M',
+            starting_day=1,
+            base_currency='CAD',
+            base_date=date(2026, 1, 1),
+        )
+        FamilyCurrency.objects.get_or_create(
+            family=self.family, code='CAD', defaults={'is_default': True},
+        )
+        FamilyCurrency.objects.get_or_create(
+            family=self.family, code='BRL', defaults={'is_default': False},
+        )
+        self.member = FamilyMember.objects.create(
+            family=self.family, user=self.user, role='ADMIN',
+        )
+        today = timezone.localdate()
+        self.period_start = date(today.year, today.month, 1)
+        last_day = calendar.monthrange(self.period_start.year, self.period_start.month)[1]
+        self.period_end = date(self.period_start.year, self.period_start.month, last_day)
+        Period.objects.create(
+            family=self.family,
+            start_date=self.period_start,
+            end_date=self.period_end,
+            period_type='M',
+            currency='CAD',
+        )
+        self.prev_start = (self.period_start - timedelta(days=1)).replace(day=1)
+        prev_last_day = calendar.monthrange(self.prev_start.year, self.prev_start.month)[1]
+        self.prev_end = date(self.prev_start.year, self.prev_start.month, prev_last_day)
+        Period.objects.create(
+            family=self.family,
+            start_date=self.prev_start,
+            end_date=self.prev_end,
+            period_type='M',
+            currency='CAD',
+        )
+        self.inv_group = FlowGroup.objects.create(
+            family=self.family,
+            owner=self.user,
+            name='Teste',
+            group_type='EXPENSE_MAIN',
+            budgeted_amount=Money('20.00', 'CAD'),
+            period_start_date=self.period_start,
+            currency='CAD',
+            is_shared=True,
+            is_investment=True,
+        )
+        self.client.force_login(self.user)
+        self.ajax_headers = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest'}
+
+    def _balance(self, currency='CAD'):
+        rec = self.InvestmentAvailableBalance.objects.filter(
+            family=self.family, currency=currency,
+        ).first()
+        return rec.amount if rec else Decimal('0.00')
+
+    def _save_item(self, group, description, amount, realized, tx_id=None):
+        payload = {
+            'flow_group_id': group.id,
+            'transaction_id': tx_id or 'NEW',
+            'description': description,
+            'amount': str(amount),
+            'date': self.period_start.isoformat(),
+            'member_id': self.member.id,
+            'realized': realized,
+            'is_fixed': False,
+        }
+        return self.client.post(
+            reverse('save_flow_item_ajax'),
+            data=json.dumps(payload),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+
+    def test_unrealized_item_does_not_credit_balance(self):
+        resp = self._save_item(self.inv_group, 'FHSA Josias', '10.00', realized=False)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_toggle_realized_and_currency_isolation(self):
+        r1 = self._save_item(self.inv_group, 'FHSA Josias', '10.00', realized=False)
+        r2 = self._save_item(self.inv_group, 'FHSA Patricia', '10.00', realized=False)
+        tx1 = r1.json()['transaction_id']
+        tx2 = r2.json()['transaction_id']
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+        self.assertEqual(
+            self._save_item(self.inv_group, 'FHSA Josias', '10.00', realized=True, tx_id=tx1).status_code,
+            200,
+        )
+        self.assertEqual(
+            self._save_item(self.inv_group, 'FHSA Patricia', '10.00', realized=True, tx_id=tx2).status_code,
+            200,
+        )
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+        self.assertEqual(self._balance('BRL'), Decimal('0.00'))
+
+        # Toggle one back off
+        self._save_item(self.inv_group, 'FHSA Josias', '10.00', realized=False, tx_id=tx1)
+        self.assertEqual(self._balance('CAD'), Decimal('10.00'))
+
+    def test_edit_realized_amount_applies_exact_delta(self):
+        r = self._save_item(self.inv_group, 'FHSA', '10.00', realized=True)
+        tx_id = r.json()['transaction_id']
+        self.assertEqual(self._balance('CAD'), Decimal('10.00'))
+
+        self._save_item(self.inv_group, 'FHSA', '25.00', realized=True, tx_id=tx_id)
+        self.assertEqual(self._balance('CAD'), Decimal('25.00'))
+
+        self._save_item(self.inv_group, 'FHSA', '15.00', realized=True, tx_id=tx_id)
+        self.assertEqual(self._balance('CAD'), Decimal('15.00'))
+
+    def test_delete_flow_item_deducts_only_realized(self):
+        r_real = self._save_item(self.inv_group, 'Real', '12.50', realized=True)
+        r_unreal = self._save_item(self.inv_group, 'Unreal', '7.50', realized=False)
+        self.assertEqual(self._balance('CAD'), Decimal('12.50'))
+
+        resp = self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({'transaction_id': r_unreal.json()['transaction_id']}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('12.50'))
+
+        resp = self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({'transaction_id': r_real.json()['transaction_id']}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_toggle_flowgroup_is_investment_syncs_existing_realized_items(self):
+        regular = FlowGroup.objects.create(
+            family=self.family,
+            owner=self.user,
+            name='Converted',
+            group_type='EXPENSE_MAIN',
+            budgeted_amount=Money('50.00', 'CAD'),
+            period_start_date=self.period_start,
+            currency='CAD',
+            is_shared=True,
+            is_investment=False,
+        )
+        Transaction.objects.create(
+            flow_group=regular,
+            description='Existing Realized',
+            amount=Money('30.00', 'CAD'),
+            date=self.period_start,
+            realized=True,
+            member=self.member,
+        )
+        Transaction.objects.create(
+            flow_group=regular,
+            description='Existing Unrealized',
+            amount=Money('15.00', 'CAD'),
+            date=self.period_start,
+            realized=False,
+            member=self.member,
+        )
+        # Legacy negative pass-through transaction must be ignored
+        Transaction.objects.create(
+            flow_group=regular,
+            description='Legacy negative',
+            amount=Money('-10.00', 'CAD'),
+            date=self.period_start,
+            realized=True,
+            member=self.member,
+        )
+
+        # False -> True credits positive realized items only
+        resp = self.client.post(
+            reverse('edit_flow_group', args=[regular.id]),
+            {
+                'name': 'Converted',
+                'budgeted_amount': '50.00',
+                'is_shared': 'on',
+                'is_investment': 'on',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self._balance('CAD'), Decimal('30.00'))
+
+        # True -> False deducts them
+        resp = self.client.post(
+            reverse('edit_flow_group', args=[regular.id]),
+            {
+                'name': 'Converted',
+                'budgeted_amount': '50.00',
+                'is_shared': 'on',
+            },
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_delete_flow_group_deducts_realized_items(self):
+        self._save_item(self.inv_group, 'FHSA Josias', '10.00', realized=True)
+        self._save_item(self.inv_group, 'FHSA Patricia', '10.00', realized=True)
+        self._save_item(self.inv_group, 'Pending', '5.00', realized=False)
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+
+        resp = self.client.post(
+            reverse('delete_flow_group', args=[self.inv_group.id]),
+            **self.ajax_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_delete_period_deducts_only_for_current_period(self):
+        self._save_item(self.inv_group, 'Current Inv', '20.00', realized=True)
+        past_inv_group = FlowGroup.objects.create(
+            family=self.family,
+            owner=self.user,
+            name='Past Inv',
+            group_type='EXPENSE_MAIN',
+            budgeted_amount=Money('40.00', 'CAD'),
+            period_start_date=self.prev_start,
+            currency='CAD',
+            is_investment=True,
+        )
+        Transaction.objects.create(
+            flow_group=past_inv_group,
+            description='Past realized',
+            amount=Money('40.00', 'CAD'),
+            date=self.prev_start,
+            realized=True,
+            member=self.member,
+        )
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+
+        # Deleting a past period must NOT deduct available balance
+        resp = self.client.post(
+            reverse('delete_period_ajax'),
+            data=json.dumps({'period_start': self.prev_start.isoformat()}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+
+        # Clearing the current period DOES deduct realized investment items
+        resp = self.client.post(
+            reverse('delete_period_ajax'),
+            data=json.dumps({'period_start': self.period_start.isoformat()}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_balance_floored_at_zero_after_deposit(self):
+        from finances.models import Investment
+        from finances.utils.investment_utils import deposit
+
+        r = self._save_item(self.inv_group, 'FHSA', '20.00', realized=True)
+        tx_id = r.json()['transaction_id']
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+
+        inv = Investment.objects.create(
+            family=self.family, name='My HISA', plugin_code='hisa',
+            currency='CAD', balance=Money('0.00', 'CAD'),
+        )
+        deposit(inv, Decimal('20.00'), user=self.user)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+        # Un-realizing or deleting after deposit must never go negative
+        self._save_item(self.inv_group, 'FHSA', '20.00', realized=False, tx_id=tx_id)
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+        self._save_item(self.inv_group, 'FHSA', '20.00', realized=True, tx_id=tx_id)
+        self.assertEqual(self._balance('CAD'), Decimal('20.00'))
+        deposit(inv, Decimal('20.00'), user=self.user)
+        self.client.post(
+            reverse('delete_flow_item_ajax'),
+            data=json.dumps({'transaction_id': tx_id}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(self._balance('CAD'), Decimal('0.00'))
+
+    def test_investments_view_shows_card_for_positive_balance_without_investment_record(self):
+        # BRL has positive available balance, zero Investment records
+        self.InvestmentAvailableBalance.objects.create(
+            family=self.family, currency='BRL', amount=Decimal('50.00'),
+        )
+        # EUR has zero available balance and zero Investment records
+        self.InvestmentAvailableBalance.objects.create(
+            family=self.family, currency='EUR', amount=Decimal('0.00'),
+        )
+        resp = self.client.get(reverse('investments') + '?currency=CAD')
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'id="available-balance-CAD"')
+        self.assertContains(resp, 'id="available-balance-BRL"')
+        self.assertNotContains(resp, 'id="available-balance-EUR"')
+
+        # Validate silo currency endpoint allows BRL (positive available) and rejects XYZ
+        ok_resp = self.client.get(
+            reverse('get_investment_balance_ajax') + '?currency=BRL',
+            **self.ajax_headers,
+        )
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertEqual(ok_resp.json()['available_balance'], '50.00')
+        bad_resp = self.client.get(
+            reverse('get_investment_balance_ajax') + '?currency=XYZ',
+            **self.ajax_headers,
+        )
+        self.assertEqual(bad_resp.status_code, 400)
+
+    def test_deposit_and_withdraw_ajax_return_updated_balance(self):
+        """Deposit and withdraw AJAX responses must serialize the updated DB row, not stale pre-op instance."""
+        from finances.models import Investment
+
+        self._save_item(self.inv_group, 'Reserve', '300.00', realized=True)
+        inv = Investment.objects.create(
+            family=self.family, name='Cash Box', plugin_code='hisa',
+            currency='CAD', balance=Money('100.00', 'CAD'),
+        )
+
+        dep_resp = self.client.post(
+            reverse('api_investments_deposit', args=[inv.id]),
+            data=json.dumps({'amount': '125.50'}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(dep_resp.status_code, 200)
+        dep_data = dep_resp.json()
+        self.assertEqual(dep_data['investment']['balance'], '225.50')
+        self.assertEqual(dep_data['available_balance'], '174.50')
+        self.assertEqual(dep_data['total_invested'], '225.50')
+
+        wd_resp = self.client.post(
+            reverse('api_investments_withdraw', args=[inv.id]),
+            data=json.dumps({'amount': '50.00', 'period': self.period_start.isoformat()}),
+            content_type='application/json',
+            **self.ajax_headers,
+        )
+        self.assertEqual(wd_resp.status_code, 200)
+        wd_data = wd_resp.json()
+        self.assertEqual(wd_data['investment']['balance'], '175.50')
+        self.assertEqual(wd_data['available_balance'], '174.50')
+        self.assertEqual(wd_data['total_invested'], '175.50')

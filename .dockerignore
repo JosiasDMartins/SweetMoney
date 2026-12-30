@@ -35,8 +35,13 @@ flags/
 logs/
 config/
 extras/
+example_files/
 tailwindcss-*.exe
 tailwindcss-linux-*
 staticfiles/
 .claude/
 .agents/
+*.bat
+*.backup
+build-tailwind.*
+notification_scheduler.py

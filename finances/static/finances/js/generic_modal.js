@@ -1,7 +1,7 @@
 /**
  * Generic Modal System
  * PHASE 3 CSP Compliance - Centralized modal management
- * Version: 20260101-001
+ * Version: 20261229-001 - Scope modal element lookups and reset icon classes
  *
  * Provides a Promise-based modal system for alerts and confirmations
  */
@@ -54,22 +54,27 @@ window.GenericModal = {
             return;
         }
 
-        const title = document.getElementById('modal-title');
-        const message = document.getElementById('modal-message');
-        const buttonsContainer = document.getElementById('modal-buttons');
-        const iconContainer = document.getElementById('modal-icon-container');
-        const icon = document.getElementById('modal-icon');
+        const title = modal.querySelector('#modal-title');
+        const message = modal.querySelector('#modal-message');
+        const buttonsContainer = modal.querySelector('#modal-buttons');
+        const iconContainer = modal.querySelector('#modal-icon-container');
+        const icon = modal.querySelector('#modal-icon');
 
-        if (options.title) {
+        if (title && options.title) {
             title.textContent = options.title;
         }
 
-        if (options.message) {
-            message.innerHTML = options.message;
+        if (message && options.message) {
+            if (options.allowHtml === false) {
+                message.textContent = String(options.message);
+            } else {
+                message.innerHTML = options.message;
+            }
         }
 
         const type = options.type || 'info';
         iconContainer.className = 'mx-auto flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full sm:mx-0 sm:h-10 sm:w-10';
+        icon.setAttribute('class', 'h-6 w-6');
 
         if (type === 'warning') {
             iconContainer.classList.add('bg-amber-100', 'dark:bg-amber-900/20');
@@ -127,12 +132,13 @@ window.GenericModal = {
         }
     },
 
-    alert: function(message, title) {
+    alert: function(message, title, options) {
         return new Promise((resolve) => {
             this.show({
                 type: 'info',
                 title: title || window.MODAL_I18N.notification,
                 message: message,
+                allowHtml: Boolean(options && options.allowHtml === true),
                 buttons: [
                     { text: window.MODAL_I18N.ok, primary: true, onClick: () => resolve(true) }
                 ]
@@ -140,12 +146,13 @@ window.GenericModal = {
         });
     },
 
-    confirm: function(message, title) {
+    confirm: function(message, title, options) {
         return new Promise((resolve) => {
             this.show({
                 type: 'warning',
                 title: title || window.MODAL_I18N.confirm,
                 message: message,
+                allowHtml: Boolean(options && options.allowHtml === true),
                 buttons: [
                     { text: window.MODAL_I18N.cancel, primary: false, onClick: () => resolve(false) },
                     { text: window.MODAL_I18N.continue, primary: true, onClick: () => resolve(true) }

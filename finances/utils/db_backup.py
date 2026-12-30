@@ -65,7 +65,7 @@ def create_database_backup(family_id=None):
         }
 
 
-def restore_database_backup(uploaded_file):
+def restore_database_backup(uploaded_file, **kwargs):
     """
     Restore a database from an uploaded backup file.
 
@@ -139,7 +139,7 @@ def restore_database_backup(uploaded_file):
     try:
         if backup_type == 'json':
             logger.info(f"[DB_RESTORE] Route: JSON Backup (Database Agnostic)")
-            return restore_json_backup(restored_file)
+            return restore_json_backup(restored_file, **kwargs)
 
         elif backup_type == 'sqlite' and engine == 'postgresql':
             # SQLite backup being restored to PostgreSQL (migration)

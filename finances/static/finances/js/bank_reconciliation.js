@@ -675,12 +675,13 @@ window.BankReconciliationRealtime = {
         tr.dataset.date = data.date;
         tr.style.backgroundColor = 'rgba(34, 197, 94, 0.1)'; // Highlight new row
 
-        // Escape function
-        const escapeHtml = (text) => {
-            const div = document.createElement('div');
-            div.textContent = text || '';
-            return div.innerHTML;
-        };
+        // Escape function (escapes & < > " ' for both text and attribute contexts)
+        const escapeHtml = (text) => String(text == null ? '' : text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
 
         // Build HTML - ORDER: Description | Date | User (if detailed) | Amount | Actions
         let html = '';

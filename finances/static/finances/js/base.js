@@ -331,6 +331,7 @@ function handleCreatePeriodSubmit(e) {
                     window.GenericModal.show({
                         title: window.MODAL_I18N.success || 'Success',
                         message: data.message || 'Period created successfully',
+                        allowHtml: false,
                         type: 'success',
                         buttons: [{
                             text: window.MODAL_I18N.ok || 'OK',
@@ -846,6 +847,7 @@ function initializeWebSocket() {
                 window.GenericModal.show({
                     title: window.MODAL_I18N?.warning || 'Period Deleted',
                     message: data.data.message || 'This period has been deleted or cleared by another user.',
+                    allowHtml: false,
                     type: 'warning',
                     buttons: [{
                         text: window.MODAL_I18N?.ok || 'OK',

@@ -866,6 +866,8 @@ def build_card_cycle_context(
             'paid_toggle_on': False,
             'bill_paid': None,
             'has_payable_bills': False,
+            'pending_bills': [],
+            'pending_bills_total': '0.00',
             'is_bill_locked': bool(card.is_credit_card and card.closed),
         }
     if pool_txs is None:
@@ -891,19 +893,34 @@ def build_card_cycle_context(
         )
         if own else None
     )
+    payable_bills = get_payable_bills(
+        card, family, period_start_date,
+        pool_txs=pool_txs, cycle_start=resolved_cycle_start,
+        payments_list=all_payments, copies_map=copies_map,
+    )
+    pending_bills = []
+    for b in payable_bills:
+        if b['paid'] or b['total'] <= Decimal('0.00'):
+            continue
+        item = serialize_bill(family, b)
+        item['is_closed'] = (
+            True if b.get('is_legacy_migration')
+            else is_cycle_bill_closed(b['copy'], b['bill_period'])
+        )
+        item['is_current_period'] = (b['bill_period'] == period_start_date)
+        pending_bills.append(item)
+    pending_bills_total = sum(
+        (Decimal(p['total']) for p in pending_bills), Decimal('0.00')
+    ).quantize(Decimal('0.01'))
     return {
         'card_mode': mode,
         'payments_here': payments_here,
         'paid_here_total': str(paid_here_total),
         'paid_toggle_on': bool(payments_here),
         'bill_paid': own_bill_paid,
-        'has_payable_bills': bool(
-            get_payable_bills(
-                card, family, period_start_date,
-                pool_txs=pool_txs, cycle_start=resolved_cycle_start,
-                payments_list=all_payments, copies_map=copies_map,
-            )
-        ),
+        'has_payable_bills': bool(payable_bills),
+        'pending_bills': pending_bills,
+        'pending_bills_total': str(pending_bills_total),
         'is_bill_locked': is_card_bill_locked(
             card, family, period_start_date, card_cycle={'bill_paid': own_bill_paid},
         ),

@@ -1,5 +1,5 @@
 // finances/static/finances/js/update_manager.js
-// Version: 20261224-002 - Escape release notes and update messages (XSS hardening)
+// Version: 20261228-001 - Remove inline onclick reload handler for CSP compliance
 // alert/confirm/prompt); release content is verified server-side pre-copy.
 
 class UpdateManager {
@@ -345,10 +345,15 @@ class UpdateManager {
                     </div>
                 `;
 
-                // Show read more link
+                // Show read more link only for HTTPS URLs
                 if (readMoreLink) {
-                    readMoreLink.href = data.github_release.html_url;
-                    readMoreLink.classList.remove('hidden');
+                    const releaseUrl = data.github_release.html_url || '';
+                    if (typeof releaseUrl === 'string' && releaseUrl.startsWith('https://')) {
+                        readMoreLink.href = releaseUrl;
+                        readMoreLink.classList.remove('hidden');
+                    } else {
+                        readMoreLink.classList.add('hidden');
+                    }
                 }
             } else {
                 releaseNotes.innerHTML = this.formatMarkdown(notes);
@@ -823,12 +828,24 @@ class UpdateManager {
             const waitMsg = this.t('waitAndClickToReload') || 'Please wait a moment and then';
             const clickMsg = this.t('clickHereToReload') || 'click here to reload';
 
-            successDetails.innerHTML = `
-                <div>
-                    <p class="text-yellow-600 dark:text-yellow-400 mb-2">${takingLongerMsg}</p>
-                    <p class="text-sm">${waitMsg} <button onclick="location.reload()" class="text-green-600 hover:text-green-700 underline font-medium">${clickMsg}</button>.</p>
-                </div>
-            `;
+            successDetails.textContent = '';
+            const wrapper = document.createElement('div');
+            const warningP = document.createElement('p');
+            warningP.className = 'text-yellow-600 dark:text-yellow-400 mb-2';
+            warningP.textContent = takingLongerMsg;
+            const actionP = document.createElement('p');
+            actionP.className = 'text-sm';
+            actionP.appendChild(document.createTextNode(waitMsg + ' '));
+            const reloadBtn = document.createElement('button');
+            reloadBtn.type = 'button';
+            reloadBtn.className = 'text-green-600 hover:text-green-700 underline font-medium';
+            reloadBtn.textContent = clickMsg;
+            reloadBtn.addEventListener('click', () => location.reload());
+            actionP.appendChild(reloadBtn);
+            actionP.appendChild(document.createTextNode('.'));
+            wrapper.appendChild(warningP);
+            wrapper.appendChild(actionP);
+            successDetails.appendChild(wrapper);
         }
     }
 
@@ -941,7 +958,10 @@ class UpdateManager {
     
     viewRelease() {
         if (this.updateData && this.updateData.github_release) {
-            window.open(this.updateData.github_release.html_url, '_blank');
+            const releaseUrl = this.updateData.github_release.html_url || '';
+            if (typeof releaseUrl === 'string' && releaseUrl.startsWith('https://')) {
+                window.open(releaseUrl, '_blank', 'noopener,noreferrer');
+            }
         }
     }
     

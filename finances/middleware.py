@@ -107,6 +107,21 @@ def handle_corrupted_database():
     #     return False
 
 
+class SecurityHeadersMiddleware:
+    """Attach modern browser security headers not emitted by Django defaults."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        response.setdefault(
+            'Permissions-Policy',
+            'camera=(), microphone=(), geolocation=(), payment=()',
+        )
+        return response
+
+
 class UserLanguageMiddleware:
     """
     Middleware to activate the user's preferred language.

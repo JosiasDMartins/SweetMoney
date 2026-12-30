@@ -60,9 +60,12 @@
     }
 
     function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text == null ? '' : String(text);
-        return div.innerHTML;
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function formatDueLabel(day) {
@@ -143,6 +146,60 @@
         return '';
     }
 
+    function renderPendingBills(cardCycle) {
+        const listEl = document.getElementById('card-pending-bills-list');
+        if (!listEl) return;
+        const i18n = getI18N();
+        const pending = Array.isArray(cardCycle && cardCycle.pending_bills)
+            ? cardCycle.pending_bills : [];
+        const countEl = document.getElementById('card-pending-bills-count');
+        const totalEl = document.getElementById('card-pending-bills-total');
+
+        if (countEl) {
+            countEl.textContent = String(pending.length);
+            countEl.classList.toggle('hidden', pending.length === 0);
+        }
+        if (totalEl) {
+            if (pending.length >= 2) {
+                totalEl.textContent = formatMoney(cardCycle.pending_bills_total || '0.00');
+                totalEl.classList.remove('hidden');
+            } else {
+                totalEl.classList.add('hidden');
+            }
+        }
+
+        if (!pending.length) {
+            listEl.innerHTML =
+                '<div class="flex items-center gap-1.5 text-xs text-green-700 dark:text-green-400 py-1">' +
+                '<span class="material-symbols-outlined text-base">check_circle</span>' +
+                '<span>' + escapeHtml(i18n.allBillsPaid || 'All bills paid') + '</span>' +
+                '</div>';
+            return;
+        }
+
+        listEl.innerHTML = pending.map(function (bill) {
+            const borderCls = bill.is_current_period
+                ? 'border-primary/40 bg-white dark:bg-gray-800'
+                : 'border-slate-200/80 dark:border-gray-700 bg-white/80 dark:bg-gray-800/70';
+            const badge = bill.is_closed
+                ? '<span class="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px] font-semibold shrink-0">' +
+                  escapeHtml(i18n.billClosedBadge || 'Closed') + '</span>'
+                : '<span class="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-[10px] font-semibold shrink-0">' +
+                  escapeHtml(i18n.billOpen || 'Open') + '</span>';
+            return '<a href="' + escapeHtml(bill.bill_url) + '"' +
+                ' class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-colors ' + borderCls + ' hover:border-primary/60 hover:bg-white dark:hover:bg-gray-800"' +
+                ' title="' + escapeHtml(i18n.openBill || 'Open bill') + '">' +
+                '<span class="flex items-center gap-1.5 min-w-0">' +
+                '<span class="font-medium text-slate-800 dark:text-slate-100 truncate">' +
+                escapeHtml(i18n.billLabel || 'Bill') + ' ' + escapeHtml(bill.bill_label) +
+                '</span> ' + badge + '</span>' +
+                '<span class="flex items-center gap-1 shrink-0">' +
+                '<span class="font-semibold tabular-nums text-slate-800 dark:text-slate-100">' + formatMoney(bill.total) + '</span>' +
+                '<span class="material-symbols-outlined text-sm text-slate-400">open_in_new</span>' +
+                '</span></a>';
+        }).join('');
+    }
+
     function updateCardPagePaidUI(cardCycle) {
         if (!cardCycle) return;
         const isPaid = !!cardCycle.paid_toggle_on;
@@ -154,6 +211,8 @@
         if (desktopContainer) desktopContainer.innerHTML = html;
         const mobileContainer = document.getElementById('card-paid-bills-container-mobile');
         if (mobileContainer) mobileContainer.innerHTML = html;
+
+        renderPendingBills(cardCycle);
 
         if (window.FLOWGROUP_CONFIG &&
             typeof cardCycle.is_bill_locked === 'boolean' &&
@@ -535,7 +594,13 @@
             '<div class="flex items-center"><input type="checkbox" id="credit-card-shared" class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"' + (shared ? ' checked' : '') + '>' +
             '<label for="credit-card-shared" class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">' + escapeHtml(i18n.shared) + '</label></div>' +
             '<div><label class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">' + escapeHtml(i18n.dueDate) + '</label>' +
-            '<input type="number" min="1" max="31" id="credit-card-due-day" class="w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-right" value="' + escapeHtml(dueDay) + '">' +
+            '<input type="hidden" id="credit-card-due-day" value="' + escapeHtml(dueDay) + '">' +
+            '<button type="button" data-closing-picker-target="credit-card-due-day" class="w-24 h-[42px] px-2.5 border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 hover:border-primary focus:ring-2 focus:ring-primary/30 focus:border-primary text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer">' +
+            '<svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">' +
+            '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />' +
+            '</svg>' +
+            '<span class="closing-day-display text-sm font-semibold tabular-nums">' + (dueDay ? escapeHtml(dueDay) : escapeHtml(i18n.closingDayPlaceholder || '--')) + '</span>' +
+            '</button>' +
             '<p class="text-xs text-gray-500 dark:text-gray-400 mt-1">' + escapeHtml(i18n.dueDayHint) + '</p></div>' +
             '<div class="grid grid-cols-2 gap-3">' +
             '<div><label class="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">' + escapeHtml(i18n.cardBrand || 'Card brand (optional)') + '</label>' +
@@ -573,7 +638,7 @@
             window.GenericModal.alert(i18n.errorNameRequired);
             return;
         }
-        if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 31) {
+        if (!Number.isInteger(dueDay) || dueDay < 1 || dueDay > 28) {
             window.GenericModal.alert(i18n.errorInvalidDueDay);
             return;
         }
@@ -914,6 +979,86 @@
                 event.target.closest('.drag-handle-cell-card') ? 'true' : 'false');
         });
     }
+
+    // ---------- Closing day mini-calendar modal (1-28) ----------
+
+    function closeClosingDayPicker() {
+        const existing = document.getElementById('closing-day-picker-modal');
+        if (existing) existing.remove();
+    }
+
+    function openClosingDayPicker(targetInputId, triggerBtn) {
+        const input = document.getElementById(targetInputId);
+        if (!input || input.disabled) return;
+        closeClosingDayPicker();
+
+        const i18n = getI18N();
+        const currentVal = parseInt(input.value, 10);
+        const overlay = document.createElement('div');
+        overlay.id = 'closing-day-picker-modal';
+        overlay.className = 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-label', i18n.closingDayTitle || 'Closing Day');
+
+        let daysHtml = '';
+        for (let d = 1; d <= 28; d++) {
+            const isSelected = d === currentVal;
+            const dayCls = isSelected
+                ? 'bg-primary text-white font-bold shadow-sm border-primary'
+                : 'bg-slate-50 dark:bg-gray-700/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-gray-600 hover:border-primary hover:bg-primary/10 hover:text-primary';
+            daysHtml += '<button type="button" data-closing-day-value="' + d + '"' +
+                ' class="h-9 rounded-lg border text-sm tabular-nums transition-colors cursor-pointer ' + dayCls + '">' +
+                d + '</button>';
+        }
+
+        overlay.innerHTML =
+            '<div class="w-full max-w-[300px] rounded-2xl bg-white dark:bg-gray-800 shadow-2xl border border-slate-200 dark:border-gray-700 p-4">' +
+            '<div class="flex items-center justify-between gap-2 mb-1">' +
+            '<div class="flex items-center gap-1.5">' +
+            '<svg class="w-5 h-5 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">' +
+            '<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />' +
+            '</svg>' +
+            '<h3 class="text-base font-bold text-[#0d171b] dark:text-white">' + escapeHtml(i18n.closingDayTitle || 'Closing Day') + '</h3>' +
+            '</div>' +
+            '<button type="button" data-closing-picker-close="true" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-gray-700 transition-colors" aria-label="' + escapeHtml(i18n.cancel || 'Cancel') + '">' +
+            '<span class="material-symbols-outlined text-lg">close</span>' +
+            '</button>' +
+            '</div>' +
+            '<p class="text-xs text-slate-500 dark:text-slate-400 mb-3">' + escapeHtml(i18n.selectClosingDay || 'Select the closing day (1-28)') + '</p>' +
+            '<div class="grid grid-cols-7 gap-1.5">' + daysHtml + '</div>' +
+            '</div>';
+
+        overlay.addEventListener('click', function (event) {
+            if (event.target === overlay || event.target.closest('[data-closing-picker-close]')) {
+                closeClosingDayPicker();
+                return;
+            }
+            const dayBtn = event.target.closest('[data-closing-day-value]');
+            if (!dayBtn) return;
+            const chosen = dayBtn.getAttribute('data-closing-day-value');
+            input.value = chosen;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            const display = triggerBtn ? triggerBtn.querySelector('.closing-day-display') : null;
+            if (display) display.textContent = chosen;
+            closeClosingDayPicker();
+        });
+
+        document.body.appendChild(overlay);
+    }
+
+    document.addEventListener('click', function (event) {
+        const trigger = event.target.closest('[data-closing-picker-target]');
+        if (!trigger || trigger.disabled) return;
+        event.preventDefault();
+        openClosingDayPicker(trigger.getAttribute('data-closing-picker-target'), trigger);
+    });
+
+    document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && document.getElementById('closing-day-picker-modal')) {
+            closeClosingDayPicker();
+        }
+    });
 
     // ---------- action dispatch (CSP-safe, delegated) ----------
 

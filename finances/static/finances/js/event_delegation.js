@@ -564,15 +564,21 @@ class EventDelegationManager {
         const creditCardCheckbox = document.getElementById('id_is_credit_card');
         const closedDateContainer = document.getElementById('credit-card-closed-date-container');
         const linkedCardContainer = document.getElementById('linked-card-container');
+        const configEl = document.getElementById('flowgroup-config');
+        const isCardView = !!(configEl && configEl.getAttribute('data-is-card-view') === 'true');
 
         if (!creditCardCheckbox) return;
 
         if (creditCardCheckbox.checked) {
             if (closedDateContainer) closedDateContainer.style.display = 'block';
-            if (linkedCardContainer) linkedCardContainer.style.display = 'flex';
+            if (linkedCardContainer) {
+                linkedCardContainer.classList.toggle('hidden', isCardView);
+                linkedCardContainer.style.display = isCardView ? 'none' : 'flex';
+            }
         } else {
             if (closedDateContainer) closedDateContainer.style.display = 'none';
             if (linkedCardContainer) {
+                linkedCardContainer.classList.add('hidden');
                 linkedCardContainer.style.display = 'none';
                 const linkedSelect = document.getElementById('id_linked_card');
                 if (linkedSelect) linkedSelect.value = '';

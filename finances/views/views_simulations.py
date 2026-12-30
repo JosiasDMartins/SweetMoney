@@ -6,9 +6,11 @@ Investment records are accessed strictly read-only.
 """
 
 import json
+import logging
 from datetime import datetime as dt_datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.db import transaction as db_transaction
@@ -113,6 +115,15 @@ def _simulation_summary_payload(simulation):
         'top_expenses': data['top_expenses'],
         'credit_cards': [_serialize_sim_card(c) for c in data['credit_cards']],
     }
+
+
+logger = logging.getLogger(__name__)
+
+
+def _server_error_response(exc):
+    logger.exception("[Simulations] Unexpected server error: %s", exc)
+    msg = _('A server error occurred: %(error)s') % {'error': str(exc)} if settings.DEBUG else _('A server error occurred.')
+    return JsonResponse({'error': msg}, status=500)
 
 
 # ============================================================
@@ -463,7 +474,7 @@ def create_simulation_ajax(request):
             },
         })
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -486,7 +497,7 @@ def rename_simulation_ajax(request, sim_id):
         simulation.save(update_fields=['name', 'updated_at'])
         return JsonResponse({'status': 'success', 'id': simulation.id, 'name': simulation.name})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -504,7 +515,7 @@ def delete_simulation_ajax(request, sim_id):
         simulation.delete()
         return JsonResponse({'status': 'success', 'deleted_id': sim_id})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -590,7 +601,7 @@ def save_simulation_item_ajax(request, sim_id):
             **summary_payload,
         })
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -618,7 +629,7 @@ def delete_simulation_item_ajax(request, sim_id):
         summary_payload = _simulation_summary_payload(simulation)
         return JsonResponse({'status': 'success', 'deleted_id': tx_id, **summary_payload})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -657,7 +668,7 @@ def reorder_simulation_items_ajax(request, sim_id):
         _touch_simulation(simulation)
         return JsonResponse({'status': 'success'})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -696,7 +707,7 @@ def reorder_simulation_groups_ajax(request, sim_id):
         _touch_simulation(simulation)
         return JsonResponse({'status': 'success'})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -720,7 +731,7 @@ def delete_simulation_flow_group_ajax(request, sim_id, group_id):
         summary_payload = _simulation_summary_payload(simulation)
         return JsonResponse({'status': 'success', 'deleted_id': group_id, **summary_payload})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -803,7 +814,7 @@ def create_simulation_card_ajax(request, sim_id):
             **summary_payload,
         })
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -850,7 +861,7 @@ def update_simulation_card_ajax(request, sim_id, card_id):
         summary_payload = _simulation_summary_payload(simulation)
         return JsonResponse({'status': 'success', 'id': card.id, 'name': card.name, 'due_day': card.due_day, **summary_payload})
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)
 
 
 @login_required
@@ -974,4 +985,4 @@ def simulate_investment_withdrawal_ajax(request, sim_id):
             **summary_payload,
         })
     except Exception as e:
-        return JsonResponse({'error': _('A server error occurred: %(error)s') % {'error': str(e)}}, status=500)
+        return _server_error_response(e)

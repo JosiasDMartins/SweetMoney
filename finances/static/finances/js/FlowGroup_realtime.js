@@ -627,8 +627,9 @@
                     })();
                     const linkedCardContainer = document.getElementById('linked-card-container');
                     if (linkedCardContainer) {
-                        linkedCardContainer.style.display =
-                            (flowgroupData.is_credit_card && !isCardView) ? 'flex' : 'none';
+                        const showLinkedCard = !!(flowgroupData.is_credit_card && !isCardView);
+                        linkedCardContainer.classList.toggle('hidden', !showLinkedCard);
+                        linkedCardContainer.style.display = showLinkedCard ? 'flex' : 'none';
                         if (!flowgroupData.is_credit_card) {
                             const linkedSelect = document.getElementById('id_linked_card');
                             if (linkedSelect) linkedSelect.value = '';
@@ -871,7 +872,7 @@
             let mobileValueRow = document.getElementById('card-bill-next-mobile');
 
             if (next === null || next === '') {
-                const desktopRow = desktopValue ? desktopValue.closest('.text-sm') : null;
+                const desktopRow = document.getElementById('card-bill-next-desktop-row') || (desktopValue ? desktopValue.closest('.text-sm') : null);
                 [desktopRow, mobileValueRow,
                  document.getElementById('card-bill-next-label-desktop'),
                  document.getElementById('card-bill-next-label-mobile')
@@ -885,10 +886,16 @@
                 const desktopAmountCol = document.querySelector('.totals-amount-desktop');
                 if (desktopAmountCol) {
                     const row = document.createElement('div');
-                    row.className = 'text-sm';
+                    row.className = 'totals-desktop-row text-sm';
+                    row.id = 'card-bill-next-desktop-row';
+                    const label = document.createElement('span');
+                    label.className = 'totals-label text-xs uppercase text-right whitespace-nowrap';
+                    label.id = 'card-bill-next-label-desktop';
+                    label.textContent = nextBillLabel;
                     desktopValue = document.createElement('span');
                     desktopValue.id = 'card-bill-next-desktop';
-                    desktopValue.className = 'text-xs font-semibold text-gray-500 dark:text-gray-400';
+                    desktopValue.className = 'text-xs font-semibold text-gray-500 dark:text-gray-400 text-right whitespace-nowrap';
+                    row.appendChild(label);
                     row.appendChild(desktopValue);
                     desktopAmountCol.appendChild(row);
                 }
@@ -897,51 +904,25 @@
                 const mobileAmountCol = document.querySelector('.totals-amount-mobile');
                 if (mobileAmountCol) {
                     mobileValueRow = document.createElement('div');
-                    mobileValueRow.className = 'text-sm flex justify-end items-center gap-2';
+                    mobileValueRow.className = 'text-sm flex justify-between items-center gap-2';
                     mobileValueRow.id = 'card-bill-next-mobile';
                     const label = document.createElement('span');
                     label.className = 'totals-label text-xs uppercase';
                     label.textContent = nextBillLabel;
                     mobileValue = document.createElement('span');
                     mobileValue.id = 'card-bill-next-mobile-value';
-                    mobileValue.className = 'text-xs font-semibold text-gray-500 dark:text-gray-400';
+                    mobileValue.className = 'text-xs font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap';
                     mobileValueRow.appendChild(label);
                     mobileValueRow.appendChild(mobileValue);
                     mobileAmountCol.appendChild(mobileValueRow);
-                }
-            }
-            // Legend rows when the split was absent at render time
-            if (!document.getElementById('card-bill-next-label-desktop')) {
-                const desktopLabelCol = document.querySelector('.totals-fixed-col .flex.flex-col.gap-1');
-                if (desktopLabelCol) {
-                    const row = document.createElement('div');
-                    row.className = 'text-sm';
-                    row.id = 'card-bill-next-label-desktop';
-                    const label = document.createElement('span');
-                    label.className = 'totals-label text-xs uppercase';
-                    label.textContent = nextBillLabel;
-                    row.appendChild(label);
-                    desktopLabelCol.appendChild(row);
-                }
-            }
-            if (!document.getElementById('card-bill-next-label-mobile')) {
-                const mobileLabelCol = document.querySelector('.totals-member-col .flex.flex-col.gap-1');
-                if (mobileLabelCol) {
-                    const row = document.createElement('div');
-                    row.className = 'text-sm';
-                    row.id = 'card-bill-next-label-mobile';
-                    const label = document.createElement('span');
-                    label.className = 'totals-label text-xs uppercase';
-                    label.textContent = nextBillLabel;
-                    row.appendChild(label);
-                    mobileLabelCol.appendChild(row);
                 }
             }
 
             if (desktopValue) {
                 desktopValue.textContent = formatValue;
                 desktopValue.setAttribute('data-card-bill-next', next);
-                desktopValue.closest('.text-sm')?.classList.remove('hidden');
+                const desktopRow = document.getElementById('card-bill-next-desktop-row') || desktopValue.closest('.text-sm');
+                if (desktopRow) desktopRow.classList.remove('hidden');
             }
             if (mobileValue) {
                 mobileValue.textContent = formatValue;
@@ -987,7 +968,7 @@
             title = window.FLOWGROUP_CONFIG?.i18n?.flowGroupDeletedTitle || 'FlowGroup Deleted';
             const actorName = data.actor ? data.actor.username : (window.FLOWGROUP_CONFIG?.i18n?.anotherUser || 'another user');
             const deletedByText = window.FLOWGROUP_CONFIG?.i18n?.flowGroupDeletedByUser || 'This FlowGroup was deleted by';
-            message = `${deletedByText} <strong>${actorName}</strong>.`;
+            message = `${deletedByText} ${actorName}.`;
             iconColor = "text-red-600 dark:text-red-400";
             iconBgColor = "bg-red-100 dark:bg-red-900/30";
 
@@ -999,6 +980,7 @@
                 window.GenericModal.show({
                     title: title,
                     message: message,
+                    allowHtml: false,
                     type: modalType,
                     buttons: [{
                         text: okText,

@@ -3,6 +3,8 @@
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import AuthenticationForm
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import (
     Family, FamilyMember, FamilyConfiguration, FlowGroup,
     Transaction, Investment, ShopList, EXPENSE_MAIN
@@ -141,6 +143,14 @@ class InitialSetupForm(forms.Form):
             raise forms.ValidationError("This username is reserved for admin accounts.")
         return username
     
+    def clean_password(self):
+        password = self.cleaned_data.get('password') or ''
+        try:
+            validate_password(password)
+        except DjangoValidationError as exc:
+            raise forms.ValidationError(exc.messages)
+        return password
+
     def clean_email(self):
         email = self.cleaned_data.get('email')
         if email:
@@ -163,6 +173,12 @@ class InitialSetupForm(forms.Form):
     
 # --- Configuration Form ---
 class FamilyConfigurationForm(forms.ModelForm):
+    starting_day = forms.IntegerField(
+        min_value=1,
+        max_value=31,
+        widget=forms.NumberInput(attrs={'class': 'form-input', 'min': '1', 'max': '31'}),
+    )
+
     # Override base_date to make it not required (conditionally required in clean())
     base_date = forms.DateField(
         required=False,
@@ -268,11 +284,11 @@ class FlowGroupForm(forms.ModelForm):
     due_day = forms.IntegerField(
         required=False,
         min_value=1,
-        max_value=31,
+        max_value=28,
         label='Bill closing day',
         widget=forms.NumberInput(attrs={
             'class': 'w-full border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 focus:ring-primary focus:border-primary text-slate-800 dark:text-slate-200 p-2 text-right',
-            'placeholder': '1-31',
+            'placeholder': '1-28',
         }),
     )
 
@@ -357,7 +373,7 @@ class FlowGroupForm(forms.ModelForm):
                 role='CHILD'
             ).select_related('user').order_by('user__username')
 
-        # Cards available for linking: card containers of the same family/period
+        # Cards available for linking: card containers of the same family/period/currency silo
         linked_qs = FlowGroup.objects.filter(
             is_credit_card=True,
             linked_card__isnull=True
@@ -366,6 +382,10 @@ class FlowGroupForm(forms.ModelForm):
             linked_qs = linked_qs.filter(family=self.family)
         if self.period:
             linked_qs = linked_qs.filter(period_start_date=self.period)
+        silo_curr = self._silo_currency()
+        if self.family and silo_curr:
+            from .utils.currency_utils import flowgroup_currency_q
+            linked_qs = linked_qs.filter(flowgroup_currency_q(self.family, silo_curr))
         if self.instance and self.instance.pk:
             linked_qs = linked_qs.exclude(pk=self.instance.pk)
         self.fields['linked_card'].queryset = linked_qs.order_by('name')
@@ -648,6 +668,14 @@ class NewUserAndMemberForm(forms.Form):
         if lowered == 'admin' or lowered.startswith('admin_'):
             raise forms.ValidationError("This username is reserved for admin accounts.")
         return username
+
+    def clean_password(self):
+        password = self.cleaned_data.get('password') or ''
+        try:
+            validate_password(password)
+        except DjangoValidationError as exc:
+            raise forms.ValidationError(exc.messages)
+        return password
 
     def clean_email(self):
         from .utils_user import email_taken_by_non_admin

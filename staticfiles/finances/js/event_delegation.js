@@ -4,7 +4,11 @@
  * Centralizes ALL event listeners to eliminate inline event handlers
  * This allows removal of 'unsafe-inline' from CSP
  *
- * Version: 1.0.0
+ * Version: 20261218-001 - Fix toggle-new-item-fixed/cancel-new-row rowId and add toggle-new-item-realized
+ * Previous: 20261209-001 - Handle toggle-edit-closed-bill and pay-credit-card-bill actions
+ * Previous: 20261112-001 - skip currency-menu actions so chip anchors keep
+ *                         native navigation (issue #44 comment 322)
+ * Previous: 1.0.0
  * Created: 2025-12-24
  * Part of: Security Phase 3 - CSP Hardening
  */
@@ -57,6 +61,16 @@ class EventDelegationManager {
      * Handle action buttons (edit, save, delete, cancel, etc.)
      */
     handleAction(button, event) {
+        // Issue #44 (comment 322): currency-menu actions own their click
+        // handling (currency_menu.js). The blanket preventDefault() below
+        // silently cancelled the currency chip anchors — the menu closed
+        // without switching (desktop and mobile). Skip them so the native
+        // link navigation works again.
+        const requestedAction = button.dataset.action;
+        if (requestedAction && requestedAction.indexOf('currency') !== -1) {
+            return;
+        }
+
         event.preventDefault();
 
         const action = button.dataset.action;
@@ -259,11 +273,25 @@ class EventDelegationManager {
                     console.error('[EventDelegation] window.toggleCreditCardClosed is not defined');
                 }
             },
+            'toggle-edit-closed-bill': () => {
+                if (typeof window.toggleEditClosedBill === 'function') {
+                    window.toggleEditClosedBill();
+                } else {
+                    console.error('[EventDelegation] window.toggleEditClosedBill is not defined');
+                }
+            },
             'toggle-fixed': () => {
                 if (typeof window.toggleTransactionFixed === 'function') {
                     window.toggleTransactionFixed(button.dataset.itemId);
                 } else {
                     console.error('[EventDelegation] window.toggleTransactionFixed is not defined');
+                }
+            },
+            'edit-recurrence': () => {
+                if (typeof window.editTransactionRecurrence === 'function') {
+                    window.editTransactionRecurrence(button.dataset.itemId);
+                } else {
+                    console.error('[EventDelegation] window.editTransactionRecurrence is not defined');
                 }
             },
             'toggle-transaction-fixed': () => {
@@ -276,14 +304,21 @@ class EventDelegationManager {
             },
             'toggle-new-item-fixed': () => {
                 if (typeof window.toggleNewItemFixed === 'function') {
-                    window.toggleNewItemFixed(button.dataset.itemId);
+                    window.toggleNewItemFixed(rowId);
                 } else {
                     console.error('[EventDelegation] window.toggleNewItemFixed is not defined');
                 }
             },
+            'toggle-new-item-realized': () => {
+                if (typeof window.toggleNewItemRealized === 'function') {
+                    window.toggleNewItemRealized(rowId);
+                } else {
+                    console.error('[EventDelegation] window.toggleNewItemRealized is not defined');
+                }
+            },
             'cancel-new-row': () => {
                 if (typeof window.cancelNewRow === 'function') {
-                    window.cancelNewRow(button.dataset.itemId);
+                    window.cancelNewRow(rowId);
                 } else {
                     console.error('[EventDelegation] window.cancelNewRow is not defined');
                 }
@@ -387,6 +422,11 @@ class EventDelegationManager {
             'handle-shared-change': () => this.handleSharedChange(),
             'handle-kids-change': () => this.handleKidsChange(),
             'handle-creditcard-change': () => this.handleCreditCardChange(),
+            'handle-amazon-change': () => {
+                if (typeof window.handleAmazonChange === 'function') {
+                    window.handleAmazonChange();
+                }
+            },
         };
 
         const handler = actions[action];
@@ -523,13 +563,26 @@ class EventDelegationManager {
     handleCreditCardChange() {
         const creditCardCheckbox = document.getElementById('id_is_credit_card');
         const closedDateContainer = document.getElementById('credit-card-closed-date-container');
+        const linkedCardContainer = document.getElementById('linked-card-container');
+        const configEl = document.getElementById('flowgroup-config');
+        const isCardView = !!(configEl && configEl.getAttribute('data-is-card-view') === 'true');
 
-        if (!creditCardCheckbox || !closedDateContainer) return;
+        if (!creditCardCheckbox) return;
 
         if (creditCardCheckbox.checked) {
-            closedDateContainer.style.display = 'block';
+            if (closedDateContainer) closedDateContainer.style.display = 'block';
+            if (linkedCardContainer) {
+                linkedCardContainer.classList.toggle('hidden', isCardView);
+                linkedCardContainer.style.display = isCardView ? 'none' : 'flex';
+            }
         } else {
-            closedDateContainer.style.display = 'none';
+            if (closedDateContainer) closedDateContainer.style.display = 'none';
+            if (linkedCardContainer) {
+                linkedCardContainer.classList.add('hidden');
+                linkedCardContainer.style.display = 'none';
+                const linkedSelect = document.getElementById('id_linked_card');
+                if (linkedSelect) linkedSelect.value = '';
+            }
         }
     }
 }

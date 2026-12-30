@@ -324,9 +324,21 @@ def download_and_extract_release(zipball_url: str, expected_version: Optional[st
                 pass
 
     try:
+        import tempfile
+        from urllib.parse import urlparse
+
+        parsed_url = urlparse(zipball_url or '')
+        if parsed_url.scheme != 'https' or not parsed_url.netloc:
+            error_msg = "Invalid release download URL: HTTPS URL required."
+            logs.append(f"ERROR: {error_msg}")
+            return False, error_msg, logs
+
         base_dir = Path(base_dir) if base_dir else Path(settings.BASE_DIR)
-        temp_dir = base_dir / 'temp_update'
-        temp_zip = base_dir / 'temp_release.zip'
+        temp_dir = Path(tempfile.mkdtemp(prefix='sweetmoney_upd_'))
+        temp_zip = temp_dir / 'release.zip'
+        max_download_bytes = 100 * 1024 * 1024
+        max_uncompressed_bytes = 250 * 1024 * 1024
+        max_zip_entries = 10000
 
         logs.append(f"Starting download from: {zipball_url}")
         logs.append(f"Base directory: {base_dir}")
@@ -334,11 +346,6 @@ def download_and_extract_release(zipball_url: str, expected_version: Optional[st
         print(f"[UPDATE] Starting download from: {zipball_url}")
         print(f"[UPDATE] Base directory: {base_dir}")
         print(f"[UPDATE] Temp directory: {temp_dir}")
-
-        # Create temp directory if it doesn't exist
-        temp_dir.mkdir(exist_ok=True)
-        logs.append(f"Temp directory created/verified")
-        print(f"[UPDATE] Temp directory created/verified")
 
         # Download the zipball
         logs.append(f"Downloading release...")
@@ -354,14 +361,19 @@ def download_and_extract_release(zipball_url: str, expected_version: Optional[st
             _cleanup_temp()
             return False, error_msg, logs
 
-        # Save to temp file
+        # Save to temp file with size cap
         logs.append(f"Saving to: {temp_zip}")
         print(f"[UPDATE] Saving to: {temp_zip}")
         total_size = 0
         with open(temp_zip, 'wb') as f:
             for chunk in response.iter_content(chunk_size=8192):
-                f.write(chunk)
                 total_size += len(chunk)
+                if total_size > max_download_bytes:
+                    error_msg = "Downloaded archive exceeds maximum allowed size (100 MB)."
+                    logs.append(f"ERROR: {error_msg}")
+                    _cleanup_temp()
+                    return False, error_msg, logs
+                f.write(chunk)
 
         logs.append(f"Download complete. Size: {total_size} bytes")
         print(f"[UPDATE] Download complete. Size: {total_size} bytes")
@@ -376,9 +388,21 @@ def download_and_extract_release(zipball_url: str, expected_version: Optional[st
         logs.append(f"Extracting archive...")
         print(f"[UPDATE] Extracting archive...")
 
-        # Extract zipball
+        # Extract zipball with decompression bomb protection
         try:
             with zipfile.ZipFile(temp_zip, 'r') as zip_ref:
+                infos = zip_ref.infolist()
+                if len(infos) > max_zip_entries:
+                    error_msg = "Release archive contains too many entries."
+                    logs.append(f"ERROR: {error_msg}")
+                    _cleanup_temp()
+                    return False, error_msg, logs
+                total_uncompressed = sum(info.file_size for info in infos)
+                if total_uncompressed > max_uncompressed_bytes:
+                    error_msg = "Release archive uncompressed size exceeds limit (250 MB)."
+                    logs.append(f"ERROR: {error_msg}")
+                    _cleanup_temp()
+                    return False, error_msg, logs
                 zip_ref.extractall(temp_dir)
             logs.append(f"Extraction complete")
             print(f"[UPDATE] Extraction complete")
@@ -466,8 +490,12 @@ def download_and_extract_release(zipball_url: str, expected_version: Optional[st
         # ---- Verification passed
 
         # Copy files from extracted directory to project root
-        # Skip: .git, __pycache__, *.pyc, db.sqlite3, .env, backups, temp_*
-        skip_patterns = {'.git', '__pycache__', 'db.sqlite3', '.env', 'backups', 'venv', 'env'}
+        # Skip runtime config, secrets, flags, logs, staticfiles, DB/WAL, and VCS files
+        skip_patterns = {
+            '.git', '__pycache__', 'db.sqlite3', 'db.sqlite3-wal', 'db.sqlite3-shm',
+            '.env', '.secret_key', 'config', 'flags', 'logs', 'staticfiles',
+            'backups', 'venv', 'env',
+        }
 
         files_updated = 0
         logs.append(f"Starting file copy...")

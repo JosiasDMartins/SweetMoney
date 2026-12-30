@@ -3,7 +3,16 @@
 // ============================================
 // All inline scripts from configurations.html moved here
 // Handles: period type visibility, backup/restore, form submission with period change confirmation
-// Version: 20251231-001 - Using utils.js for common functions
+// Version: 20261229-001 - Escape HTML and enable allowHtml in restore/migration confirm modals
+
+function escapeConfigHtml(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 // ============================================
 // CONFIGURATION INITIALIZATION
@@ -255,13 +264,14 @@ function initRestoreFunctionality() {
 
         // STEP 1: Show initial warning about data loss and recommend backup
         const backupWarningMessage =
-            `<p><span class="font-bold text-orange-600 dark:text-orange-400">⚠️ WARNING:</span> ${window.CONFIG_CONFIG.i18n.warningRestore}</p>` +
-            `<p class="mt-4"><span class="font-bold text-orange-600 dark:text-orange-400">IMPORTANT:</span> ${window.CONFIG_CONFIG.i18n.importantBackup}</p>` +
-            `<p class="mt-4">${window.CONFIG_CONFIG.i18n.continueRestore}</p>`;
+            `<p><span class="font-bold text-orange-600 dark:text-orange-400">⚠️ WARNING:</span> ${escapeConfigHtml(window.CONFIG_CONFIG.i18n.warningRestore)}</p>` +
+            `<p class="mt-4"><span class="font-bold text-orange-600 dark:text-orange-400">IMPORTANT:</span> ${escapeConfigHtml(window.CONFIG_CONFIG.i18n.importantBackup)}</p>` +
+            `<p class="mt-4">${escapeConfigHtml(window.CONFIG_CONFIG.i18n.continueRestore)}</p>`;
 
         const backupWarning = await GenericModal.confirm(
             backupWarningMessage,
-            window.CONFIG_CONFIG.i18n.confirmDatabaseRestore
+            window.CONFIG_CONFIG.i18n.confirmDatabaseRestore,
+            { allowHtml: true }
         );
 
         if (!backupWarning) {
@@ -296,18 +306,19 @@ function initRestoreFunctionality() {
                 btn.innerHTML = originalText;
 
                 const migrationMessage =
-                    `<p><span class="font-bold text-orange-600 dark:text-orange-400">⚠️ WARNING:</span> ${data.message}</p>` +
-                    `<p class="mt-4 font-semibold">${window.CONFIG_CONFIG.i18n.followingWillHappen}</p>` +
+                    `<p><span class="font-bold text-orange-600 dark:text-orange-400">⚠️ WARNING:</span> ${escapeConfigHtml(data.message)}</p>` +
+                    `<p class="mt-4 font-semibold">${escapeConfigHtml(window.CONFIG_CONFIG.i18n.followingWillHappen)}</p>` +
                     `<ul class="mt-2 ml-6 space-y-1 list-disc">` +
-                        `<li>${window.CONFIG_CONFIG.i18n.currentPgBackedUp}</li>` +
-                        `<li>${window.CONFIG_CONFIG.i18n.allPgDataDropped}</li>` +
-                        `<li>${window.CONFIG_CONFIG.i18n.sqliteMigrated}</li>` +
+                        `<li>${escapeConfigHtml(window.CONFIG_CONFIG.i18n.currentPgBackedUp)}</li>` +
+                        `<li>${escapeConfigHtml(window.CONFIG_CONFIG.i18n.allPgDataDropped)}</li>` +
+                        `<li>${escapeConfigHtml(window.CONFIG_CONFIG.i18n.sqliteMigrated)}</li>` +
                     `</ul>` +
-                    `<p class="mt-4">${window.CONFIG_CONFIG.i18n.proceedMigration}</p>`;
+                    `<p class="mt-4">${escapeConfigHtml(window.CONFIG_CONFIG.i18n.proceedMigration)}</p>`;
 
                 const migrationConfirmed = await GenericModal.confirm(
                     migrationMessage,
-                    window.CONFIG_CONFIG.i18n.confirmMigration
+                    window.CONFIG_CONFIG.i18n.confirmMigration,
+                    { allowHtml: true }
                 );
 
                 if (!migrationConfirmed) {

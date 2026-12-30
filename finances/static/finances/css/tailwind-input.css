@@ -131,6 +131,7 @@
     }
 
     /* Responsive column widths locked via <colgroup> */
+    .col-fg-handle { width: 40px; }
     .col-fg-date   { width: 124px; }
     .col-fg-member { width: 130px; }
     .col-fg-amount { width: 135px; }
@@ -142,8 +143,9 @@
             display: none !important;
             width: 0 !important;
         }
-        .col-fg-date   { width: 64px; }
-        .col-fg-member { width: 84px; }
+        .col-fg-handle { width: 34px; }
+        .col-fg-date   { width: 56px; }
+        .col-fg-member { width: 72px; }
         .col-fg-amount { width: 96px; }
         .col-sl-link   { width: 24%; }
         .col-sl-amount { width: 96px; }

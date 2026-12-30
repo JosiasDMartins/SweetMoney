@@ -186,9 +186,12 @@
     // ============================================================
 
     function esc(value) {
-        var div = document.createElement('div');
-        div.textContent = value == null ? '' : String(value);
-        return div.innerHTML;
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function cardHtml(inv) {
@@ -230,7 +233,7 @@
         return num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     }
 
-    function upsertCard(inv) {
+    function upsertCard(inv, options) {
         var grid = document.getElementById('investments-grid');
         if (!grid) return;
         var addBtn = grid.querySelector('[data-action="invest-add"]');
@@ -245,7 +248,9 @@
         }
         card.setAttribute('data-investment-id', inv.id);
         card.innerHTML = cardHtml(inv);
-        refreshSummaries(inv.currency);
+        if (!(options && options.skipSummaryRefresh)) {
+            refreshSummaries(inv.currency);
+        }
     }
 
     // ============================================================
@@ -295,7 +300,7 @@
                 }
                 // Actor's own card updates from the AJAX response, not the broadcast
                 updateAvailableCard(currency, res.data.available_balance);
-                window.GenericModal.close();
+                window.GenericModal.hide();
             }).catch(function () {
                 showFormError(i18n.networkError);
             });
@@ -435,8 +440,9 @@
     }
 
     function showFormError(message) {
+        var modal = document.getElementById('generic-modal');
         var box = document.getElementById('invest-form-error');
-        if (!box) {
+        if (!box || !modal || modal.classList.contains('hidden')) {
             window.GenericModal.alert(message);
             return;
         }
@@ -578,7 +584,7 @@
                 return;
             }
             upsertCard(res.data.investment);
-            window.GenericModal.close();
+            window.GenericModal.hide();
         }).catch(function () {
             showFormError(i18n.networkError);
         });
@@ -662,7 +668,7 @@
                 return;
             }
             upsertCard(res.data.investment);
-            window.GenericModal.close();
+            window.GenericModal.hide();
         }).catch(function () {
             showFormError(i18n.networkError);
         });
@@ -699,8 +705,13 @@
                     showFormError((res.data && res.data.error) || i18n.networkError);
                     return;
                 }
-                upsertCard(res.data.investment);
-                window.GenericModal.close();
+                if (res.data.available_balance !== undefined || res.data.total_invested !== undefined) {
+                    upsertCard(res.data.investment, { skipSummaryRefresh: true });
+                    updateSiloCards(res.data.investment.currency, res.data.available_balance, res.data.total_invested);
+                } else {
+                    upsertCard(res.data.investment);
+                }
+                window.GenericModal.hide();
             }).catch(function () {
                 showFormError(i18n.networkError);
             });
@@ -737,8 +748,13 @@
                     showFormError((res.data && res.data.error) || i18n.networkError);
                     return;
                 }
-                upsertCard(res.data.investment);
-                window.GenericModal.close();
+                if (res.data.available_balance !== undefined || res.data.total_invested !== undefined) {
+                    upsertCard(res.data.investment, { skipSummaryRefresh: true });
+                    updateSiloCards(res.data.investment.currency, res.data.available_balance, res.data.total_invested);
+                } else {
+                    upsertCard(res.data.investment);
+                }
+                window.GenericModal.hide();
             }).catch(function () {
                 showFormError(i18n.networkError);
             });

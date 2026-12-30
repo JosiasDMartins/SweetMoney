@@ -1000,6 +1000,8 @@ class Notification(models.Model):
         import hmac
 
         expected = self.unsubscribe_token
+        if not expected or not token or not isinstance(token, str):
+            return False
         return hmac.compare_digest(expected, token)
 
     def save(self, *args, **kwargs):

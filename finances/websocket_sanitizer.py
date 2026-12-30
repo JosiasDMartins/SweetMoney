@@ -6,31 +6,47 @@ All user-generated content should be sanitized before broadcasting to prevent
 injection of malicious HTML/JavaScript.
 """
 
-import bleach
+import html
 import logging
+import re
 from typing import Any, Dict, List, Union
+from django.utils.html import strip_tags
 from finances.security_logger import SecurityLogger
 
 logger = logging.getLogger(__name__)
+
+_CTRL_CHARS_RE = re.compile(r'[\x00-\x1f\x7f]+')
+_XSS_PATTERN = re.compile(
+    r'(<\s*script\b|javascript\s*:|vbscript\s*:|'
+    r'data\s*:\s*(?:text/html|image/svg\+xml|application/xhtml\+xml|text/javascript)|'
+    r'\bon[a-z]+\s*=)',
+    re.IGNORECASE,
+)
+
+
+def _unescape_all(value: str, max_passes: int = 5) -> str:
+    """Iteratively unescape HTML entities until stable (defeats double/nested encoding)."""
+    current = value
+    for _ in range(max_passes):
+        nxt = html.unescape(current)
+        if nxt == current:
+            break
+        current = nxt
+    return current
+
+
+def _safe_log_preview(value: str) -> str:
+    """Strip CR/LF control characters to prevent log forging."""
+    return value[:100].replace('\r', '\\r').replace('\n', '\\n')
 
 
 class WebSocketSanitizer:
     """
     Sanitizer for WebSocket broadcast data.
 
-    Uses bleach library to strip ALL HTML tags from user-provided content.
-    This ensures that malicious scripts cannot be injected via WebSocket messages.
+    Strips ALL HTML tags from user-provided content using Django's strip_tags
+    plus iterative unescaping, control-char normalization, and dangerous pattern blocking.
     """
-
-    # Allowed tags (NONE - we strip all HTML for maximum security)
-    # If you need to allow specific tags in the future, add them here
-    ALLOWED_TAGS = []
-
-    # Allowed attributes (NONE)
-    ALLOWED_ATTRIBUTES = {}
-
-    # Allowed CSS properties (NONE)
-    ALLOWED_STYLES = []
 
     @staticmethod
     def sanitize_string(value: str) -> str:
@@ -38,56 +54,59 @@ class WebSocketSanitizer:
         Sanitize a single string value.
 
         Strips ALL HTML tags and attributes to prevent XSS.
-
-        Args:
-            value: String to sanitize
-
-        Returns:
-            str: Sanitized string (all HTML removed)
         """
         if not isinstance(value, str):
             return value
 
-        # Strip all HTML tags
-        cleaned = bleach.clean(
-            value,
-            tags=WebSocketSanitizer.ALLOWED_TAGS,
-            attributes=WebSocketSanitizer.ALLOWED_ATTRIBUTES,
-            strip=True  # Remove tags completely instead of escaping
-        )
-
-        # Additional safety: ensure no script tags survived
-        if '<script' in cleaned.lower() or 'javascript:' in cleaned.lower():
-            logger.warning(f"[WS_SANITIZER] Potential XSS detected and blocked: {value[:100]}")
+        # Check raw, iteratively unescaped, and control-char-stripped input
+        unescaped_raw = _unescape_all(value)
+        normalized_raw = _CTRL_CHARS_RE.sub('', unescaped_raw)
+        if _XSS_PATTERN.search(value) or _XSS_PATTERN.search(unescaped_raw) or _XSS_PATTERN.search(normalized_raw):
+            logger.warning(f"[WS_SANITIZER] Potential XSS detected and blocked: {_safe_log_preview(value)}")
             SecurityLogger.log_xss_attempt(value, 'websocket_broadcast')
-            # Replace with safe placeholder
-            cleaned = "[BLOCKED: Potential XSS]"
+            return "[BLOCKED: Potential XSS]"
+
+        # Iteratively strip HTML tags until stable (up to 10 passes; block if still mutating)
+        cleaned = value
+        converged = False
+        for _ in range(10):
+            next_cleaned = strip_tags(cleaned)
+            if next_cleaned == cleaned:
+                converged = True
+                break
+            cleaned = next_cleaned
+        if not converged:
+            logger.warning(f"[WS_SANITIZER] Non-converging nested HTML blocked: {_safe_log_preview(value)}")
+            SecurityLogger.log_xss_attempt(value, 'websocket_broadcast')
+            return "[BLOCKED: Potential XSS]"
+
+        # Re-check after tag stripping in case obfuscation formed a dangerous pattern
+        unescaped_clean = _unescape_all(cleaned)
+        normalized_clean = _CTRL_CHARS_RE.sub('', unescaped_clean)
+        if _XSS_PATTERN.search(cleaned) or _XSS_PATTERN.search(unescaped_clean) or _XSS_PATTERN.search(normalized_clean):
+            logger.warning(f"[WS_SANITIZER] Potential XSS detected and blocked: {_safe_log_preview(value)}")
+            SecurityLogger.log_xss_attempt(value, 'websocket_broadcast')
+            return "[BLOCKED: Potential XSS]"
 
         return cleaned
 
     @staticmethod
     def sanitize_dict(data: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Recursively sanitize all string values in a dictionary.
-
-        Args:
-            data: Dictionary to sanitize
-
-        Returns:
-            dict: Sanitized dictionary
+        Recursively sanitize all string keys and values in a dictionary.
         """
         sanitized = {}
 
         for key, value in data.items():
+            safe_key = WebSocketSanitizer.sanitize_string(key) if isinstance(key, str) else key
             if isinstance(value, str):
-                sanitized[key] = WebSocketSanitizer.sanitize_string(value)
+                sanitized[safe_key] = WebSocketSanitizer.sanitize_string(value)
             elif isinstance(value, dict):
-                sanitized[key] = WebSocketSanitizer.sanitize_dict(value)
+                sanitized[safe_key] = WebSocketSanitizer.sanitize_dict(value)
             elif isinstance(value, list):
-                sanitized[key] = WebSocketSanitizer.sanitize_list(value)
+                sanitized[safe_key] = WebSocketSanitizer.sanitize_list(value)
             else:
-                # Numbers, booleans, None, etc. - pass through unchanged
-                sanitized[key] = value
+                sanitized[safe_key] = value
 
         return sanitized
 

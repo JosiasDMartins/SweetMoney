@@ -2,7 +2,7 @@
 // PASSWORD_RESET.JS - PHASE 3 CSP COMPLIANCE
 // ============================================
 // Password reset confirm and verify logic
-// Version: 20251231-001
+// Version: 20261228-002
 // Extracted from: password_reset_confirm.html and password_reset_verify.html
 
 (function() {
@@ -133,9 +133,9 @@
         codeInput.addEventListener('input', function(e) {
             // Remove any non-digit characters
             this.value = this.value.replace(/\D/g, '');
-            // Limit to 5 digits
-            if (this.value.length > 5) {
-                this.value = this.value.slice(0, 5);
+            // Limit to 6 digits
+            if (this.value.length > 6) {
+                this.value = this.value.slice(0, 6);
             }
         });
     }

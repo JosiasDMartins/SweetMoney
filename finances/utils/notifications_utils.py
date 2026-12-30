@@ -308,8 +308,9 @@ def create_overdue_notifications(family, member):
         if created:
             existing_notif_keys.add((notification_type, tx.id))
             send_notification_email(member, notif)
-            WebSocketBroadcaster.broadcast_to_family(
+            WebSocketBroadcaster.broadcast_to_member(
                 family_id=family.id,
+                member_id=member.id,
                 message_type='notification_created',
                 data={
                     'notification_id': notif.id,
@@ -335,8 +336,9 @@ def create_overdue_notifications(family, member):
         from finances.utils.metrics_cache import invalidate_unread_notif_count
         invalidate_unread_notif_count(member.id)
         for notif_id, notif_type, tx_id in to_remove:
-            WebSocketBroadcaster.broadcast_to_family(
+            WebSocketBroadcaster.broadcast_to_member(
                 family_id=family.id,
+                member_id=member.id,
                 message_type='notification_removed',
                 data={
                     'notification_id': notif_id,
@@ -496,8 +498,9 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
             if created:
                 logger.info(f"[OVERBUDGET] Created notification for {member.user.username}: {flow_group.name} over by {over_amount}")
                 send_notification_email(member, notif)
-                WebSocketBroadcaster.broadcast_to_family(
+                WebSocketBroadcaster.broadcast_to_member(
                     family_id=family.id,
+                    member_id=member.id,
                     message_type='notification_created',
                     data={
                         'notification_id': notif.id,
@@ -520,8 +523,9 @@ def create_overbudget_notifications(family, member, flow_group_to_check=None):
         from finances.utils.metrics_cache import invalidate_unread_notif_count
         invalidate_unread_notif_count(member.id)
         for notif_id, fg_id in to_remove:
-            WebSocketBroadcaster.broadcast_to_family(
+            WebSocketBroadcaster.broadcast_to_member(
                 family_id=family.id,
+                member_id=member.id,
                 message_type='notification_removed',
                 data={
                     'notification_id': notif_id,
@@ -663,10 +667,11 @@ def create_new_transaction_notification(transaction, exclude_member=None, is_edi
             # Dispatch email notification asynchronously (Celery / daemon thread)
             dispatch_notification_email(member, notif)
 
-            # Broadcast notification via WebSocket
+            # Broadcast notification only to the recipient member's sockets
             from finances.websocket_utils import WebSocketBroadcaster
-            WebSocketBroadcaster.broadcast_to_family(
+            WebSocketBroadcaster.broadcast_to_member(
                 family_id=family.id,
+                member_id=member.id,
                 message_type='notification_created',
                 data={
                     'notification_id': notif.id,

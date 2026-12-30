@@ -22,8 +22,9 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         # Check for restore lock file before doing anything
         from django.conf import settings
         from pathlib import Path
+        import tempfile
 
-        restore_lock_file = Path(settings.BASE_DIR) / '.restore_lock'
+        restore_lock_file = Path(tempfile.gettempdir()) / 'sweetmoney_restore.lock'
         if restore_lock_file.exists():
             if settings.DEBUG:
                 print("[WebSocket] Rejecting connection: Database restore in progress.")
@@ -50,31 +51,39 @@ class UpdateConsumer(AsyncWebsocketConsumer):
             await self.close(code=4029)  # Custom close code for rate limiting
             return
 
-        # Get family ID using async wrapper
+        # Get member context using async wrapper
         try:
-            family_id = await self.get_family_id_for_user()
+            family_id, member_id, role = await self.get_member_context_for_user()
         except Exception as e:
-            # Database might be in the middle of restore operation
-            # Close connection and let client retry later
             if settings.DEBUG:
                 print(f"[WebSocket] Error getting family ID (DB might be restoring): {e}")
             await self.close()
             return
 
         if not family_id:
-            # User has no family - reject connection
             SecurityLogger.log_connection_rejected('no_family', self.user.id)
             await self.close()
             return
 
         self.family_id = family_id
+        self.member_id = member_id
+        self.member_role = role
         self.family_group_name = f'family_{self.family_id}'
 
-        # Add to family-specific group
-        await self.channel_layer.group_add(
+        # Join shared family group, per-user/member groups, plus role-scoped channel group
+        self.joined_groups = [
             self.family_group_name,
-            self.channel_name
-        )
+            f'user_{self.user.id}',
+        ]
+        if member_id is not None:
+            self.joined_groups.append(f'family_{self.family_id}_member_{member_id}')
+        if role in ('ADMIN', 'PARENT'):
+            self.joined_groups.append(f'family_{self.family_id}_adults')
+        elif role == 'CHILD' and member_id is not None:
+            self.joined_groups.append(f'family_{self.family_id}_child_{member_id}')
+
+        for group_name in self.joined_groups:
+            await self.channel_layer.group_add(group_name, self.channel_name)
 
         # Accept the connection
         await self.accept()
@@ -96,11 +105,12 @@ class UpdateConsumer(AsyncWebsocketConsumer):
     async def disconnect(self, close_code):
         """Handle WebSocket disconnection"""
         from django.conf import settings
-        if hasattr(self, 'family_group_name'):
-            await self.channel_layer.group_discard(
-                self.family_group_name,
-                self.channel_name
-            )
+        groups_to_discard = getattr(self, 'joined_groups', None)
+        if not groups_to_discard and hasattr(self, 'family_group_name'):
+            groups_to_discard = [self.family_group_name]
+        if groups_to_discard:
+            for group_name in groups_to_discard:
+                await self.channel_layer.group_discard(group_name, self.channel_name)
 
             # Unregister connection from monitoring and log disconnection
             if hasattr(self, 'user') and self.user.is_authenticated:
@@ -122,10 +132,15 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         """
         try:
             data = json.loads(text_data)
+            if not isinstance(data, dict):
+                return
             message_type = data.get('type')
 
             if message_type == 'ping':
-                if hasattr(self, 'user') and self.user.is_authenticated:
+                now = time.monotonic()
+                last_hb = getattr(self, '_last_heartbeat_at', 0.0)
+                if hasattr(self, 'user') and self.user.is_authenticated and (now - last_hb) >= 10.0:
+                    self._last_heartbeat_at = now
                     await WebSocketConnectionMonitor.aupdate_heartbeat(self.user.id, self.channel_name)
 
                 # Respond to ping for connection health check
@@ -136,6 +151,10 @@ class UpdateConsumer(AsyncWebsocketConsumer):
         except json.JSONDecodeError:
             # Ignore malformed messages
             pass
+
+    async def force_disconnect(self, event):
+        """Force-close active WebSocket when user is logged out, demoted, or removed."""
+        await self.close(code=4401)
 
     async def send_update(self, event):
         """
@@ -150,6 +169,19 @@ class UpdateConsumer(AsyncWebsocketConsumer):
     # ============================================
     # Database Query Helpers (Async Wrappers)
     # ============================================
+
+    @database_sync_to_async
+    def get_member_context_for_user(self):
+        """Return (family_id, member_id, role) for the current user."""
+        from finances.models import FamilyMember
+
+        family_member = FamilyMember.objects.select_related('family').filter(
+            user=self.user
+        ).first()
+
+        if family_member:
+            return family_member.family.id, family_member.id, family_member.role
+        return None, None, None
 
     @database_sync_to_async
     def get_family_id_for_user(self):

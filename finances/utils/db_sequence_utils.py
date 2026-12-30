@@ -12,9 +12,11 @@ Solution: After any data import, reset sequences to MAX(id) + 1.
 """
 
 import logging
+import re
 from django.db import connection
 
 logger = logging.getLogger(__name__)
+_SAFE_IDENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 
 def reset_postgres_sequences(app_label='finances'):
@@ -43,9 +45,9 @@ def reset_postgres_sequences(app_label='finances'):
 
         logger.info(f"[SEQUENCE_RESET] Resetting sequences for app '{app_label}'...")
 
-        # Get all models for this app
+        # Get all models including auto-created M2M join tables
         app_config = apps.get_app_config(app_label)
-        models_list = app_config.get_models()
+        models_list = app_config.get_models(include_auto_created=True)
 
         success_count = 0
         with connection.cursor() as cursor:
@@ -65,19 +67,21 @@ def reset_postgres_sequences(app_label='finances'):
                     logger.debug(f"[SEQUENCE_RESET] Sequence {sequence_name} does not exist, skipping")
                     continue
 
-                # Get current max ID from the table
-                cursor.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table_name}")
+                # Get current max ID from the table (quoted identifier)
+                quoted_table = connection.ops.quote_name(table_name)
+                quoted_seq = connection.ops.quote_name(sequence_name)
+                cursor.execute(f"SELECT COALESCE(MAX(id), 0) FROM {quoted_table}")
                 max_id = cursor.fetchone()[0]
 
                 # Reset sequence to max_id + 1, or 1 if table is empty
                 new_value = max_id + 1
                 cursor.execute(
-                    f"SELECT setval(%s, %s, false)",
+                    "SELECT setval(%s, %s, false)",
                     [sequence_name, new_value]
                 )
 
                 # Verify
-                cursor.execute(f"SELECT last_value FROM {sequence_name}")
+                cursor.execute(f"SELECT last_value FROM {quoted_seq}")
                 last_value = cursor.fetchone()[0]
 
                 success_count += 1
@@ -154,6 +158,12 @@ def reset_sequence_for_table(table_name):
     Returns:
         dict: {'success': bool, 'old_value': int, 'new_value': int}
     """
+    if not isinstance(table_name, str) or not _SAFE_IDENT_RE.fullmatch(table_name):
+        return {
+            'success': False,
+            'error': 'Invalid table name'
+        }
+
     if connection.vendor != 'postgresql':
         return {
             'success': False,
@@ -162,16 +172,19 @@ def reset_sequence_for_table(table_name):
 
     try:
         with connection.cursor() as cursor:
-            # Get the current sequence value
+            # Get the current sequence value using validated, quoted identifiers
             sequence_name = f'{table_name}_id_seq'
-            cursor.execute(f"SELECT last_value FROM {sequence_name}")
+            quoted_table = connection.ops.quote_name(table_name)
+            quoted_seq = connection.ops.quote_name(sequence_name)
+            cursor.execute(f"SELECT last_value FROM {quoted_seq}")
             old_value = cursor.fetchone()[0]
 
             # Reset to MAX(id) + 1
             cursor.execute(
-                f"SELECT setval('{sequence_name}', (SELECT COALESCE(MAX(id), 0) + 1 FROM {table_name}), false)"
+                f"SELECT setval(%s, (SELECT COALESCE(MAX(id), 0) + 1 FROM {quoted_table}), false)",
+                [sequence_name],
             )
-            cursor.execute(f"SELECT last_value FROM {sequence_name}")
+            cursor.execute(f"SELECT last_value FROM {quoted_seq}")
             new_value = cursor.fetchone()[0]
 
             logger.info(f"[SEQUENCE_RESET] Reset {sequence_name}: {old_value} -> {new_value}")

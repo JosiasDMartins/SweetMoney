@@ -154,8 +154,23 @@ def _remove_pending_login(token):
         _PENDING_LOGINS.pop(token, None)
 
 
+ALLOWED_AMAZON_DOMAINS = frozenset({'amazon.ca', 'amazon.com', 'amazon.com.br'})
+
+
+MAX_CONCURRENT_LOGINS = 2
+MAX_OTP_ATTEMPTS = 5
+
+
+def _validate_amazon_domain(amazon_domain):
+    domain = (amazon_domain or '').strip().lower()
+    if domain not in ALLOWED_AMAZON_DOMAINS:
+        raise ValueError(f"Unsupported Amazon domain: {domain!r}")
+    return domain
+
+
 def _build_session_for_worker(amazon_domain, temp_dir, email, password, otp_secret=None, otp_callback=None):
     """Build an AmazonSession for a worker thread without touching Django ORM."""
+    amazon_domain = _validate_amazon_domain(amazon_domain)
     AmazonOrdersConfig, AmazonSession, _ = _try_import_amazonorders()
     if AmazonSession is None:
         raise RuntimeError(
@@ -347,7 +362,7 @@ def _parse_netscape_cookies_txt(text, amazon_domain='amazon.ca'):
         clean_dom = domain.lower().lstrip('.')
         if clean_dom == target or clean_dom.endswith(f'.{target}'):
             domain_cookies.append(entry)
-    return domain_cookies or all_cookies
+    return domain_cookies
 
 
 def normalize_cookies_payload(raw_cookies_json, amazon_domain='amazon.ca'):
@@ -480,9 +495,10 @@ def _detect_challenge_type(message):
 
 def _write_temp_cookie_dir(connection, cookies_list):
     """Create a restricted temp directory containing the connection's cookie jar."""
+    safe_domain = _validate_amazon_domain(connection.amazon_domain)
     temp_dir = tempfile.mkdtemp(prefix='sweetmoney_amz_')
     os.chmod(temp_dir, 0o700)
-    cookie_path = Path(temp_dir) / f'cookies.{connection.amazon_domain}.json'
+    cookie_path = Path(temp_dir) / f'cookies.{safe_domain}.json'
     # Store as name->value dict compatible with requests/amazon-auth fallback loaders
     cookie_map = {c['name']: c['value'] for c in cookies_list if c.get('name')}
     cookie_path.write_text(json.dumps(cookie_map), encoding='utf-8')
@@ -512,10 +528,11 @@ def build_amazon_session(
             "amazon-orders is not installed. Rebuild the Docker container to enable Amazon sync."
         )
 
+    safe_domain = _validate_amazon_domain(connection.amazon_domain)
     out_dir = temp_dir or tempfile.gettempdir()
     config_data = {
         'output_dir': out_dir,
-        'cookie_jar_path': str(Path(out_dir) / f'cookies.{connection.amazon_domain}.json'),
+        'cookie_jar_path': str(Path(out_dir) / f'cookies.{safe_domain}.json'),
         'request_timeout': 30,
     }
     if importlib.util.find_spec('playwright') is not None:
@@ -530,7 +547,7 @@ def build_amazon_session(
         username=email or None,
         password=password or None,
         otp_secret_key=otp_secret or None,
-        domain=connection.amazon_domain,
+        domain=safe_domain,
         persist_cookies=False,
         io=_SweetMoneyAmazonIO(otp_code=otp_code, otp_callback=otp_callback),
         config=config,
@@ -652,6 +669,15 @@ def authenticate_with_credentials(connection, email, password, otp_secret='', sa
             save_credentials=save_credentials,
         )
         with _PENDING_LOGINS_LOCK:
+            stale_tokens = [tok for tok, sess in _PENDING_LOGINS.items() if sess.done_event.is_set()]
+            for tok in stale_tokens:
+                _PENDING_LOGINS.pop(tok, None)
+            already_running = any(s.connection_id == connection.id for s in _PENDING_LOGINS.values())
+            if already_running or len(_PENDING_LOGINS) >= MAX_CONCURRENT_LOGINS:
+                return {
+                    'status': 'ERROR',
+                    'error': 'Another Amazon login is already in progress. Please wait and try again.',
+                }
             _PENDING_LOGINS[token] = live_session
         worker = threading.Thread(
             target=_run_live_login_worker,
@@ -662,6 +688,7 @@ def authenticate_with_credentials(connection, email, password, otp_secret='', sa
         worker.start()
         ready = live_session.ready_event.wait(timeout=90)
         if not ready:
+            live_session.otp_reply_event.set()
             _remove_pending_login(token)
             msg = 'Timed out waiting for Amazon sign-in page. Please try again.'
             connection.last_sync_status = 'ERROR'
@@ -799,9 +826,25 @@ def authenticate_with_credentials(connection, email, password, otp_secret='', sa
 
 def submit_otp_challenge(connection, challenge_token, otp_code):
     """Complete a pending live-session OTP challenge (or fall back to cached re-login)."""
+    from finances.utils.rate_limit import consume_rate_limit
+
     otp_code = (otp_code or '').strip()
     if not otp_code:
         return {'status': 'ERROR', 'error': 'OTP code is required.'}
+
+    allowed, _retry_after = consume_rate_limit(
+        'amz_otp', f'{connection.id}:{challenge_token}', max_attempts=MAX_OTP_ATTEMPTS, window_seconds=300
+    )
+    if not allowed:
+        with _PENDING_LOGINS_LOCK:
+            stale = _PENDING_LOGINS.pop(challenge_token, None)
+        if stale is not None:
+            stale.otp_reply_event.set()
+        cache.delete(f'{OTP_CACHE_PREFIX}{challenge_token}')
+        return {
+            'status': 'ERROR',
+            'error': 'Too many invalid OTP attempts. Please start login again.',
+        }
 
     with _PENDING_LOGINS_LOCK:
         pending = _PENDING_LOGINS.get(challenge_token)

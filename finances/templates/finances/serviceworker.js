@@ -100,7 +100,8 @@ self.addEventListener('fetch', (event) => {
                 return cachedResponse;
             }
             return fetch(request).then((response) => {
-                if (response && response.status === 200) {
+                const contentType = (response && response.headers ? response.headers.get('content-type') || '' : '').toLowerCase();
+                if (response && response.status === 200 && !response.redirected && !contentType.includes('text/html')) {
                     const responseClone = response.clone();
                     caches.open(CACHE_VERSION).then((cache) => {
                         cache.put(request, responseClone);

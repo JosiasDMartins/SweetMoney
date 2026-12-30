@@ -28,8 +28,10 @@ or an authenticated ADMIN/PARENT session, and is scoped to that family.
 
 from datetime import date
 import json
+from django.db.models import Q
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction as db_transaction
@@ -351,25 +353,35 @@ def post_update_identify(request):
         return _json_error(_('Select an admin user and enter its password.'))
 
     rl_key = f"{get_client_ip(request)}:{admin_id}"
-    limited, _retry_after = is_rate_limited(
-        'post_update_identify', rl_key, max_attempts=MAX_PASSWORD_ATTEMPTS, window_seconds=900
-    )
-    if limited:
-        return _json_error(
-            _('Too many attempts. Please try again later.'), status=429
-        )
-
     admin_member = FamilyMember.objects.filter(
         id=admin_id,
         role='ADMIN',
     ).select_related('user', 'family').first()
+    admin_rl_key = str(admin_member.user_id) if admin_member else None
+
+    limited, _retry_after = is_rate_limited(
+        'post_update_identify', rl_key, max_attempts=MAX_PASSWORD_ATTEMPTS, window_seconds=900
+    )
+    admin_limited = False
+    if admin_rl_key:
+        admin_limited, _admin_retry = is_rate_limited(
+            'admin_pw_check', admin_rl_key, max_attempts=10, window_seconds=900
+        )
+    if limited or admin_limited:
+        return _json_error(
+            _('Too many attempts. Please try again later.'), status=429
+        )
 
     if not admin_member or not admin_member.user.check_password(password):
         attempts = record_failed_attempt('post_update_identify', rl_key, window_seconds=900)
+        if admin_rl_key:
+            record_failed_attempt('admin_pw_check', admin_rl_key, window_seconds=900)
         remaining = max(0, MAX_PASSWORD_ATTEMPTS - attempts)
         return _json_error(
             _('Incorrect admin password. Attempts left: %(remaining)s') % {'remaining': remaining}
         )
+
+    clear_rate_limit('admin_pw_check', admin_rl_key)
 
     candidate_family_ids = _identify_candidate_family_ids()
     if candidate_family_ids is not None and admin_member.family_id not in candidate_family_ids:
@@ -379,6 +391,7 @@ def post_update_identify(request):
         )
 
     clear_rate_limit('post_update_identify', rl_key)
+    request.session.cycle_key()
     request.session['post_update_authed'] = True
     request.session['post_update_admin_family_id'] = admin_member.family_id
     request.session.pop('post_update_family_id', None)
@@ -398,6 +411,9 @@ def post_update_choose_admin(request):
     if not request.session.get('post_update_authed'):
         return _json_error(_('Identify with an admin user first.'), status=403)
 
+    if 'assign_emails' not in [p['id'] for p in get_pending_steps()]:
+        return _json_error(_('This update step is not pending.'), status=403)
+
     admin_family_id = request.session.get('post_update_admin_family_id')
     if not admin_family_id:
         return _json_error(_('Identify with an admin user first.'), status=403)
@@ -414,6 +430,11 @@ def post_update_choose_admin(request):
         return _json_error(_('Choose the general admin of the account.'))
     if not password or password != confirm:
         return _json_error(_('Password and confirmation are required and must match.'))
+
+    try:
+        validate_password(password)
+    except ValidationError as exc:
+        return _json_error(' '.join(exc.messages))
 
     with db_transaction.atomic():
         if choice == 'new':
@@ -505,6 +526,9 @@ def post_update_save_emails(request):
     if not request.session.get('post_update_authed') or not family_id:
         return _json_error(_('Complete the admin selection step first.'), status=403)
 
+    if 'assign_emails' not in [p['id'] for p in get_pending_steps()]:
+        return _json_error(_('This update step is not pending.'), status=403)
+
     data, error = _parse_json_body(request)
     if error:
         return error
@@ -516,6 +540,7 @@ def post_update_save_emails(request):
     members = {
         m.id: m for m in FamilyMember.objects
         .filter(family_id=family_id)
+        .filter(Q(user__email__isnull=True) | Q(user__email=''))
         .exclude(role='ADMIN')
         .select_related('user')
     }

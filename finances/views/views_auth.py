@@ -13,6 +13,8 @@ from django.db.utils import OperationalError
 from django.core.management import call_command
 from django.contrib.auth import update_session_auth_hash, views as auth_views
 from django.contrib.auth.backends import ModelBackend
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 
 # Importações relativas do app (.. sobe um nível, de /views/ para /finances/)
 from ..models import Family, FamilyMember, FamilyConfiguration, SystemVersion
@@ -31,6 +33,7 @@ from .views_utils import (
 )
 from ..utils.rate_limit import (
     clear_rate_limit,
+    consume_rate_limit,
     get_client_ip,
     is_rate_limited,
     record_failed_attempt,
@@ -49,8 +52,8 @@ class RateLimitedLoginView(auth_views.LoginView):
 
     def post(self, request, *args, **kwargs):
         ip_key, acct_key = self._rate_limit_keys(request)
-        acct_limited, _ = is_rate_limited('login_acct', acct_key, max_attempts=5, window_seconds=900)
-        ip_limited, _ = is_rate_limited('login_ip', ip_key, max_attempts=20, window_seconds=900)
+        acct_limited, _acct_retry = is_rate_limited('login_acct', acct_key, max_attempts=5, window_seconds=900)
+        ip_limited, _ip_retry = is_rate_limited('login_ip', ip_key, max_attempts=20, window_seconds=900)
         if acct_limited or ip_limited:
             form = self.get_form()
             form.add_error(None, _('Too many failed login attempts. Please try again later.'))
@@ -80,7 +83,7 @@ def initial_setup_view(request):
         if users_exist:
             if request.user.is_authenticated:
                 return redirect('dashboard')
-            return redirect('auth_login')
+            return redirect('login')
             
     except OperationalError as e:
         # If the error is about a missing table, it's safe to assume migrations are needed.
@@ -232,18 +235,21 @@ def elevate_to_admin_view(request):
         return JsonResponse({'success': False, 'error': _('No Admin user found for this family.')}, status=400)
 
     rl_key = f"{request.user.id}:{get_client_ip(request)}"
-    limited, _retry_after = is_rate_limited('elevate_admin', rl_key, max_attempts=5, window_seconds=900)
-    if limited:
-        return JsonResponse({'success': False, 'error': _('Too many failed attempts. Please try again later.')}, status=429)
-
     admin_user = admin_member.user
+    admin_rl_key = str(admin_user.id)
+    limited, _retry_after = is_rate_limited('elevate_admin', rl_key, max_attempts=5, window_seconds=900)
+    admin_limited, _admin_retry = is_rate_limited('admin_pw_check', admin_rl_key, max_attempts=10, window_seconds=900)
+    if limited or admin_limited:
+        return JsonResponse({'success': False, 'error': _('Too many failed attempts. Please try again later.')}, status=429)
 
     # Verify the admin password using the standard ModelBackend (bypasses NonAdminModelBackend)
     if not admin_user.check_password(password):
         record_failed_attempt('elevate_admin', rl_key, window_seconds=900)
+        record_failed_attempt('admin_pw_check', admin_rl_key, window_seconds=900)
         return JsonResponse({'success': False, 'error': _('Incorrect admin password.')}, status=400)
 
     clear_rate_limit('elevate_admin', rl_key)
+    clear_rate_limit('admin_pw_check', admin_rl_key)
 
     # Log out the current user and log in as admin. login() selects the
     # single configured backend (NonAdminModelBackend); its get_user()
@@ -292,8 +298,21 @@ def user_profile_view(request):
             return redirect(f"/profile/{redirect_url}")
 
         if action == 'update_profile':
+            from django.contrib.auth.validators import UnicodeUsernameValidator
+            from django.core.validators import validate_email
             username = request.POST.get('username', '').strip()
             email = request.POST.get('email', '').strip()
+
+            username_valid = True
+            email_valid = True
+            try:
+                UnicodeUsernameValidator()(username)
+            except ValidationError:
+                username_valid = False
+            try:
+                validate_email(email)
+            except ValidationError:
+                email_valid = False
 
             if current_member.role == 'ADMIN':
                 # Admin usernames are technical (auto-generated) and admins
@@ -301,10 +320,12 @@ def user_profile_view(request):
                 messages.info(request, _('Admin accounts have no editable username or email.'))
             elif not username:
                 messages.error(request, _('Username cannot be empty.'))
+            elif username.lower() == 'admin' or username.lower().startswith('admin_') or not username_valid:
+                messages.error(request, _('Invalid or reserved username.'))
             elif username_taken_in_family(family, username, exclude_user_id=request.user.id):
                 messages.error(request, _('This username is already taken in your family.'))
-            elif not email:
-                messages.error(request, _('Email is required.'))
+            elif not email or not email_valid:
+                messages.error(request, _('Please enter a valid email address.'))
             elif email_taken_by_non_admin(email, exclude_user_id=request.user.id):
                 messages.error(request, _('This email is already in use by another account.'))
             else:
@@ -314,21 +335,33 @@ def user_profile_view(request):
                 messages.success(request, _('Profile updated successfully.'))
 
         elif action == 'change_password':
-            current_password = request.POST.get('current_password')
-            new_password = request.POST.get('new_password')
-            confirm_password = request.POST.get('confirm_password')
+            allowed_pw, _pw_retry = consume_rate_limit(
+                'pw_change', str(request.user.id), max_attempts=10, window_seconds=900
+            )
+            if not allowed_pw:
+                messages.error(request, _('Too many password change attempts. Please try again later.'))
+                redirect_url = f"?period={query_period}" if query_period else ""
+                return redirect(f"/profile/{redirect_url}")
+
+            current_password = request.POST.get('current_password') or ''
+            new_password = request.POST.get('new_password') or ''
+            confirm_password = request.POST.get('confirm_password') or ''
 
             if not request.user.check_password(current_password):
                 messages.error(request, _('Current password is incorrect.'))
-            elif len(new_password) < 6:
-                messages.error(request, _('New password must be at least 6 characters long.'))
             elif new_password != confirm_password:
                 messages.error(request, _('New passwords do not match.'))
             else:
-                request.user.set_password(new_password)
-                request.user.save()
-                update_session_auth_hash(request, request.user)
-                messages.success(request, _('Password changed successfully.'))
+                try:
+                    validate_password(new_password, user=request.user)
+                except ValidationError as exc:
+                    for err in exc.messages:
+                        messages.error(request, err)
+                else:
+                    request.user.set_password(new_password)
+                    request.user.save()
+                    update_session_auth_hash(request, request.user)
+                    messages.success(request, _('Password changed successfully.'))
 
         elif action == 'update_email_notifications':
             email_notifications_enabled = request.POST.get('email_notifications_enabled') == 'on'

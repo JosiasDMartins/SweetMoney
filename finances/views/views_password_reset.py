@@ -8,6 +8,8 @@ from datetime import timedelta
 from django.shortcuts import render, redirect
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
@@ -103,11 +105,8 @@ def password_reset_request(request):
 
         _clear_reset_session(request)
 
-        # Look up by email first (login is email-based), falling back to username
-        user = (
-            User.objects.filter(email__iexact=username_or_email).first()
-            or User.objects.filter(username=username_or_email).first()
-        )
+        # Look up strictly by email (usernames are not unique across families)
+        user = User.objects.filter(email__iexact=username_or_email).first()
         is_admin = bool(
             user and FamilyMember.objects.filter(user=user, role='ADMIN').exists()
         )
@@ -169,9 +168,11 @@ SweetMoney Team
             reset_code.delete()
             if settings.DEBUG:
                 messages.error(request, _('Failed to send email. Please try again later or contact an administrator. Error: %(error)s') % {'error': str(e)})
-            else:
-                messages.error(request, _('Failed to send email. Please try again later or contact an administrator.'))
-            return render(request, 'finances/password_reset_request.html')
+                return render(request, 'finances/password_reset_request.html')
+            # Avoid exposing SMTP failure as an account existence oracle in production
+            request.session['password_reset_pending'] = True
+            _generic_request_sent_message(request)
+            return redirect('password_reset_verify')
 
     return render(request, 'finances/password_reset_request.html')
 
@@ -231,8 +232,9 @@ def password_reset_verify(request):
 
         if not hmac.compare_digest(entered_code, reset_code.code):
             record_failed_attempt('pw_reset_verify', client_ip, window_seconds=900)
-            attempts = record_failed_attempt('pw_reset_code', str(reset_code.id), window_seconds=900)
-            if attempts >= MAX_RESET_VERIFY_ATTEMPTS:
+            code_attempts = record_failed_attempt('pw_reset_code', str(reset_code.id), window_seconds=900)
+            user_attempts = record_failed_attempt('pw_reset_user', str(user.id), window_seconds=900)
+            if code_attempts >= MAX_RESET_VERIFY_ATTEMPTS or user_attempts >= MAX_RESET_VERIFY_ATTEMPTS:
                 reset_code.is_used = True
                 reset_code.save(update_fields=['is_used'])
                 _clear_reset_session(request)
@@ -242,17 +244,18 @@ def password_reset_verify(request):
             return render(request, 'finances/password_reset_verify.html')
 
         clear_rate_limit('pw_reset_code', str(reset_code.id))
+        clear_rate_limit('pw_reset_user', str(user.id))
         request.session['password_reset_verified'] = True
         request.session['password_reset_verified_code_id'] = reset_code.id
         messages.success(request, _('Code verified! You can now set your new password.'))
         return redirect('password_reset_confirm')
 
     remaining_minutes = 60
-    masked_email = '***'
+    # Uniform masked email to prevent account/domain enumeration oracle
+    masked_email = '***@***'
     if reset_code and user and user.email and '@' in user.email:
         remaining_seconds = max(0, int((reset_code.expires_at - timezone.now()).total_seconds()))
         remaining_minutes = remaining_seconds // 60
-        masked_email = user.email[:3] + '***' + user.email[user.email.index('@'):]
 
     context = {
         'remaining_minutes': remaining_minutes,
@@ -309,8 +312,11 @@ def password_reset_confirm(request):
             messages.error(request, _('Passwords do not match.'))
             return render(request, 'finances/password_reset_confirm.html', {'username': user.username})
 
-        if len(new_password) < 8:
-            messages.error(request, _('Password must be at least 8 characters long.'))
+        try:
+            validate_password(new_password, user=user)
+        except ValidationError as exc:
+            for err in exc.messages:
+                messages.error(request, err)
             return render(request, 'finances/password_reset_confirm.html', {'username': user.username})
 
         user.set_password(new_password)
@@ -354,10 +360,17 @@ def password_reset_resend_code(request):
         return redirect('password_reset_request')
 
     user = User.objects.filter(id=user_id).first()
-    if not user or not user.email:
+    if not user or not user.email or FamilyMember.objects.filter(user=user, role='ADMIN').exists():
         _clear_reset_session(request)
         messages.error(request, _('Invalid reset request. Please start again.'))
         return redirect('password_reset_request')
+
+    user_allowed, _user_retry = consume_rate_limit(
+        'pw_reset_resend_user', str(user.id), max_attempts=3, window_seconds=900
+    )
+    if not user_allowed:
+        messages.error(request, _('Too many resend requests. Please try again later.'))
+        return redirect('password_reset_verify')
 
     code_length = max(6, int(getattr(settings, 'PASSWORD_RESET_CODE_LENGTH', 6)))
     code = generate_reset_code(code_length)

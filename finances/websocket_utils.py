@@ -25,23 +25,11 @@ class WebSocketBroadcaster:
     """Helper class for broadcasting messages to WebSocket clients"""
 
     @staticmethod
-    def broadcast_to_family(family_id, message_type, data, actor_user=None):
-        """
-        Broadcast a message to all members of a family.
-
-        Args:
-            family_id: ID of the family to broadcast to
-            message_type: Type of message (e.g., 'transaction_created')
-            data: Dictionary with message data
-            actor_user: User who triggered the action (optional)
-        """
+    def _send_to_groups(group_names, message_type, data, actor_user=None):
+        """Sanitize and send a message payload to one or more channel groups."""
         channel_layer = get_channel_layer()
-
         if not channel_layer:
-            # Channel layer not configured (dev mode without Redis)
             return
-
-        group_name = f'family_{family_id}'
 
         message = {
             'type': message_type,
@@ -55,26 +43,86 @@ class WebSocketBroadcaster:
                 'username': actor_user.username
             }
 
-        # Normalize non-JSON-native values (e.g. Decimal/date) directly in Python
-        message = _to_json_safe(message)
+        message = sanitize_broadcast_data(_to_json_safe(message))
+        event = {'type': 'send_update', 'message': message}
 
-        # SECURITY: Sanitize all user-generated content to prevent XSS
-        message = sanitize_broadcast_data(message)
+        for group_name in dict.fromkeys(group_names):
+            try:
+                async_to_sync(channel_layer.group_send)(group_name, event)
+            except Exception as e:
+                logger.error(f"[WebSocket] Broadcast error ({group_name}): {e}")
 
+    @staticmethod
+    def broadcast_to_member(family_id, member_id, message_type, data, actor_user=None):
+        """Broadcast a private message only to a single family member's sockets."""
+        if member_id is None:
+            return
+        WebSocketBroadcaster._send_to_groups(
+            [f'family_{family_id}_member_{member_id}'], message_type, data, actor_user=actor_user
+        )
+
+    @staticmethod
+    def disconnect_user_sockets(user_id):
+        """Force-disconnect all active WebSocket connections for a user."""
+        if not user_id:
+            return
+        channel_layer = get_channel_layer()
+        if not channel_layer:
+            return
         try:
             async_to_sync(channel_layer.group_send)(
-                group_name,
-                {
-                    'type': 'send_update',  # Calls send_update() in consumer
-                    'message': message
-                }
+                f'user_{user_id}', {'type': 'force_disconnect'}
             )
-            logger.debug(f"[WebSocket] Broadcast sent to family {family_id}: {message_type}")
         except Exception as e:
-            # Log error but don't crash the request
-            logger.error(f"[WebSocket] Broadcast error: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.error(f"[WebSocket] Disconnect signal error (user {user_id}): {e}")
+
+    @staticmethod
+    def broadcast_to_family(family_id, message_type, data, actor_user=None):
+        """Broadcast a shared message to all members of a family."""
+        WebSocketBroadcaster._send_to_groups(
+            [f'family_{family_id}'], message_type, data, actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_to_adults(family_id, message_type, data, actor_user=None):
+        """Broadcast a sensitive message only to ADMIN/PARENT sockets."""
+        WebSocketBroadcaster._send_to_groups(
+            [f'family_{family_id}_adults'], message_type, data, actor_user=actor_user
+        )
+
+    @staticmethod
+    def broadcast_to_adults_and_children(family_id, child_member_ids, message_type, data, actor_user=None):
+        """Broadcast to ADMIN/PARENT sockets and specific CHILD member sockets."""
+        groups = [f'family_{family_id}_adults']
+        for cid in (child_member_ids or ()):
+            if cid is not None:
+                groups.append(f'family_{family_id}_child_{cid}')
+        WebSocketBroadcaster._send_to_groups(
+            groups, message_type, data, actor_user=actor_user
+        )
+
+    @staticmethod
+    def _flowgroup_child_recipient_ids(flowgroup):
+        """Return CHILD member IDs permitted to receive updates for this FlowGroup."""
+        if getattr(flowgroup, 'is_kids_group', False):
+            return list(flowgroup.assigned_children.values_list('id', flat=True))
+        if getattr(flowgroup, 'owner_id', None):
+            from .models import FamilyMember
+            owner_child_id = FamilyMember.objects.filter(
+                family_id=flowgroup.family_id,
+                user_id=flowgroup.owner_id,
+                role='CHILD',
+            ).values_list('id', flat=True).first()
+            if owner_child_id is not None:
+                return [owner_child_id]
+        return []
+
+    @staticmethod
+    def _shoplist_child_recipient_ids(shop_list):
+        """Return CHILD member IDs assigned to a shopping list."""
+        return list(
+            shop_list.assigned_members.filter(role='CHILD').values_list('id', flat=True)
+        )
 
     @staticmethod
     def transaction_payload(transaction):
@@ -124,10 +172,20 @@ class WebSocketBroadcaster:
         }
 
     @staticmethod
+    def _transaction_child_recipient_ids(transaction):
+        fg = transaction.flow_group
+        if fg.group_type == 'INCOME':
+            if getattr(transaction, 'is_child_manual_income', False) and transaction.member_id:
+                return [transaction.member_id]
+            return []
+        return WebSocketBroadcaster._flowgroup_child_recipient_ids(fg)
+
+    @staticmethod
     def broadcast_transaction_created(transaction, actor_user):
         """Broadcast transaction creation"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=transaction.flow_group.family.id,
+            child_member_ids=WebSocketBroadcaster._transaction_child_recipient_ids(transaction),
             message_type='transaction_created',
             data=WebSocketBroadcaster.transaction_payload(transaction),
             actor_user=actor_user
@@ -136,18 +194,20 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_transaction_updated(transaction, actor_user):
         """Broadcast transaction update (canonical payload, issue #41)"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=transaction.flow_group.family.id,
+            child_member_ids=WebSocketBroadcaster._transaction_child_recipient_ids(transaction),
             message_type='transaction_updated',
             data=WebSocketBroadcaster.transaction_payload(transaction),
             actor_user=actor_user
         )
 
     @staticmethod
-    def broadcast_transaction_deleted(transaction_id, family_id, is_investment=False, is_income=False, actor_user=None):
+    def broadcast_transaction_deleted(transaction_id, family_id, is_investment=False, is_income=False, actor_user=None, child_member_ids=None):
         """Broadcast transaction deletion"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=family_id,
+            child_member_ids=child_member_ids,
             message_type='transaction_deleted',
             data={
                 'id': transaction_id,
@@ -161,8 +221,9 @@ class WebSocketBroadcaster:
     def broadcast_flowgroup_updated(flowgroup, actor_user):
         """Broadcast FlowGroup update"""
         data = WebSocketBroadcaster._flowgroup_payload(flowgroup)
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=flowgroup.family.id,
+            child_member_ids=WebSocketBroadcaster._flowgroup_child_recipient_ids(flowgroup),
             message_type='flowgroup_updated',
             data=data,
             actor_user=actor_user
@@ -172,8 +233,9 @@ class WebSocketBroadcaster:
     def broadcast_flowgroup_created(flowgroup, actor_user):
         """Broadcast FlowGroup creation (full payload, created message type)"""
         data = WebSocketBroadcaster._flowgroup_payload(flowgroup)
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=flowgroup.family.id,
+            child_member_ids=WebSocketBroadcaster._flowgroup_child_recipient_ids(flowgroup),
             message_type='flowgroup_created',
             data=data,
             actor_user=actor_user
@@ -184,7 +246,7 @@ class WebSocketBroadcaster:
         """Broadcast credit card (container FlowGroup) update"""
         data = WebSocketBroadcaster._flowgroup_payload(card)
         data['credit_card'] = WebSocketBroadcaster._credit_card_summary(card)
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=card.family.id,
             message_type='credit_card_updated',
             data=data,
@@ -194,7 +256,7 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_credit_card_deleted(card_id, family_id, actor_user=None):
         """Broadcast credit card deletion"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=family_id,
             message_type='credit_card_deleted',
             data={'id': card_id},
@@ -216,7 +278,7 @@ class WebSocketBroadcaster:
             'paid_in_period': paid_in_period.isoformat(),
             'card_cycle': ctx,
         }
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=card.family.id,
             message_type='credit_card_bill_paid',
             data=data,
@@ -230,16 +292,6 @@ class WebSocketBroadcaster:
         from django.db.models import Sum, Q
         from .views.views_utils import money_to_decimal
 
-        agg = flowgroup.transactions.aggregate(
-            estimated=Sum('amount'),
-            realized=Sum('amount', filter=Q(realized=True)),
-        )
-        estimated_total = money_to_decimal(agg['estimated'])
-        realized_total = money_to_decimal(agg['realized'])
-
-        assigned_members = list(flowgroup.assigned_members.values_list('id', flat=True))
-        assigned_children = list(flowgroup.assigned_children.values_list('id', flat=True))
-
         is_cycle_card_container = False
         if (
             getattr(flowgroup, 'is_credit_card', False)
@@ -251,6 +303,30 @@ class WebSocketBroadcaster:
             is_cycle_card_container = uses_cycle_model(
                 flowgroup.family, flowgroup.period_start_date
             )
+
+        if is_cycle_card_container:
+            from .utils.credit_card_utils import get_card_bill_transactions
+            bill_txs = get_card_bill_transactions(
+                flowgroup, flowgroup.period_start_date
+            )
+            estimated_total = sum(
+                (money_to_decimal(t.amount) for t in bill_txs),
+                Decimal('0.00'),
+            ).quantize(Decimal('0.01'))
+            realized_total = sum(
+                (money_to_decimal(t.amount) for t in bill_txs if t.realized),
+                Decimal('0.00'),
+            ).quantize(Decimal('0.01'))
+        else:
+            agg = flowgroup.transactions.aggregate(
+                estimated=Sum('amount'),
+                realized=Sum('amount', filter=Q(realized=True)),
+            )
+            estimated_total = money_to_decimal(agg['estimated'])
+            realized_total = money_to_decimal(agg['realized'])
+
+        assigned_members = list(flowgroup.assigned_members.values_list('id', flat=True))
+        assigned_children = list(flowgroup.assigned_children.values_list('id', flat=True))
 
         budgeted = flowgroup.budgeted_amount.amount if flowgroup.budgeted_amount else Decimal('0.00')
         budget_warning = False
@@ -332,7 +408,7 @@ class WebSocketBroadcaster:
     def broadcast_investment_updated(investment, actor_user=None):
         """Canonical investment payload: WebSocket broadcast AND AJAX
         responses use the same dict (issue #41 pattern)."""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=investment.family_id,
             message_type='investment_updated',
             data=WebSocketBroadcaster.investment_payload(investment),
@@ -371,7 +447,7 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_investment_balance_updated(family, currency, available_balance, actor_user=None):
         """Broadcast the stored Available Investment Balance of one silo."""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=family.id,
             message_type='investment_balance_updated',
             data=WebSocketBroadcaster.available_balance_payload(currency, available_balance),
@@ -402,7 +478,7 @@ class WebSocketBroadcaster:
         else:
             total_bank_balance = money_to_decimal(total_bank_balance)
 
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=bank_balance.family.id,
             message_type='bank_balance_updated',
             data={
@@ -458,8 +534,8 @@ class WebSocketBroadcaster:
 
     @staticmethod
     def broadcast_member_added(member, actor_user):
-        """Broadcast new family member addition"""
-        WebSocketBroadcaster.broadcast_to_family(
+        """Broadcast new family member addition (email restricted to adult sockets)."""
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=member.family.id,
             message_type='member_added',
             data={
@@ -474,8 +550,8 @@ class WebSocketBroadcaster:
 
     @staticmethod
     def broadcast_member_updated(member, actor_user):
-        """Broadcast family member update"""
-        WebSocketBroadcaster.broadcast_to_family(
+        """Broadcast family member update (email restricted to adult sockets)."""
+        WebSocketBroadcaster.broadcast_to_adults(
             family_id=member.family.id,
             message_type='member_updated',
             data={
@@ -576,8 +652,9 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_shoplist_created(shop_list, actor_user):
         """Broadcast a new (or cloned) shopping list"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=shop_list.family.id,
+            child_member_ids=WebSocketBroadcaster._shoplist_child_recipient_ids(shop_list),
             message_type='shoplist_created',
             data=WebSocketBroadcaster._shoplist_payload(shop_list),
             actor_user=actor_user
@@ -586,8 +663,9 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_shoplist_updated(shop_list, actor_user):
         """Broadcast a shopping list metadata update (name/sharing)"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=shop_list.family.id,
+            child_member_ids=WebSocketBroadcaster._shoplist_child_recipient_ids(shop_list),
             message_type='shoplist_updated',
             data=WebSocketBroadcaster._shoplist_payload(shop_list),
             actor_user=actor_user
@@ -606,8 +684,9 @@ class WebSocketBroadcaster:
     @staticmethod
     def broadcast_shoplist_item_saved(item, actor_user):
         """Broadcast a shopping list item create/update"""
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=item.shop_list.family.id,
+            child_member_ids=WebSocketBroadcaster._shoplist_child_recipient_ids(item.shop_list),
             message_type='shoplist_item_saved',
             data=WebSocketBroadcaster._shoplist_item_payload(item),
             actor_user=actor_user
@@ -630,8 +709,9 @@ class WebSocketBroadcaster:
         currency_code = shop_list.currency or (
             config.base_currency if config else 'USD')
 
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=shop_list.family.id,
+            child_member_ids=WebSocketBroadcaster._shoplist_child_recipient_ids(shop_list),
             message_type='shoplist_item_deleted',
             data={
                 'shop_list_id': shop_list.id,
@@ -650,8 +730,9 @@ class WebSocketBroadcaster:
 
         ``items_data`` is the [{id, order}] sequence as saved.
         """
-        WebSocketBroadcaster.broadcast_to_family(
+        WebSocketBroadcaster.broadcast_to_adults_and_children(
             family_id=shop_list.family.id,
+            child_member_ids=WebSocketBroadcaster._shoplist_child_recipient_ids(shop_list),
             message_type='shoplist_items_reordered',
             data={
                 'shop_list_id': shop_list.id,

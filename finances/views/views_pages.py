@@ -12,7 +12,8 @@ from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
 from moneyed import Money
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.contrib.auth.password_validation import validate_password
 
 # Relative imports from the app (.. moves up one level, from /views/ to /finances/)
 from ..models import (
@@ -421,11 +422,24 @@ def dashboard_view(request):
     next_period_start, _, _ = get_current_period_dates(
         family, (end_date + _td(days=1)).isoformat(), periods_list=available_periods
     )
-    periods_history = get_periods_history(
-        family, actual_current_start, currency=active_currency,
-        available_periods=available_periods,
-        card_pool_cache=card_pool_cache, cycle_start=cycle_start,
-    )
+    if member_role_for_period == 'CHILD':
+        # Never expose family-wide historical income/expenses/savings to CHILD users
+        periods_history = {
+            'labels': [],
+            'values': [],
+            'expenses_only': [],
+            'investments': [],
+            'colors': [],
+            'is_current': [],
+            'avg_savings': 0.0,
+            'trend': 'stable',
+        }
+    else:
+        periods_history = get_periods_history(
+            family, actual_current_start, currency=active_currency,
+            available_periods=available_periods,
+            card_pool_cache=card_pool_cache, cycle_start=cycle_start,
+        )
     ytd_metrics = get_year_to_date_metrics(
         family, end_date, current_member, currency=active_currency,
         card_pool_cache=card_pool_cache, cycle_start=cycle_start,
@@ -542,11 +556,14 @@ def configuration_view(request):
         if form_valid:
             new_config = form.cleaned_data
 
-            # Only admin can change period configuration
+            # Only admin can change period configuration (restore BOTH cleaned_data and form.instance)
             if member.role != 'ADMIN':
                 new_config['period_type'] = old_config['period_type']
                 new_config['starting_day'] = old_config['starting_day']
                 new_config['base_date'] = old_config['base_date']
+                form.instance.period_type = old_config['period_type']
+                form.instance.starting_day = old_config['starting_day']
+                form.instance.base_date = old_config['base_date']
 
             config_changed = (
                 old_config['period_type'] != new_config['period_type'] or
@@ -709,6 +726,25 @@ def configuration_view(request):
                     ).exclude(currency=new_currency).update(currency=new_currency)
                     Investment.objects.filter(family=family, currency=old_currency).update(
                         currency=new_currency, balance_currency=new_currency)
+
+                    if old_currency and new_currency and old_currency != new_currency:
+                        from ..models import InvestmentAvailableBalance
+                        old_avail = InvestmentAvailableBalance.objects.filter(
+                            family=family, currency=old_currency
+                        ).first()
+                        if old_avail is not None:
+                            new_avail = InvestmentAvailableBalance.objects.filter(
+                                family=family, currency=new_currency
+                            ).first()
+                            if new_avail is not None:
+                                new_avail.amount = (new_avail.amount + old_avail.amount).quantize(Decimal('0.01'))
+                                new_avail.updated_by = request.user
+                                new_avail.save(update_fields=['amount', 'updated_by', 'updated_at'])
+                                old_avail.delete()
+                            else:
+                                old_avail.currency = new_currency
+                                old_avail.updated_by = request.user
+                                old_avail.save(update_fields=['currency', 'updated_by', 'updated_at'])
                     
                     messages.success(
                         request,
@@ -721,9 +757,10 @@ def configuration_view(request):
                         }
                     )
                 else:
-                    # Período passado: Atualiza APENAS Período
+                    # Período passado: Atualiza APENAS Período (do NOT fall through to global form.save())
                     period.currency = new_currency
                     period.save()
+                    config_manually_saved = True
                     
                     # Atualiza dados para este período específico
                     updated_groups = FlowGroup.objects.filter(family=family, period_start_date=start_date).update(budgeted_amount_currency=new_currency)
@@ -865,14 +902,11 @@ def bank_reconciliation_view(request):
 
     member_role_for_period = get_member_role_for_period(current_member, start_date)
 
-    # Get mode from query string or FamilyConfiguration (shared across all family members)
-    mode = request.GET.get('mode')
-    if mode:
-        # Save to FamilyConfiguration when explicitly set via query string
-        config.bank_reconciliation_mode = mode
-        config.save(update_fields=['bank_reconciliation_mode'])
+    # Read reconciliation mode from FamilyConfiguration (never mutate DB on GET)
+    requested_mode = request.GET.get('mode')
+    if requested_mode in ('general', 'detailed'):
+        mode = requested_mode
     else:
-        # Retrieve from FamilyConfiguration
         mode = config.bank_reconciliation_mode
     
     # Get balance summary from the centralized function
@@ -1058,7 +1092,15 @@ def create_flow_group_view(request):
         return context
 
     if request.method == 'POST':
-        form = FlowGroupForm(request.POST, family=family, period=start_date, currency=active_currency)
+        post_data = request.POST
+        if (
+            post_data.get('is_credit_card')
+            and not post_data.get('linked_card')
+            and not (post_data.get('budgeted_amount') or '').strip()
+        ):
+            post_data = post_data.copy()
+            post_data['budgeted_amount'] = '0.00'
+        form = FlowGroupForm(post_data, family=family, period=start_date, currency=active_currency)
         if form.is_valid():
             flow_group = form.save(commit=False)
             flow_group.family = family
@@ -1169,7 +1211,7 @@ def create_flow_group_view(request):
             redirect_url = f"?period={start_date.strftime('%Y-%m-%d')}"
             return redirect(f"/flow-group/{flow_group.id}/edit/{redirect_url}")
     else:
-        form = FlowGroupForm(family=family, period=start_date)
+        form = FlowGroupForm(family=family, period=start_date, currency=active_currency)
 
     return render(request, 'finances/FlowGroup.html', build_form_context(form))
 
@@ -1234,8 +1276,11 @@ def edit_flow_group_view(request, group_id):
         can_edit_budget = False
     
     if request.method == 'POST' and can_edit_group:
-        # CRITICAL: Store old name BEFORE creating form, because form modifies the instance!
+        # CRITICAL: Store old values BEFORE creating form, because form modifies the instance!
         old_name = group.name
+        old_budgeted_amount = group.budgeted_amount
+        old_is_shared = group.is_shared
+        old_is_investment = group.is_investment
         current_group_id = group.id
         current_period = group.period_start_date
 
@@ -1319,7 +1364,8 @@ def edit_flow_group_view(request, group_id):
                 flow_group.card_last4 = ''
                 flow_group.card_brand = ''
                 flow_group.is_recurring = False
-                flow_group.budgeted_amount = group.budgeted_amount
+                flow_group.budgeted_amount = old_budgeted_amount
+                flow_group.is_shared = old_is_shared
             elif is_card_view:
                 flow_group.budgeted_amount = Money(Decimal('0.00'), group_currency)
             else:
@@ -1332,10 +1378,27 @@ def edit_flow_group_view(request, group_id):
             # CRITICAL FIX: Preserve current user in assigned_members
             # Store current assigned_members before save_m2m() to prevent accidental removal
             current_assigned_members_before = list(flow_group.assigned_members.all())
+            current_assigned_children_before = list(flow_group.assigned_children.all())
             current_user_was_member = any(m.user.id == request.user.id for m in current_assigned_members_before)
 
-            flow_group.save()
-            form.save_m2m()
+            with db_transaction.atomic():
+                flow_group.save()
+                if current_member.role == 'CHILD':
+                    # Children cannot unshare groups or alter parental oversight assignments
+                    flow_group.assigned_members.set(current_assigned_members_before)
+                    flow_group.assigned_children.set(current_assigned_children_before)
+                else:
+                    form.save_m2m()
+
+                if old_is_investment != flow_group.is_investment:
+                    from ..utils.investment_utils import (
+                        adjust_available_balance,
+                        flowgroup_realized_investment_total,
+                    )
+                    inv_total = flowgroup_realized_investment_total(flow_group)
+                    if inv_total > 0:
+                        delta = inv_total if flow_group.is_investment else -inv_total
+                        adjust_available_balance(family, group_currency, delta, user=request.user)
             from ..recurring_utils import invalidate_recurring_cache
             invalidate_recurring_cache(family.id)
 
@@ -1725,11 +1788,25 @@ def edit_member_view(request, member_id):
                 messages.error(request, _('You do not have permission to edit this user.'))
                 return redirect(redirect_url)
 
-            username = request.POST.get('username')
-            email = request.POST.get('email', '')
+            from django.contrib.auth.validators import UnicodeUsernameValidator
+            from django.core.exceptions import ValidationError as _ValErr
+            from django.core.validators import validate_email
+            from ..utils_user import email_taken_by_non_admin, username_taken_in_family
+
+            username = (request.POST.get('username') or '').strip()
+            email = (request.POST.get('email') or '').strip()
             role = request.POST.get('role')
 
-            from ..utils_user import email_taken_by_non_admin, username_taken_in_family
+            username_valid = True
+            email_valid = True
+            try:
+                UnicodeUsernameValidator()(username)
+            except _ValErr:
+                username_valid = False
+            try:
+                validate_email(email)
+            except _ValErr:
+                email_valid = False
 
             if member.role == 'ADMIN':
                 # Admin usernames are technical (auto-generated) and admins
@@ -1737,10 +1814,12 @@ def edit_member_view(request, member_id):
                 messages.info(request, _('Admin accounts have no editable username or email.'))
             elif not username:
                 messages.error(request, _('Username cannot be empty.'))
+            elif username.lower() == 'admin' or username.lower().startswith('admin_') or not username_valid:
+                messages.error(request, _('Invalid or reserved username.'))
             elif username_taken_in_family(family, username, exclude_user_id=member.user.id):
                 messages.error(request, _('This username is already taken in your family.'))
-            elif not email:
-                messages.error(request, _('Email is required.'))
+            elif not email or not email_valid:
+                messages.error(request, _('Please enter a valid email address.'))
             elif email_taken_by_non_admin(email, exclude_user_id=member.user.id):
                 messages.error(request, _('This email is already in use by another account.'))
             else:
@@ -1751,9 +1830,15 @@ def edit_member_view(request, member_id):
                 # Only allow role changes if user has permission
                 # Admin can change any role, Parent can change Child roles
                 if current_member.role == 'ADMIN':
-                    member.role = role
-                    member.save()
-                    messages.success(request, _('Member information updated successfully.'))
+                    valid_roles = {choice[0] for choice in FamilyMember.ROLES}
+                    if role in valid_roles and role != 'ADMIN':
+                        member.role = role
+                        member.save()
+                        messages.success(request, _('Member information updated successfully.'))
+                    elif role == member.role:
+                        messages.success(request, _('Member information updated successfully.'))
+                    else:
+                        messages.error(request, _('Invalid role selection.'))
                 elif current_member.role == 'PARENT' and member.role == 'CHILD':
                     # Parents cannot change role, only edit name/email
                     messages.success(request, _('Member information updated successfully.'))
@@ -1786,17 +1871,21 @@ def edit_member_view(request, member_id):
                 messages.error(request, _("You do not have permission to change this user's password."))
                 return redirect(redirect_url)
 
-            new_password = request.POST.get('new_password')
-            confirm_password = request.POST.get('confirm_password')
+            new_password = request.POST.get('new_password') or ''
+            confirm_password = request.POST.get('confirm_password') or ''
 
-            if len(new_password) < 6:
-                messages.error(request, _('Password must be at least 6 characters long.'))
-            elif new_password and new_password == confirm_password:
-                member.user.set_password(new_password)
-                member.user.save()
-                messages.success(request, _('Password changed successfully.'))
-            else:
+            if not new_password or new_password != confirm_password:
                 messages.error(request, _('Passwords do not match.'))
+            else:
+                try:
+                    validate_password(new_password, user=member.user)
+                except ValidationError as exc:
+                    for err in exc.messages:
+                        messages.error(request, err)
+                else:
+                    member.user.set_password(new_password)
+                    member.user.save()
+                    messages.success(request, _('Password changed successfully.'))
 
     return redirect(redirect_url)
 
@@ -1844,7 +1933,15 @@ def remove_member_view(request, member_id):
     member_to_remove.delete()
 
     # Delete the User account (this also removes any other related data)
+    removed_user_id = user_to_delete.id
     user_to_delete.delete()
+
+    # Force-disconnect any active WebSocket connections held by the removed user
+    try:
+        from ..websocket_utils import WebSocketBroadcaster
+        WebSocketBroadcaster.disconnect_user_sockets(removed_user_id)
+    except Exception:
+        pass
 
     messages.success(request, _('Member %(username)s has been removed from the family.') % {'username': username})
 
@@ -1904,10 +2001,12 @@ def investments_view(request):
         for rec in InvestmentAvailableBalance.objects.filter(family=family)
     }
 
-    # Summary cards: one pair per currency with investments, active silo
-    # first (v1.8.1). Available = stored editable balance; Total = sum of
-    # the silo's investment records.
-    silo_currencies = sorted(all_inv_currencies)
+    # Summary cards: one pair per currency with investments or positive
+    # available balance, active silo first.
+    positive_available_currencies = {
+        code for code, amt in available_by_currency.items() if amt > Decimal('0.00')
+    }
+    silo_currencies = sorted(all_inv_currencies | positive_available_currencies)
     ordered_silos = [active_currency] + [
         code for code in silo_currencies if code != active_currency]
     silo_summaries = [
@@ -1923,7 +2022,7 @@ def investments_view(request):
     currency_symbols = {
         code: get_currency_symbol(code) for code in get_family_currencies(family)
     }
-    for code in all_inv_currencies:
+    for code in silo_currencies:
         currency_symbols.setdefault(code, get_currency_symbol(code))
     plugins_json = json.dumps([
         {
@@ -2155,7 +2254,14 @@ def edit_shop_list_view(request, list_id):
         messages.error(request, _("You don't have permission to access this list."))
         return redirect('shop_lists_dashboard')
 
+    can_edit = (shop_list.owner == request.user or current_member.role in ['ADMIN', 'PARENT'])
+
     if request.method == 'POST':
+        if not can_edit:
+            if request.headers.get('x-requested-with') == 'XMLHttpRequest':
+                return JsonResponse({'error': _("You don't have permission to edit this list.")}, status=403)
+            messages.error(request, _("You don't have permission to edit this list."))
+            return redirect('edit_shop_list', list_id=shop_list.id)
         form = ShopListForm(request.POST, instance=shop_list, family=family, current_member=current_member)
         if form.is_valid():
             form.save()
@@ -2188,8 +2294,6 @@ def edit_shop_list_view(request, list_id):
             item.link_domain = parsed.netloc
         else:
             item.link_domain = ''
-
-    can_edit = (shop_list.owner == request.user or current_member.role in ['ADMIN', 'PARENT'])
 
     is_just_cloned = str(request.session.get('pending_clone_id', '')) == str(shop_list.id)
 

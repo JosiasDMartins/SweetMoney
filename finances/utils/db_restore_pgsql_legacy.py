@@ -784,6 +784,10 @@ def _import_data_orm(backup_data):
             if 'email_notify_new_transaction' not in user_data:
                 user_data['email_notify_new_transaction'] = False
 
+            # Never grant superuser/staff privileges from a restored SQL dump
+            user_data['is_superuser'] = False
+            user_data['is_staff'] = False
+
             # Check if user already exists by ID or username
             try:
                 existing_user = CustomUser.objects.get(id=user_id)

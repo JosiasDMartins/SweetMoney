@@ -12,6 +12,7 @@ FlowGroup/Transaction.
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils.translation import gettext as _
 from moneyed import Money
 
@@ -38,6 +39,56 @@ def _available_balance_record(family, currency):
         family=family, currency=currency,
         defaults={'amount': Decimal('0.00')})
     return balance
+
+
+def resolve_flowgroup_currency(family, flow_group):
+    """Return the uppercase 3-letter currency silo for a FlowGroup."""
+    from ..utils.currency_utils import get_period_currency
+    currency = flow_group.currency or get_period_currency(family, flow_group.period_start_date)
+    return str(currency or '').strip().upper()
+
+
+def flowgroup_realized_investment_total(flow_group):
+    """Sum positive realized transactions in a FlowGroup (ignores legacy negative entries)."""
+    from ..views.views_utils import money_to_decimal
+    total = Transaction.objects.filter(
+        flow_group=flow_group,
+        realized=True,
+        amount__gt=0,
+    ).aggregate(total=Sum('amount'))['total']
+    return money_to_decimal(total).quantize(Decimal('0.01'))
+
+
+@transaction.atomic
+def adjust_available_balance(family, currency, delta, user=None):
+    """Apply a signed delta to the stored Available Investment Balance, floored at 0.00."""
+    currency = str(currency or '').strip().upper()
+    if not currency:
+        return None
+    delta = Decimal(delta).quantize(Decimal('0.01'))
+    if delta == Decimal('0.00'):
+        return None
+
+    stored = _available_balance_record(family, currency)
+    stored = type(stored).objects.select_for_update().get(pk=stored.pk)
+    new_amount = max(Decimal('0.00'), (stored.amount + delta).quantize(Decimal('0.01')))
+    if new_amount == stored.amount:
+        return stored.amount
+
+    stored.amount = new_amount
+    if user is not None:
+        stored.updated_by = user
+    stored.save(update_fields=['amount', 'updated_by', 'updated_at'])
+
+    def _broadcast_balance():
+        try:
+            _broadcaster().broadcast_investment_balance_updated(
+                family, currency, stored.amount, actor_user=user)
+        except Exception as e:
+            print(f"[WebSocket] Broadcast error on available balance adjustment: {e}")
+
+    transaction.on_commit(_broadcast_balance)
+    return stored.amount
 
 
 def _income_group_for(family, user, period_start_date, currency):
@@ -81,7 +132,10 @@ def deposit(investment, amount, user):
         raise ValueError(_('Amount must be positive.'))
 
     currency = investment.currency or str(investment.balance.currency)
+    # Lock both rows to prevent TOCTOU negative-balance races on concurrent deposits
+    investment = Investment.objects.select_for_update().get(pk=investment.pk)
     stored = _available_balance_record(investment.family, currency)
+    stored = type(stored).objects.select_for_update().get(pk=stored.pk)
     if amount > stored.amount:
         raise InsufficientBalanceError(_(
             'Insufficient available investment balance: edit the Available '
@@ -120,6 +174,8 @@ def withdraw(investment, amount, user, period):
     amount = Decimal(amount)
     if amount <= 0:
         raise ValueError(_('Amount must be positive.'))
+    # Lock investment row to prevent TOCTOU double-withdrawal races
+    investment = Investment.objects.select_for_update().get(pk=investment.pk)
     balance = investment.balance.amount
     if amount > balance:
         raise InsufficientBalanceError(

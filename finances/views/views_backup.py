@@ -4,6 +4,7 @@ Database Backup and Restore Views
 This module handles all backup and restore operations for both SQLite and PostgreSQL.
 """
 
+import json
 import logging
 import re
 import tempfile
@@ -135,9 +136,13 @@ def download_backup(request, filename):
             resolved_path = candidate_family
             allowed_dir = family_dir
         else:
-            # Legacy flat directory fallback strictly scoped to this family's filename prefix
+            # Legacy flat directory fallback strictly scoped to this family's exact timestamped filename
             safe_prefix = _safe_family_prefix(admin_member.family.name)
-            if safe_prefix and filename.startswith(f'backup_{safe_prefix}_'):
+            if (
+                safe_prefix
+                and (request.user.is_superuser or not filename.startswith('backup_full_'))
+                and re.fullmatch(rf'backup_{re.escape(safe_prefix)}_\d{{8}}_\d{{6}}\.(json|sql|sqlite3)', filename)
+            ):
                 candidate_legacy = (base_backups_dir / filename).resolve()
                 if candidate_legacy.is_relative_to(base_backups_dir) and candidate_legacy.is_file():
                     resolved_path = candidate_legacy
@@ -169,10 +174,45 @@ def restore_backup(request):
         return JsonResponse({'success': False, 'error': _('Database restore is disabled in demo mode.')}, status=403)
 
     users_exist = get_user_model().objects.exists()
+    admin_member = None
     if users_exist:
-        _admin_member, error_response = _require_admin_member(request)
+        admin_member, error_response = _require_admin_member(request)
         if error_response:
             return error_response
+
+    dry_run = (
+        request.GET.get('dry_run') == 'true'
+        or request.POST.get('dry_run') == 'true'
+    )
+    allow_name_mismatch = request.POST.get('allow_name_mismatch') == 'true'
+    target_family_name = (request.POST.get('target_family_name') or '').strip() or None
+
+    email_overrides = None
+    raw_overrides = request.POST.get('email_overrides')
+    if raw_overrides:
+        try:
+            parsed_overrides = json.loads(raw_overrides)
+            if isinstance(parsed_overrides, dict):
+                email_overrides = parsed_overrides
+        except (ValueError, TypeError):
+            return JsonResponse({'success': False, 'error': _('Invalid email overrides format.')}, status=400)
+
+    if not users_exist:
+        restore_mode = 'FRESH_IMPORT'
+        target_family_id = None
+    elif request.user.is_superuser and request.POST.get('mode') in ('IMPORT_NEW_FAMILY', 'REPLACE_TARGET_FAMILY'):
+        restore_mode = request.POST.get('mode')
+        raw_target_id = request.POST.get('target_family_id')
+        if restore_mode == 'REPLACE_TARGET_FAMILY':
+            try:
+                target_family_id = int(raw_target_id)
+            except (TypeError, ValueError):
+                return JsonResponse({'success': False, 'error': _('Valid target_family_id is required.')}, status=400)
+        else:
+            target_family_id = None
+    else:
+        restore_mode = 'REPLACE_OWN_FAMILY'
+        target_family_id = admin_member.family_id if admin_member else None
 
     if 'backup_file' not in request.FILES:
         return JsonResponse({'success': False, 'error': _('No backup file provided')}, status=400)
@@ -235,6 +275,19 @@ def restore_backup(request):
                 'error': _('Could not determine backup file type. Please ensure this is a valid SQLite or PostgreSQL backup file.')
             }, status=400)
 
+        # Restrict legacy raw .sql and full-DB .sqlite3 restores
+        if backup_file_type == 'postgresql':
+            if not users_exist or not request.user.is_superuser:
+                return JsonResponse({
+                    'success': False,
+                    'error': _('Legacy SQL restore requires an authenticated superuser. Please use a JSON v3.0 backup instead.')
+                }, status=403)
+        elif backup_file_type == 'sqlite' and users_exist and not request.user.is_superuser:
+            return JsonResponse({
+                'success': False,
+                'error': _('Full SQLite database restore requires a superuser. Please use a JSON v3.0 backup instead.')
+            }, status=403)
+
         # STEP 4: Check if migration is needed and if confirmation was provided
         migration_needed = (backup_file_type == 'sqlite' and current_db_type == 'postgresql')
         migration_confirmed = request.POST.get('confirm_migration') == 'true'
@@ -259,7 +312,15 @@ def restore_backup(request):
                 )
 
             from finances.utils.db_backup import restore_database_backup
-            result = restore_database_backup(backup_file_for_restore)
+            result = restore_database_backup(
+                backup_file_for_restore,
+                mode=restore_mode,
+                target_family_id=target_family_id,
+                email_overrides=email_overrides,
+                target_family_name=target_family_name,
+                dry_run=dry_run,
+                allow_name_mismatch=allow_name_mismatch,
+            )
 
         elif backup_file_type == 'postgresql' and current_db_type == 'sqlite':
             logger.error(f"[RESTORE_BACKUP] Attempted to restore PostgreSQL SQL dump to SQLite system")
@@ -335,7 +396,15 @@ def restore_backup(request):
                 )
 
             from finances.utils.db_backup import restore_database_backup
-            result = restore_database_backup(backup_file_for_restore)
+            result = restore_database_backup(
+                backup_file_for_restore,
+                mode=restore_mode,
+                target_family_id=target_family_id,
+                email_overrides=email_overrides,
+                target_family_name=target_family_name,
+                dry_run=dry_run,
+                allow_name_mismatch=allow_name_mismatch,
+            )
 
         else:
             logger.error(f"[RESTORE_BACKUP] Unexpected scenario: {backup_file_type} → {current_db_type}")
@@ -352,40 +421,51 @@ def restore_backup(request):
         except Exception as e:
             logger.warning(f"[RESTORE_BACKUP] Could not delete temp file: {e}")
 
+    if dry_run:
+        return JsonResponse(result, status=200 if result.get('success') else 400)
+
     if not result['success']:
         safe_result = dict(result)
         if not settings.DEBUG:
             safe_result.pop('details', None)
             safe_result.pop('traceback', None)
-        return JsonResponse(safe_result, status=400 if 'corrupted' in str(result.get('error', '')).lower() else 500)
+        return JsonResponse(safe_result, status=400 if 'corrupted' in str(result.get('error', '')).lower() or result.get('email_conflicts') else 500)
 
-    try:
-        from finances.models import UpdatePhaseState
-        UpdatePhaseState.objects.all().delete()
-    except Exception:
-        pass
+    # Non-JSON restores still clear UpdatePhaseState globally; JSON restores
+    # handle global SystemVersion/UpdatePhaseState safely inside import_family_backup.
+    if backup_file_type != 'json':
+        try:
+            from finances.models import UpdatePhaseState
+            UpdatePhaseState.objects.all().delete()
+        except Exception:
+            pass
 
     try:
         from finances.middleware import mark_sqlite_restored
-        mark_sqlite_restored()
+        if backup_file_type == 'sqlite':
+            mark_sqlite_restored()
     except Exception:
         pass
     try:
         from finances.utils.metrics_cache import bump_all_family_versions
-        bump_all_family_versions()
+        if backup_file_type != 'json':
+            bump_all_family_versions()
     except Exception:
         pass
     try:
         from finances.recurring_utils import invalidate_recurring_cache
-        invalidate_recurring_cache()
+        if backup_file_type != 'json':
+            invalidate_recurring_cache()
     except Exception:
         pass
 
     response = JsonResponse(result)
-    session_cookie_name = settings.SESSION_COOKIE_NAME
-    response.delete_cookie(
-        session_cookie_name,
-        path=settings.SESSION_COOKIE_PATH,
-        domain=settings.SESSION_COOKIE_DOMAIN,
-    )
+    # Preserve Superadmin session when importing/replacing another family
+    if restore_mode in ('FRESH_IMPORT', 'REPLACE_OWN_FAMILY'):
+        session_cookie_name = settings.SESSION_COOKIE_NAME
+        response.delete_cookie(
+            session_cookie_name,
+            path=settings.SESSION_COOKIE_PATH,
+            domain=settings.SESSION_COOKIE_DOMAIN,
+        )
     return response

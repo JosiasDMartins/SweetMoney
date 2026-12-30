@@ -8,28 +8,66 @@
 {% block title %}{% trans "Flow Group" %}: {{ flow_group.name|default:"New Group" }}{% endblock title %}
 
 {% block content %}
-<div class="p-6 md:p-10 lg:p-12">
+<div class="px-3 py-4 sm:p-6 md:p-10 lg:p-12">
     
-    <div class="flex justify-between items-center mb-6">
-        <a href="{% url 'dashboard' %}{% if selected_period %}?period={{ selected_period }}{% endif %}" class="flex items-center text-primary hover:text-primary/80 transition-colors">
-            <span class="material-symbols-outlined mr-2">arrow_back</span>
+    <div class="flex justify-between items-center mb-4 sm:mb-6 gap-3">
+        <a href="{% url 'dashboard' %}{% if selected_period %}?period={{ selected_period }}{% endif %}" class="flex items-center text-primary hover:text-primary/80 transition-colors shrink-0">
+            <span class="material-symbols-outlined mr-1.5 sm:mr-2">arrow_back</span>
             {% trans "Back" %}
         </a>
 
-        <div class="flex space-x-4">
+        <!-- Desktop top actions -->
+        <div class="hidden sm:flex items-center gap-3">
             {% if not is_new and can_edit_group %}
-            <button type="button" data-action="delete-flowgroup" class="rounded-lg border border-red-500 text-red-500 text-base font-medium p-3 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors flex items-center">
-                <span class="material-symbols-outlined text-lg mr-2">delete</span>
+            <button type="button" data-action="delete-flowgroup" class="rounded-lg border border-red-500 text-red-500 text-sm font-medium px-3.5 py-2 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors inline-flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-lg">delete</span>
                 {% trans "Group" %}
             </button>
             {% endif %}
-            <button type="button" data-action="history-back" class="rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-base font-medium p-3 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
+            <button type="button" data-action="history-back" class="rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 text-sm font-medium px-3.5 py-2 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors">
                 {% trans "Discard" %}
             </button>
-            <button type="submit" form="flow-group-form" class="rounded-lg bg-primary text-white text-base font-medium p-3 hover:bg-primary/90 transition-colors shadow-lg flex items-center">
-                <span class="material-symbols-outlined text-lg mr-2">save</span>
+            <button type="submit" form="flow-group-form" class="rounded-lg bg-primary text-white text-sm font-medium px-3.5 py-2 hover:bg-primary/90 transition-colors shadow-lg inline-flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-lg">save</span>
                 {% trans "Save" %}
             </button>
+        </div>
+
+        <!-- Mobile top actions: Save + overflow menu -->
+        <div class="flex sm:hidden items-center gap-2 relative">
+            <button type="submit" form="flow-group-form" class="rounded-lg bg-primary text-white text-sm font-medium px-3.5 py-2 hover:bg-primary/90 transition-colors shadow-md inline-flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-lg">save</span>
+                {% trans "Save" %}
+            </button>
+            <button type="button"
+                    id="fg-mobile-more-btn"
+                    aria-haspopup="true"
+                    aria-expanded="false"
+                    aria-label="{% trans 'More actions' %}"
+                    class="rounded-lg border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-300 w-10 h-10 shrink-0 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors inline-flex items-center justify-center">
+                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="5" r="2" />
+                    <circle cx="12" cy="12" r="2" />
+                    <circle cx="12" cy="19" r="2" />
+                </svg>
+            </button>
+            <div id="fg-mobile-more-menu"
+                 class="hidden absolute right-0 top-full mt-2 w-44 rounded-xl bg-white dark:bg-gray-800 shadow-lg border border-slate-200 dark:border-gray-700 py-1 z-40">
+                <button type="button"
+                        data-action="history-back"
+                        class="w-full text-left px-3.5 py-2.5 text-sm text-gray-700 dark:text-gray-200 hover:bg-slate-50 dark:hover:bg-gray-700 flex items-center gap-2">
+                    <span class="material-symbols-outlined text-lg text-gray-500 dark:text-gray-400">close</span>
+                    <span>{% trans "Discard" %}</span>
+                </button>
+                {% if not is_new and can_edit_group %}
+                <button type="button"
+                        data-action="delete-flowgroup"
+                        class="w-full text-left px-3.5 py-2.5 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 flex items-center gap-2">
+                    <span class="material-symbols-outlined text-lg">delete</span>
+                    <span>{% trans "Delete Group" %}</span>
+                </button>
+                {% endif %}
+            </div>
         </div>
     </div>
 
@@ -42,18 +80,18 @@
         <input type="hidden" name="period" value="{{ selected_period }}">
         {% endif %}
         
-        <div class="bg-white dark:bg-gray-800 p-6 rounded-xl shadow-sm mb-8">
-            <!-- Desktop: Title and buttons on same line -->
-            <div class="hidden lg:!flex justify-between items-center mb-6">
-                <h1 class="text-3xl font-bold text-[#0d171b] dark:text-white">{{ flow_group.name|default:"Create New Flow Group" }}</h1>
+        <div class="bg-white dark:bg-gray-800 p-4 sm:p-6 rounded-xl shadow-sm mb-8">
+            <!-- Unified Header (Desktop & Mobile): Title + Primary Status/Action buttons -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-slate-100 dark:border-gray-700/70">
+                <h1 class="text-xl sm:text-2xl lg:text-3xl font-bold text-[#0d171b] dark:text-white">{{ flow_group.name|default:"Create New Flow Group" }}</h1>
 
-                <div class="flex items-center gap-4">
+                <div class="flex flex-wrap items-center gap-2 sm:gap-3">
                     {% if not is_new and current_member.role != 'CHILD' %}
-                    <!-- Recurring Button -->
+                    <!-- Desktop Recurring Button (mobile sits cleanly inside Options row) -->
                     <button type="button"
                             data-action="toggle-flowgroup-recurring"
                             id="recurring-btn"
-                            class="recurring-btn inline-flex items-center gap-2 px-4 py-2 rounded-lg transition-all duration-200 {% if flow_group.is_recurring %}bg-blue-600 text-white hover:bg-blue-700{% else %}bg-blue-600/30 text-blue-600 dark:text-blue-400 hover:bg-blue-600/50{% endif %}"
+                            class="recurring-btn hidden lg:inline-flex items-center gap-2 px-4 py-2 rounded-lg transition-all duration-200 {% if flow_group.is_recurring %}bg-blue-600 text-white hover:bg-blue-700{% else %}bg-blue-600/30 text-blue-600 dark:text-blue-400 hover:bg-blue-600/50{% endif %}"
                             title="{% trans 'Mark this group as recurring to automatically copy it to new periods' %}">
                         <span class="text-sm font-medium">{% trans "Recurrent" %}</span>
                         <span class="flex items-center justify-center w-6 h-6 rounded {% if flow_group.is_recurring %}bg-blue-800{% else %}bg-blue-700/50{% endif %}">
@@ -66,7 +104,7 @@
                     {% endif %}
 
                     {% if flow_group.is_kids_group and not is_new %}
-                    <div class="flex items-center gap-3 p-3 border-2 border-green-500/50 dark:border-green-500/30 rounded-lg bg-green-50 dark:bg-green-900/20">
+                    <div class="flex items-center gap-3 p-2.5 sm:p-3 border-2 border-green-500/50 dark:border-green-500/30 rounded-lg bg-green-50 dark:bg-green-900/20">
                         <span class="text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Budget Given:" %}</span>
                         <button type="button"
                                 data-action="toggle-kids-realized" data-current-state="{{ flow_group.realized|yesno:'true,false' }}"
@@ -93,7 +131,7 @@
                             data-card-id="{{ flow_group.id }}"
                             data-paid-state="{{ card_cycle.paid_toggle_on|yesno:'true,false' }}"
                             id="pay-bill-btn"
-                            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 {% if card_cycle and card_cycle.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
+                            class="inline-flex items-center gap-1.5 sm:gap-2 px-3.5 sm:px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 {% if card_cycle and card_cycle.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
                             title="{% trans 'Register or revert bill payment' %}">
                         <span class="material-symbols-outlined text-lg">payments</span>
                         <span class="pay-bill-label text-sm font-medium">{% if card_cycle and card_cycle.paid_toggle_on %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
@@ -142,7 +180,7 @@
                     {% endif %}
 
                     {% if is_bill_locked and not is_new and current_member.role != 'CHILD' %}
-                    <!-- Edit Closed/Paid Bill Button (desktop) -->
+                    <!-- Edit Closed/Paid Bill Button -->
                     <button type="button"
                             data-action="toggle-edit-closed-bill"
                             data-editing="false"
@@ -155,162 +193,103 @@
                     {% endif %}
                 </div>
             </div>
-            
-            <div class="flex flex-col gap-6">
 
-                <!-- Group Name and Budgeted Amount in same row - using flexbox -->
-                <div class="flex flex-row flex-wrap gap-4 items-start">
-                    <div style="flex: 0 1 200px; max-width: 100%; min-width: 0;">
-                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.name.id_for_label }}">{% trans "Group Name" %}</label>
-                        <div style="width: 100%;">
-                            {{ form.name }}
+            <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-6">
+                <!-- Left Column: Details & Options -->
+                <div class="flex-1 min-w-0 flex flex-col gap-5">
+                    <!-- Group Name / Card Details -->
+                    <div class="flex flex-row flex-wrap gap-3 sm:gap-4 items-start">
+                        {% if is_card_view %}
+                        <div class="flex-1 min-w-[160px] lg:flex-initial lg:w-[220px]">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.name.id_for_label }}">{% trans "Group Name" %}</label>
+                            <div class="w-full">
+                                {{ form.name }}
+                            </div>
                         </div>
-                    </div>
-                    {% if not is_card_view %}
-                    <div style="flex: 0 1 150px; max-width: 100%; min-width: 0;">
-                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.budgeted_amount.id_for_label }}">
-                            {% trans "Budgeted Amount" %} ($)
-                            {% if current_member.role == 'CHILD' %}
-                            <span class="text-xs text-gray-500">({% trans "Read-only for children" %})</span>
-                            {% endif %}
-                        </label>
-                        <div style="width: 100%;">
-                            {{ form.budgeted_amount }}
+                        <div class="w-[78px] shrink-0">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="closing-day-picker-btn" title="{% trans 'Bill closing day' %}">
+                                {% trans "Closing" %}
+                            </label>
+                            <input type="hidden" name="due_day" id="id_due_day" value="{{ form.due_day.value|default_if_none:'' }}">
+                            <button type="button"
+                                    id="closing-day-picker-btn"
+                                    data-closing-picker-target="id_due_day"
+                                    {% if is_bill_locked %}disabled{% endif %}
+                                    class="w-full h-[42px] px-2 border rounded-lg bg-white dark:bg-gray-700 border-slate-300 dark:border-slate-600 hover:border-primary focus:ring-2 focus:ring-primary/30 focus:border-primary text-slate-800 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors {% if is_bill_locked %}opacity-60 cursor-not-allowed bg-gray-100 dark:bg-gray-700/60{% else %}cursor-pointer{% endif %}"
+                                    title="{% trans 'Select closing day (1-28)' %}">
+                                <svg class="w-4 h-4 text-primary shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                          d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                                </svg>
+                                <span class="closing-day-display text-sm font-semibold tabular-nums">{% if form.due_day.value %}{{ form.due_day.value }}{% else %}--{% endif %}</span>
+                            </button>
                         </div>
-                    </div>
-                    {% endif %}
-                    {% if is_card_view %}
-                    <div style="flex: 0 1 110px; max-width: 100%; min-width: 0;">
-                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.due_day.id_for_label }}" title="{% trans 'Bill closing day' %}">
-                            {% trans "Closing" %}
-                        </label>
-                        <div style="width: 100%;">
-                            {{ form.due_day }}
+                        <div class="flex-1 min-w-[140px] lg:flex-initial lg:w-[170px]">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.card_brand.id_for_label }}">
+                                {% trans "Card brand" %}
+                            </label>
+                            <div class="w-full">
+                                {{ form.card_brand }}
+                            </div>
                         </div>
-                    </div>
-                    <div style="flex: 0 1 170px; max-width: 100%; min-width: 0;">
-                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.card_brand.id_for_label }}">
-                            {% trans "Card brand" %}
-                        </label>
-                        <div style="width: 100%;">
-                            {{ form.card_brand }}
+                        <div class="w-[115px] shrink-0">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.card_last4.id_for_label }}">
+                                {% trans "Last 4 digits" %}
+                            </label>
+                            <div class="w-full">
+                                {{ form.card_last4 }}
+                            </div>
                         </div>
-                    </div>
-                    <div style="flex: 0 1 120px; max-width: 100%; min-width: 0;">
-                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.card_last4.id_for_label }}">
-                            {% trans "Last 4 digits" %}
-                        </label>
-                        <div style="width: 100%;">
-                            {{ form.card_last4 }}
+                        {% else %}
+                        <div style="flex: 0 1 200px; max-width: 100%; min-width: 0;">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.name.id_for_label }}">{% trans "Group Name" %}</label>
+                            <div style="width: 100%;">
+                                {{ form.name }}
+                            </div>
                         </div>
-                    </div>
-                    {% endif %}
-                </div>
-
-                <!-- Mobile/Tablet: Buttons below name/budget fields -->
-                <div class="lg:hidden flex flex-wrap items-center gap-3">
-                    {% if not is_new and current_member.role != 'CHILD' %}
-                    <!-- Recurring Button -->
-                    <button type="button"
-                            data-action="toggle-flowgroup-recurring"
-                            id="recurring-btn-mobile"
-                            class="recurring-btn inline-flex items-center gap-2 px-3 py-2 rounded-lg transition-all duration-200 {% if flow_group.is_recurring %}bg-blue-600 text-white hover:bg-blue-700{% else %}bg-blue-600/30 text-blue-600 dark:text-blue-400 hover:bg-blue-600/50{% endif %}"
-                            title="{% trans 'Mark this group as recurring to automatically copy it to new periods' %}">
-                        <span class="text-sm font-medium">{% trans "Recurrent" %}</span>
-                        <span class="flex items-center justify-center w-5 h-5 rounded {% if flow_group.is_recurring %}bg-blue-800{% else %}bg-blue-700/50{% endif %}">
-                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
-                                      d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
-                            </svg>
-                        </span>
-                    </button>
-                    {% endif %}
-
-                    {% if is_card_view and not is_new %}
-                    <!-- Paid Toggle Button + clickable paid bill indicator (cycle mode) -->
-                    {% if current_member.role != 'CHILD' %}
-                    <button type="button"
-                            data-action="pay-credit-card-bill"
-                            data-card-id="{{ flow_group.id }}"
-                            data-paid-state="{{ card_cycle.paid_toggle_on|yesno:'true,false' }}"
-                            id="pay-bill-btn-mobile"
-                            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 {% if card_cycle and card_cycle.paid_toggle_on %}bg-green-600 text-white border border-green-600 hover:bg-green-700{% else %}bg-transparent text-green-600 dark:text-green-400 border border-green-600 hover:bg-green-50 dark:hover:bg-green-900/20{% endif %}"
-                            title="{% trans 'Register or revert bill payment' %}">
-                        <span class="material-symbols-outlined text-lg">payments</span>
-                        <span class="pay-bill-label text-sm font-medium">{% if card_cycle and card_cycle.paid_toggle_on %}{% trans "Paid" %}{% else %}{% trans "Pay" %}{% endif %}</span>
-                    </button>
-                    {% endif %}
-                    <span id="card-paid-bills-container-mobile" class="inline-flex items-center gap-1.5 flex-wrap">
-                        {% if card_cycle %}
-                            {% for p in card_cycle.payments_here %}
-                            <a href="{{ p.bill_url }}"
-                               data-paid-bill-link="{{ p.bill_period }}"
-                               class="card-paid-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-700 dark:text-green-300 border border-green-300 dark:border-green-700 font-medium text-xs hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors"
-                               title="{% trans 'Open paid bill' %}">
-                                <span class="material-symbols-outlined text-sm">check_circle</span>
-                                <span>{% trans "Paid" %}: {% trans "Bill" %} {{ p.bill_label }} ({{ currency_symbol }} {{ p.amount }})</span>
-                                <span class="material-symbols-outlined text-xs">open_in_new</span>
-                            </a>
-                            {% empty %}
-                            {% if card_cycle.bill_paid and card_cycle.bill_paid.paid_in_period != selected_period %}
-                            <a href="{{ card_cycle.bill_paid.paid_in_url }}"
-                               data-paid-period-link="{{ card_cycle.bill_paid.paid_in_period }}"
-                               class="card-bill-settled-badge inline-flex items-center gap-1 px-2 py-1 rounded bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 font-medium text-xs hover:underline"
-                               title="{% trans 'View payment period' %}">
-                                <span class="material-symbols-outlined text-sm">task_alt</span>
-                                <span>{% trans "Paid in" %} {{ card_cycle.bill_paid.paid_in_label }}</span>
-                            </a>
-                            {% endif %}
-                            {% endfor %}
+                        <div style="flex: 0 1 150px; max-width: 100%; min-width: 0;">
+                            <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1" for="{{ form.budgeted_amount.id_for_label }}">
+                                {% trans "Budgeted Amount" %} ($)
+                                {% if current_member.role == 'CHILD' %}
+                                <span class="text-xs text-gray-500">({% trans "Read-only for children" %})</span>
+                                {% endif %}
+                            </label>
+                            <div style="width: 100%;">
+                                {{ form.budgeted_amount }}
+                            </div>
+                        </div>
                         {% endif %}
-                    </span>
-                    {% elif card_mode == 'legacy' and flow_group.is_credit_card and not is_new %}
-                    <!-- Legacy v1.7.X Closed Button -->
-                    <button type="button"
-                            data-action="toggle-creditcard-closed" data-current-state="{{ flow_group.closed|yesno:'true,false' }}"
-                            id="closed-btn-mobile"
-                            {% if current_member.role == 'CHILD' %}disabled{% endif %}
-                            class="inline-flex items-center gap-2 px-4 py-2 rounded-lg transition-all duration-200"
-                            style="{% if current_member.role == 'CHILD' %}border: 1px solid #d1d5db; opacity: 0.6; cursor: not-allowed;{% elif flow_group.closed %}background-color: #dc2626 !important; color: white !important; border: none;{% else %}background-color: rgba(220, 38, 38, 0.3) !important; color: #dc2626 !important; border: none;{% endif %}"
-                            title="{% if current_member.role == 'CHILD' %}Only Parents/Admins can change this{% else %}Click to toggle if credit card bill is closed and paid{% endif %}">
-                        <span class="text-sm font-medium">{% trans "Closed" %}</span>
-                        <span class="flex items-center justify-center w-6 h-6 rounded" style="{% if flow_group.closed %}background-color: #991b1b;{% else %}background-color: rgba(185, 28, 28, 0.5);{% endif %}">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
-                            </svg>
-                        </span>
-                    </button>
-                    {% endif %}
+                    </div>
 
-                    {% if is_bill_locked and not is_new and current_member.role != 'CHILD' %}
-                    <!-- Edit Closed/Paid Bill Button (mobile) -->
-                    <button type="button"
-                            data-action="toggle-edit-closed-bill"
-                            data-editing="false"
-                            id="edit-closed-bill-btn-mobile"
-                            class="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium border border-amber-600 bg-transparent text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-all duration-200"
-                            title="{% trans 'Unlock this closed or paid bill to make corrections' %}">
-                        <span class="material-symbols-outlined text-lg">edit</span>
-                        <span class="edit-bill-label">{% trans "Edit Bill" %}</span>
-                    </button>
-                    {% endif %}
-                </div>
+                    <input type="hidden" name="group_type" value="EXPENSE_MAIN">
 
-                <input type="hidden" name="group_type" value="EXPENSE_MAIN">
-
-                <!-- Share, Kids, Investment checkboxes -->
-                <div class="flex flex-wrap items-start gap-6">
-
+                    <!-- Options: Mobile Recurrent + Share, Kids, Investment checkboxes -->
                     {% if current_member.role != 'CHILD' %}
-                    <!-- Checkboxes aligned with bottom of Budgeted Amount input -->
-                    <div class="flex items-center gap-3 flex-wrap">
-                            <label class="flex items-center p-3 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer">
+                    <div class="pt-4 border-t border-slate-100 dark:border-gray-700/70">
+                        <div class="flex items-center gap-2.5 sm:gap-3 flex-wrap">
+                            {% if not is_new %}
+                            <button type="button"
+                                    data-action="toggle-flowgroup-recurring"
+                                    id="recurring-btn-mobile"
+                                    class="recurring-btn lg:hidden inline-flex items-center gap-2 px-3 py-2.5 rounded-lg transition-all duration-200 {% if flow_group.is_recurring %}bg-blue-600 text-white hover:bg-blue-700{% else %}bg-blue-600/30 text-blue-600 dark:text-blue-400 hover:bg-blue-600/50{% endif %}"
+                                    title="{% trans 'Mark this group as recurring to automatically copy it to new periods' %}">
+                                <span class="text-sm font-medium">{% trans "Recurrent" %}</span>
+                                <span class="flex items-center justify-center w-5 h-5 rounded {% if flow_group.is_recurring %}bg-blue-800{% else %}bg-blue-700/50{% endif %}">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"
+                                              d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
+                                    </svg>
+                                </span>
+                            </button>
+                            {% endif %}
+
+                            <label class="flex items-center px-3 py-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer">
                                 <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
                                        id="id_is_shared"
                                        name="is_shared"
                                        type="checkbox"
                                        data-change-action="handle-shared-change"
-                                       {% if flow_group.is_shared or flow_group.is_kids_group %}checked{% endif %}>
+                                       {% if flow_group.is_shared or flow_group.is_kids_group or form.is_shared.value or form.is_kids_group.value %}checked{% endif %}>
                                 <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Shared Group" %}</span>
                             </label>
 
@@ -318,7 +297,7 @@
                                  class="flex items-center gap-2 flex-wrap"
                                  data-owner-id="{% if flow_group_owner %}{{ flow_group_owner.id }}{% endif %}"
                                  data-current-user-id="{{ current_user_id }}"
-                                 style="display: {% if flow_group.is_shared and not flow_group.is_kids_group %}flex{% else %}none{% endif %};">
+                                 style="display: {% if flow_group.is_shared or form.is_shared.value %}{% if not flow_group.is_kids_group and not form.is_kids_group.value %}flex{% else %}none{% endif %}{% else %}none{% endif %};">
                                 {% for member in form.assigned_members.field.queryset %}
                                     {% comment %}LOGIC FOR SHARED MEMBERS DISPLAY{% endcomment %}
                                     {% if is_new %}
@@ -369,17 +348,17 @@
                                 {% endfor %}
                             </div>
 
-                            <label class="flex items-center p-3 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
+                            <label class="flex items-center px-3 py-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
                                 <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
                                        id="id_is_kids_group"
                                        name="is_kids_group"
                                        type="checkbox"
                                        data-change-action="handle-kids-change"
-                                       {% if flow_group.is_kids_group %}checked{% endif %}>
+                                       {% if flow_group.is_kids_group or form.is_kids_group.value %}checked{% endif %}>
                                 <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Kids" %}</span>
                             </label>
 
-                            <div id="children-selection-container" class="flex items-center gap-2 flex-wrap" style="display: {% if flow_group.is_kids_group %}flex{% else %}none{% endif %};">
+                            <div id="children-selection-container" class="flex items-center gap-2 flex-wrap" style="display: {% if flow_group.is_kids_group or form.is_kids_group.value %}flex{% else %}none{% endif %};">
                                 {% for child in form.assigned_children.field.queryset %}
                                 <label class="flex items-center p-2 border border-primary/50 dark:border-primary/30 rounded-lg bg-primary/10 dark:bg-primary/20 cursor-pointer hover:bg-primary/20 dark:hover:bg-primary/30">
                                     <input type="checkbox"
@@ -394,49 +373,97 @@
                                 {% endfor %}
                             </div>
 
-                        <label class="flex items-center p-3 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
-                            <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
-                                   id="id_is_investment"
-                                   name="is_investment"
-                                   type="checkbox"
-                                   {% if flow_group.is_investment %}checked{% endif %}>
-                            <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Investment" %}</span>
-                        </label>
+                            <label class="flex items-center px-3 py-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
+                                <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
+                                       id="id_is_investment"
+                                       name="is_investment"
+                                       type="checkbox"
+                                       {% if flow_group.is_investment or form.is_investment.value %}checked{% endif %}>
+                                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Investment" %}</span>
+                            </label>
 
-                        <label class="flex items-center p-3 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
-                            <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
-                                   id="id_is_credit_card"
-                                   name="is_credit_card"
-                                   type="checkbox"
-                                   data-change-action="handle-creditcard-change"
-                                   {% if flow_group.is_credit_card %}checked{% endif %}>
-                            <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Credit Card" %}</span>
-                        </label>
+                            <label class="flex items-center px-3 py-2.5 border border-gray-300 dark:border-gray-700 rounded-lg bg-slate-50 dark:bg-slate-700/50 cursor-pointer {% if is_card_view %}hidden{% endif %}">
+                                <input class="h-4 w-4 text-primary focus:ring-primary border-gray-300 rounded"
+                                       id="id_is_credit_card"
+                                       name="is_credit_card"
+                                       type="checkbox"
+                                       data-change-action="handle-creditcard-change"
+                                       {% if flow_group.is_credit_card or form.is_credit_card.value %}checked{% endif %}>
+                                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Credit Card" %}</span>
+                            </label>
 
-                        {% if experimental_amazon_enabled or flow_group.is_amazon %}
-                        <label class="flex items-center p-3 border border-amber-300 dark:border-amber-700 rounded-lg bg-amber-50/70 dark:bg-amber-900/20 cursor-pointer {% if is_card_view %}hidden{% endif %}">
-                            <input class="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded"
-                                   id="id_is_amazon"
-                                   name="is_amazon"
-                                   type="checkbox"
-                                   data-change-action="handle-amazon-change"
-                                   {% if flow_group.is_amazon %}checked{% endif %}>
-                            <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Amazon" %}</span>
-                            <span class="ml-1.5 text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100">{% trans "Experimental" %}</span>
-                        </label>
-                        {% endif %}
+                            {% if experimental_amazon_enabled or flow_group.is_amazon %}
+                            <label class="flex items-center px-3 py-2.5 border border-amber-300 dark:border-amber-700 rounded-lg bg-amber-50/70 dark:bg-amber-900/20 cursor-pointer {% if is_card_view %}hidden{% endif %}">
+                                <input class="h-4 w-4 text-amber-600 focus:ring-amber-500 border-gray-300 rounded"
+                                       id="id_is_amazon"
+                                       name="is_amazon"
+                                       type="checkbox"
+                                       data-change-action="handle-amazon-change"
+                                       {% if flow_group.is_amazon or form.is_amazon.value %}checked{% endif %}>
+                                <span class="ml-2 text-sm font-medium text-slate-700 dark:text-slate-300">{% trans "Amazon" %}</span>
+                                <span class="ml-1.5 text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100">{% trans "Experimental" %}</span>
+                            </label>
+                            {% endif %}
 
-                        {% if card_mode != 'legacy' %}
-                        <div id="linked-card-container" class="w-full flex items-center gap-2 flex-wrap" style="display: {% if flow_group.is_credit_card and not is_card_view %}flex{% else %}none{% endif %};">
-                            <label class="text-sm font-medium text-slate-700 dark:text-slate-300" for="id_linked_card">{% trans "Credit card" %}</label>
-                            {{ form.linked_card }}
+                            {% if card_mode != 'legacy' and not is_card_view %}
+                            <div id="linked-card-container" class="w-full flex items-center gap-2 flex-wrap {% if not flow_group.is_credit_card and not form.is_credit_card.value %}hidden{% endif %}" style="display: {% if flow_group.is_credit_card or form.is_credit_card.value %}flex{% else %}none{% endif %};">
+                                <label class="text-sm font-medium text-slate-700 dark:text-slate-300" for="id_linked_card">{% trans "Credit card" %}</label>
+                                {{ form.linked_card }}
+                            </div>
+                            {% endif %}
                         </div>
-                        {% endif %}
                     </div>
                     {% endif %}
                 </div>
+
+                {% if is_card_view and not is_new %}
+                <!-- Right Column (Desktop) / Below (Mobile): Pending Bills Panel -->
+                <div id="card-pending-bills-panel"
+                     class="w-full lg:w-[320px] xl:w-[350px] lg:shrink-0 rounded-xl border border-slate-200 dark:border-gray-700 bg-slate-50/70 dark:bg-gray-900/30 p-3.5">
+                    <div class="flex items-center justify-between gap-2 mb-2.5">
+                        <div class="flex items-center gap-1.5">
+                            <svg class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                      d="M9 5H7a2 2 0 00-2 2v12l3-2 2 2 2-2 2 2 3-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 6h6m-6 4h4" />
+                            </svg>
+                            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{% trans "Pending Bills" %}</h2>
+                            <span id="card-pending-bills-count"
+                                  class="{% if not card_cycle or not card_cycle.pending_bills %}hidden {% endif %}inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300">{% if card_cycle %}{{ card_cycle.pending_bills|length }}{% else %}0{% endif %}</span>
+                        </div>
+                        <span id="card-pending-bills-total"
+                              class="{% if not card_cycle or card_cycle.pending_bills|length < 2 %}hidden {% endif %}text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-300">{% if card_cycle %}{{ currency_symbol }} {{ card_cycle.pending_bills_total|format_amount }}{% endif %}</span>
+                    </div>
+                    <div id="card-pending-bills-list" class="space-y-1.5 max-h-[155px] overflow-y-auto">
+                        {% if card_cycle and card_cycle.pending_bills %}
+                            {% for bill in card_cycle.pending_bills %}
+                            <a href="{{ bill.bill_url }}"
+                               class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-xs transition-colors {% if bill.is_current_period %}border-primary/40 bg-white dark:bg-gray-800{% else %}border-slate-200/80 dark:border-gray-700 bg-white/80 dark:bg-gray-800/70{% endif %} hover:border-primary/60 hover:bg-white dark:hover:bg-gray-800"
+                               title="{% trans 'Open bill' %}">
+                                <span class="flex items-center gap-1.5 min-w-0">
+                                    <span class="font-medium text-slate-800 dark:text-slate-100 truncate">{% trans "Bill" %} {{ bill.bill_label }}</span>
+                                    {% if bill.is_closed %}
+                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[10px] font-semibold shrink-0">{% trans "Closed" %}</span>
+                                    {% else %}
+                                    <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300 text-[10px] font-semibold shrink-0">{% trans "Open" %}</span>
+                                    {% endif %}
+                                </span>
+                                <span class="flex items-center gap-1 shrink-0">
+                                    <span class="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{{ currency_symbol }} {{ bill.total|format_amount }}</span>
+                                    <span class="material-symbols-outlined text-sm text-slate-400">open_in_new</span>
+                                </span>
+                            </a>
+                            {% endfor %}
+                        {% else %}
+                            <div class="flex items-center gap-1.5 text-xs text-green-700 dark:text-green-400 py-1">
+                                <span class="material-symbols-outlined text-base">check_circle</span>
+                                <span>{% trans "All bills paid" %}</span>
+                            </div>
+                        {% endif %}
+                    </div>
                 </div>
+                {% endif %}
             </div>
+        </div>
             
             {% if form.errors %}
                 <div class="mt-4 p-3 bg-red-100 dark:bg-red-900/50 border border-red-400 dark:border-red-700 rounded-lg text-red-700 dark:text-red-300">
@@ -484,9 +511,9 @@
 
             <div class="bg-white dark:bg-gray-800 rounded-xl shadow-sm overflow-hidden">
 
-                <table class="table-fixed w-full divide-y divide-gray-200 dark:divide-gray-700">
+                <table class="fg-items-table table-fixed w-full divide-y divide-gray-200 dark:divide-gray-700">
                     <colgroup>
-                        <col class="w-10">
+                        <col class="col-fg-handle">
                         <col>
                         <col class="col-fg-date">
                         <col class="col-fg-member">
@@ -511,15 +538,20 @@
                         {% if legacy_migration_sections %}
                             {% for section in legacy_migration_sections %}
                             <tr class="bill-section-header-row legacy-migration-header-row" data-legacy-header="{{ section.bill_month|date:'Y-m-d' }}">
-                                <td colspan="8" class="px-6 py-2.5">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <div class="flex items-center gap-2">
-                                            <span class="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">{% trans "Bill" %} {{ section.bill_label }}</span>
-                                            <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">{% trans "Legacy migration" %}</span>
-                                        </div>
-                                        <span class="text-xs font-bold text-amber-800 dark:text-amber-300" data-legacy-subtotal="{{ section.bill_month|date:'Y-m-d' }}">{{ currency_symbol }} {{ section.total|floatformat:2|intcomma }}</span>
+                                <td colspan="4" class="fg-section-title-cell">
+                                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                        <span class="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">{% trans "Bill" %} {{ section.bill_label }}</span>
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700">{% trans "Legacy migration" %}</span>
                                     </div>
                                 </td>
+                                <td class="mobile-hide-column"></td>
+                                <td class="mobile-hide-column"></td>
+                                <td class="fg-section-amount-cell text-right">
+                                    <div class="flex justify-end">
+                                        <span class="text-xs font-bold whitespace-nowrap text-amber-800 dark:text-amber-300" data-legacy-subtotal="{{ section.bill_month|date:'Y-m-d' }}">{{ currency_symbol }} {{ section.total|floatformat:2|intcomma }}</span>
+                                    </div>
+                                </td>
+                                <td class="mobile-hide-column"></td>
                             </tr>
                             {% for transaction in section.transactions %}
                             <tr id="item-{{ transaction.id }}"
@@ -684,16 +716,17 @@
                             {% endfor %}
                             {% endfor %}
                             <tr class="bill-section-header-row current-bill-header-row">
-                                <td colspan="8" class="px-6 py-2.5">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <div class="flex items-center gap-2">
-                                            <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{% trans "Bill" %} {{ card_bill_label }}</span>
-                                            {% if card_closing_date %}
-                                            <span class="text-xs text-slate-500 dark:text-slate-400">({{ card_closing_date }})</span>
-                                            {% endif %}
-                                        </div>
+                                <td colspan="5" class="fg-section-title-cell">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">{% trans "Bill" %} {{ card_bill_label }}</span>
+                                        {% if card_closing_date %}
+                                        <span class="text-xs text-slate-500 dark:text-slate-400">({{ card_closing_date }})</span>
+                                        {% endif %}
                                     </div>
                                 </td>
+                                <td class="mobile-hide-column"></td>
+                                <td class="mobile-hide-column"></td>
+                                <td class="mobile-hide-column"></td>
                             </tr>
                         {% endif %}
                         {% for transaction in transactions %}
@@ -826,7 +859,10 @@
                         {% empty %}
                         {% if not linked_transactions and not legacy_migration_sections %}
                         <tr id="empty-state-row">
-                            <td colspan="8" class="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
+                            <td colspan="5" class="px-4 py-8 text-center text-gray-500 dark:text-gray-400 fg-mobile-only-cell">
+                                {% trans "No transactions found for this Flow Group." %}
+                            </td>
+                            <td colspan="8" class="px-6 py-8 text-center text-gray-500 dark:text-gray-400 fg-desktop-only-cell">
                                 {% trans "No transactions found for this Flow Group." %}
                             </td>
                         </tr>
@@ -935,19 +971,16 @@
                             <td class="px-6 py-4 mobile-hide-column">
                                 <div class="flex items-center justify-center w-full">
                                     {% if current_member.role != 'CHILD' %}
-                                    <div class="fixed-toggle-new relative inline-flex items-center justify-center w-8 h-8 rounded transition-all duration-200 bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-900/30"
-                                         data-action="toggle-new-item-fixed" data-item-id="new-item-template"
-                                         data-fixed="false"
-                                         title="{% trans 'Mark as recurring expense' %}">
+                                    <button type="button"
+                                            disabled
+                                            class="fixed-toggle-new relative inline-flex items-center justify-center w-8 h-8 rounded bg-gray-200 dark:bg-gray-700 text-gray-400 dark:text-gray-500 opacity-40 cursor-not-allowed"
+                                            data-fixed="false"
+                                            title="{% trans 'Please save the transaction first before marking it as fixed.' %}">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                   d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8m0-5v5h5" />
                                         </svg>
-                                    </div>
-                                    <input type="number" min="0" max="120" value="0" data-field="recurrence_total"
-                                           title="{% trans 'Occurrences (0 = indefinite)' %}"
-                                           placeholder="0"
-                                           class="hidden ml-1 w-12 border-b border-primary bg-transparent dark:text-white text-xs text-center p-0.5">
+                                    </button>
                                     {% endif %}
                                 </div>
                             </td>
@@ -986,82 +1019,60 @@
                             </td>
                             <!-- Date column -->
                             <td class="px-6 py-3"></td>
-                            <!-- Member column - shows LABELS on MOBILE only -->
-                            <td class="px-2 py-3 text-right totals-member-col">
-                                <div class="flex flex-col gap-1">
-                                    <div class="text-sm">
-                                        <span class="totals-label text-xs uppercase">{% if is_card_view %}{% trans "Current bill:" %}{% else %}{% trans "Total:" %}{% endif %}</span>
+                            <!-- Member + Realized + Fixed + Amount merged so labels and values stay paired on one line without wrapping -->
+                            <td colspan="4" class="py-3 text-right totals-amount-col">
+                                <div class="totals-amount-desktop pl-2 pr-6">
+                                    <div class="totals-desktop-row text-sm">
+                                        <span class="totals-label text-xs uppercase text-right whitespace-nowrap">{% if is_card_view %}{% trans "Current bill:" %}{% else %}{% trans "Total:" %}{% endif %}</span>
+                                        <span id="total-expenses-desktop" class="totals-value font-bold text-right whitespace-nowrap">{{ currency_symbol }} {{ total_estimated|floatformat:2|intcomma }}</span>
                                     </div>
-                                    <div class="text-sm">
-                                        <span class="totals-label text-xs uppercase">{% trans "Realized:" %}</span>
+                                    <div class="totals-desktop-row text-sm">
+                                        <span class="totals-label text-xs uppercase text-right whitespace-nowrap">{% trans "Realized:" %}</span>
+                                        <span id="total-realized-desktop" class="totals-realized font-bold text-right whitespace-nowrap">{{ currency_symbol }} {{ total_realized|floatformat:2|intcomma }}</span>
                                     </div>
                                     {% if is_card_view and card_has_next_bill %}
-                                    {# Issue #44 (comment 322): Next bill legend aligned with the other rows #}
-                                    <div class="text-sm" id="card-bill-next-label-mobile">
-                                        <span class="totals-label text-xs uppercase">{% trans "Next bill:" %}</span>
+                                    <!-- Issue #44 (comment 322): next bill row with label and value paired on the same grid row -->
+                                    <div class="totals-desktop-row text-sm" id="card-bill-next-desktop-row">
+                                        <span class="totals-label text-xs uppercase text-right whitespace-nowrap" id="card-bill-next-label-desktop">{% trans "Next bill:" %}</span>
+                                        <span id="card-bill-next-desktop" class="text-xs font-semibold text-gray-500 dark:text-gray-400 text-right whitespace-nowrap" data-card-bill-next="{{ card_bill_next|stringformat:'.2f' }}">{{ currency_symbol }} {{ card_bill_next|floatformat:2|intcomma }}</span>
                                     </div>
                                     {% endif %}
                                 </div>
                             </td>
-                            <!-- Realized column (hidden on mobile) -->
-                            <td class="px-6 py-3 mobile-hide-column"></td>
-                            <!-- Fixed column - Desktop: Shows LABELS, Mobile: Hidden -->
-                            <td class="px-2 py-3 text-right mobile-hide-column totals-fixed-col">
-                                <div class="flex flex-col gap-1">
-                                    <div class="text-sm">
-                                        <span class="totals-label text-xs uppercase">{% if is_card_view %}{% trans "Current bill:" %}{% else %}{% trans "Total:" %}{% endif %}</span>
-                                    </div>
-                                    <div class="text-sm">
-                                        <span class="totals-label text-xs uppercase">{% trans "Realized:" %}</span>
-                                    </div>
-                                    {% if is_card_view and card_has_next_bill %}
-                                    <div class="text-sm" id="card-bill-next-label-desktop">
-                                        <span class="totals-label text-xs uppercase">{% trans "Next bill:" %}</span>
-                                    </div>
-                                    {% endif %}
-                                </div>
-                            </td>
-                            <!-- Amount column - Desktop: Values only, Mobile: Labels + Values -->
-                            <td class="py-3 text-right totals-amount-col">
-                                <!-- Desktop: Values only -->
-                                <div class="totals-amount-desktop flex flex-col gap-1 pl-2 pr-6">
-                                    <div class="text-sm">
-                                        <span id="total-expenses-desktop" class="totals-value font-bold">{{ currency_symbol }} {{ total_estimated|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    <div class="text-sm">
-                                        <span id="total-realized-desktop" class="totals-realized font-bold">{{ currency_symbol }} {{ total_realized|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    {% if is_card_view and card_has_next_bill %}
-                                    <!-- Issue #44 (comment 322): next bill value; legend lives in the label column -->
-                                    <div class="text-sm">
-                                        <span id="card-bill-next-desktop" class="text-xs font-semibold text-gray-500 dark:text-gray-400" data-card-bill-next="{{ card_bill_next|stringformat:'.2f' }}">{{ currency_symbol }} {{ card_bill_next|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    {% endif %}
-                                </div>
-                                <!-- Mobile: Labels + Values together -->
-                                <div class="totals-amount-mobile flex flex-col gap-1 px-4">
-                                    <div class="text-sm flex justify-end items-center gap-2">
-                                        <span class="totals-label text-xs uppercase">{% if is_card_view %}{% trans "Current bill:" %}{% else %}{% trans "Total:" %}{% endif %}</span>
-                                        <span id="total-expenses-mobile" class="totals-value font-bold">{{ currency_symbol }} {{ total_estimated|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    <div class="text-sm flex justify-end items-center gap-2">
-                                        <span class="totals-label text-xs uppercase">{% trans "Realized:" %}</span>
-                                        <span id="total-realized-mobile" class="totals-realized font-bold">{{ currency_symbol }} {{ total_realized|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    {% if is_card_view and card_has_next_bill %}
-                                    <div class="text-sm flex justify-end items-center gap-2" id="card-bill-next-mobile">
-                                        <span class="totals-label text-xs uppercase">{% trans "Next bill:" %}</span>
-                                        <span id="card-bill-next-mobile-value" class="text-xs font-semibold text-gray-500 dark:text-gray-400" data-card-bill-next="{{ card_bill_next|stringformat:'.2f' }}">{{ currency_symbol }} {{ card_bill_next|floatformat:2|intcomma }}</span>
-                                    </div>
-                                    {% endif %}
-                                </div>
-                            </td>
-                            <!-- Actions column - Empty on both desktop and mobile -->
+                            <!-- Actions column - Empty on desktop -->
                             <td class="px-6 py-3 mobile-hide-column totals-actions-col">
                             </td>
                         </tr>
                     </tbody>
                 </table>
+
+                <!-- Mobile Totals Footer (in-flow, full width, never clips 2- or 3-row summaries) -->
+                <div id="totals-footer-mobile" class="bg-gray-50 dark:bg-gray-800 border-t-2 border-gray-300 dark:border-gray-600 font-semibold px-3 py-3">
+                    <div class="flex flex-col gap-2.5">
+                        <div class="pb-2.5 border-b border-gray-200 dark:border-gray-700">
+                            <button type="button" data-action="add-new-row" data-type="expense" class="totals-add-btn flex items-center text-sm font-medium">
+                                <span class="material-symbols-outlined text-lg mr-1">add_circle</span>
+                                {% trans "Add New Item" %}
+                            </button>
+                        </div>
+                        <div class="totals-amount-mobile flex flex-col gap-1.5">
+                            <div class="text-sm flex justify-between items-center gap-2">
+                                <span class="totals-label text-xs uppercase">{% if is_card_view %}{% trans "Current bill:" %}{% else %}{% trans "Total:" %}{% endif %}</span>
+                                <span id="total-expenses-mobile" class="totals-value font-bold whitespace-nowrap">{{ currency_symbol }} {{ total_estimated|floatformat:2|intcomma }}</span>
+                            </div>
+                            <div class="text-sm flex justify-between items-center gap-2">
+                                <span class="totals-label text-xs uppercase">{% trans "Realized:" %}</span>
+                                <span id="total-realized-mobile" class="totals-realized font-bold whitespace-nowrap">{{ currency_symbol }} {{ total_realized|floatformat:2|intcomma }}</span>
+                            </div>
+                            {% if is_card_view and card_has_next_bill %}
+                            <div class="text-sm flex justify-between items-center gap-2" id="card-bill-next-mobile">
+                                <span class="totals-label text-xs uppercase">{% trans "Next bill:" %}</span>
+                                <span id="card-bill-next-mobile-value" class="text-xs font-semibold text-gray-500 dark:text-gray-400 whitespace-nowrap" data-card-bill-next="{{ card_bill_next|stringformat:'.2f' }}">{{ currency_symbol }} {{ card_bill_next|floatformat:2|intcomma }}</span>
+                            </div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
 
             </div>
         </form>
@@ -1479,15 +1490,20 @@
         border-color: rgba(148, 163, 184, 0.35);
     }
 
+    /* Lock recurring controls while adding or editing an item (configure recurrence via modal after saving) */
+    tr[data-mode="edit"] .fixed-toggle-btn,
+    tr[data-mode="edit"] .fixed-toggle-new,
+    tr[data-mode="edit"] .recurrence-count-badge,
+    tr[data-mode="edit"] .mobile-fixed-btn {
+        opacity: 0.4;
+        cursor: not-allowed;
+        pointer-events: none;
+    }
+
     /* Hide Realized and Actions columns on mobile */
     @media (max-width: 768px) {
         .mobile-hide-column {
             display: none !important;
-        }
-
-        /* Date column optimizations for mobile */
-        .date-header-mobile {
-            width: 60px;
         }
 
         /* Make date input work as a button - tap anywhere opens calendar */
@@ -1560,7 +1576,7 @@
 
         /* Limit description cell width in edit mode on mobile */
         .cell-description-edit {
-            max-width: 110px !important;
+            max-width: 100% !important;
             overflow: hidden;
         }
         .cell-description-edit input {
@@ -1746,9 +1762,50 @@
             padding-bottom: 1rem;
         }
 
-        .swipeable-row .px-6 {
-            padding-left: 0.75rem;
-            padding-right: 0.75rem;
+        .fg-items-table thead th {
+            padding-left: 0.375rem;
+            padding-right: 0.375rem;
+            letter-spacing: 0.02em;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .fg-items-table thead th:first-child {
+            padding-left: 0.25rem;
+            padding-right: 0.25rem;
+        }
+
+        .fg-items-table tbody tr:not(.bill-section-header-row):not(#empty-state-row):not(#totals-row) td {
+            padding-left: 0.375rem;
+            padding-right: 0.375rem;
+        }
+
+        .fg-items-table tbody tr:not(.bill-section-header-row):not(#empty-state-row):not(#totals-row) td:first-child {
+            padding-left: 0.25rem;
+            padding-right: 0.25rem;
+        }
+
+        .fg-items-table tbody tr.linked-expense-row .cell-description-display,
+        .fg-items-table tbody tr.linked-expense-row .cell-member-display {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .fg-section-title-cell {
+            padding: 0.625rem 0.75rem;
+        }
+
+        .fg-section-amount-cell {
+            padding: 0.625rem 0.5rem;
+        }
+
+        .fg-desktop-only-cell {
+            display: none !important;
+        }
+
+        .fg-mobile-only-cell {
+            display: table-cell !important;
         }
 
         /* Ensure table doesn't clip buttons */
@@ -1807,58 +1864,52 @@
             text-align: center !important;
         }
 
-        /* Totals row - Hide member col, expand amount col */
-        .totals-member-col {
-            display: none !important;
-        }
-        .totals-fixed-col {
-            display: none !important;
-        }
+        /* Totals row - use in-flow mobile footer instead of absolute overlay */
         #totals-row {
-            position: relative;
-        }
-        .totals-amount-col {
-            display: table-cell !important;
-            position: static;
-        }
-        .totals-amount-desktop {
             display: none !important;
+        }
+        #totals-footer-mobile {
+            display: block !important;
         }
         .totals-amount-mobile {
             display: flex !important;
-            position: absolute;
-            right: 0;
-            top: 0;
-            height: 100%;
-            justify-content: center;
-            min-width: 200px;
-            padding-right: 8px;
-            background-color: rgb(249 250 251); /* bg-gray-50 */
-        }
-        .dark .totals-amount-mobile {
-            background-color: rgb(31 41 55); /* dark:bg-gray-800 */
-        }
-        .totals-actions-col {
-            display: none !important;
         }
     }
 
     /* Desktop (min-width: 769px) - Labels in FIXED column, Values in AMOUNT column */
     @media (min-width: 769px) {
-        .totals-member-col {
-            display: table-cell !important;
+        .fg-section-title-cell,
+        .fg-section-amount-cell {
+            padding: 0.625rem 1.5rem;
         }
-        .totals-member-col > div {
+        .fg-mobile-only-cell {
             display: none !important;
         }
-        .totals-fixed-col {
+        .fg-desktop-only-cell {
             display: table-cell !important;
+        }
+        #totals-row {
+            display: table-row;
+        }
+        #totals-footer-mobile {
+            display: none !important;
         }
         .totals-amount-col {
             display: table-cell !important;
         }
         .totals-amount-desktop {
-            display: flex !important;
+            display: inline-grid !important;
+            grid-template-columns: auto auto;
+            column-gap: 0.75rem;
+            row-gap: 0.25rem;
+            align-items: baseline;
+            justify-items: end;
+        }
+        .totals-desktop-row {
+            display: contents;
+        }
+        .totals-desktop-row.hidden {
+            display: none !important;
         }
         .totals-amount-mobile {
             display: none !important;
@@ -1913,9 +1964,9 @@
 
 <!-- PHASE 3 CSP Compliance: All inline scripts moved to external files -->
 <script src="{% static 'finances/js/calculator.js' %}?v=20260219-10" defer></script>
-<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261224-003" defer></script>
-<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261224-003" defer></script>
-<script src="{% static 'finances/js/credit_cards.js' %}?v=20261224-002" defer></script>
+<script src="{% static 'finances/js/FlowGroup.js' %}?v=20261229-004" defer></script>
+<script src="{% static 'finances/js/FlowGroup_realtime.js' %}?v=20261229-004" defer></script>
+<script src="{% static 'finances/js/credit_cards.js' %}?v=20261229-002" defer></script>
 {% if is_card_view and amazon_queue_items %}
 <script src="{% static 'finances/js/amazon_sync.js' %}?v=20261224-001" defer></script>
 {% endif %}
@@ -1944,7 +1995,13 @@
     "noPayableBills": "{% trans 'No bills available for payment in this period.' %}",
     "alreadyPaidInOtherPeriod": "{% trans 'The bill for this period was already paid in %(period)s.' %}",
     "openPaymentPeriod": "{% trans 'Open payment period' %}",
-    "errorMissingPeriod": "{% trans 'Could not determine the payment period.' %}"
+    "errorMissingPeriod": "{% trans 'Could not determine the payment period.' %}",
+    "closingDayTitle": "{% trans 'Closing Day' %}",
+    "selectClosingDay": "{% trans 'Select the closing day (1-28)' %}",
+    "billClosedBadge": "{% trans 'Closed' %}",
+    "allBillsPaid": "{% trans 'All bills paid' %}",
+    "pendingBillsTitle": "{% trans 'Pending Bills' %}",
+    "openBill": "{% trans 'Open bill' %}"
 }
 </script>
 

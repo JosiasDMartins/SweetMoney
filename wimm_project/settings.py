@@ -53,6 +53,7 @@ MIDDLEWARE = [
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.middleware.gzip.GZipMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'finances.middleware.SecurityHeadersMiddleware',
     'csp.middleware.CSPMiddleware',  # Content Security Policy
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.locale.LocaleMiddleware',  # Language detection and activation
@@ -126,7 +127,6 @@ SECURE_HSTS_PRELOAD = False
 
 # Security headers (safe to enable even without HTTPS)
 SECURE_CONTENT_TYPE_NOSNIFF = True
-SECURE_BROWSER_XSS_FILTER = True
 X_FRAME_OPTIONS = 'DENY'  # Prevent clickjacking
 
 # Cookie security (only enable with HTTPS in production)
@@ -645,34 +645,42 @@ else:
     # Fallback to local Redis for development
     celery_broker_url = "redis://127.0.0.1:6379/1"
 
-# Celery broker URL (Redis)
-CELERY_BROKER_URL = celery_broker_url
+# Celery broker URL (Redis) — preserve overrides set in local_settings.py
+if 'CELERY_BROKER_URL' not in globals():
+    CELERY_BROKER_URL = celery_broker_url
 
 # Celery result backend (Redis)
-CELERY_RESULT_BACKEND = celery_broker_url
+if 'CELERY_RESULT_BACKEND' not in globals():
+    CELERY_RESULT_BACKEND = celery_broker_url
 
 # Celery Beat Scheduler - Periodic Tasks
 # Tasks are scheduled to run at specific times (e.g., daily email notifications)
 from celery.schedules import crontab
 
-CELERY_BEAT_SCHEDULE = {
-    # Run hourly and process each member at their own local midnight (00:xx)
-    'send-daily-notification-emails': {
-        'task': 'finances.tasks.send_daily_notification_emails',
-        'schedule': crontab(minute=0),
-        'kwargs': {'only_local_midnight': True},
-    },
-    # Sync experimental Amazon connections daily at 03:30 (v1.9.0)
-    'sync-all-amazon-connections': {
-        'task': 'finances.tasks.sync_all_amazon_connections_task',
-        'schedule': crontab(hour=3, minute=30),
-    },
-}
+if 'CELERY_BEAT_SCHEDULE' not in globals():
+    CELERY_BEAT_SCHEDULE = {
+        # Run hourly and process each member at their own local midnight (00:xx)
+        'send-daily-notification-emails': {
+            'task': 'finances.tasks.send_daily_notification_emails',
+            'schedule': crontab(minute=0),
+            'kwargs': {'only_local_midnight': True},
+        },
+        # Sync experimental Amazon connections daily at 03:30 (v1.9.0)
+        'sync-all-amazon-connections': {
+            'task': 'finances.tasks.sync_all_amazon_connections_task',
+            'schedule': crontab(hour=3, minute=30),
+        },
+    }
 
 # Additional Celery settings
 # Note: These are defaults and can be overridden in local_settings.py if needed
-CELERY_TASK_SERIALIZER = 'json'
-CELERY_ACCEPT_CONTENT = ['json']
-CELERY_RESULT_SERIALIZER = 'json'
-CELERY_TIMEZONE = TIME_ZONE  # Use Django's TIME_ZONE setting
-CELERY_ENABLE_UTC = True
+if 'CELERY_TASK_SERIALIZER' not in globals():
+    CELERY_TASK_SERIALIZER = 'json'
+if 'CELERY_ACCEPT_CONTENT' not in globals():
+    CELERY_ACCEPT_CONTENT = ['json']
+if 'CELERY_RESULT_SERIALIZER' not in globals():
+    CELERY_RESULT_SERIALIZER = 'json'
+if 'CELERY_TIMEZONE' not in globals():
+    CELERY_TIMEZONE = TIME_ZONE  # Use Django's TIME_ZONE setting
+if 'CELERY_ENABLE_UTC' not in globals():
+    CELERY_ENABLE_UTC = True

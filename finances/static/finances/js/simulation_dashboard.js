@@ -89,9 +89,12 @@
     }
 
     function esc(value) {
-        var d = document.createElement('div');
-        d.textContent = value == null ? '' : String(value);
-        return d.innerHTML;
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     function ajaxPost(url, payload) {

@@ -13,19 +13,23 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-_COPY_FROM_STDIN_RE = re.compile(r'^\s*COPY\b.*\bFROM\s+stdin\s*;', re.IGNORECASE)
+_COPY_FROM_STDIN_RE = re.compile(r'\bCOPY\b.*\bFROM\s+stdin\s*;', re.IGNORECASE)
+_INLINE_META_CMD_RE = re.compile(r'(?:^|;)\s*\\')
 _FORBIDDEN_SQL_PATTERNS = (
     re.compile(r'\bCOPY\b.*\bPROGRAM\b', re.IGNORECASE),
     re.compile(r"\bCOPY\b.*\b(?:TO|FROM)\s+'", re.IGNORECASE),
     re.compile(
-        r'\b(?:lo_import|lo_export|pg_read_file|pg_read_binary_file|'
-        r'pg_ls_dir|pg_stat_file|pg_execute_server_program|dblink|dblink_exec)\s*\(',
+        r'(?:\b|")(?:lo_import|lo_export|lo_from_bytea|pg_read_file|pg_read_binary_file|'
+        r'pg_ls_dir|pg_stat_file|pg_execute_server_program|dblink|dblink_exec)"?\s*\(',
         re.IGNORECASE,
     ),
     re.compile(
         r'\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\b.*\bLANGUAGE\s+(?:c|plpython\w*|plperlu|plsh)\b',
         re.IGNORECASE,
     ),
+    re.compile(r'\bCREATE\s+EXTENSION\b', re.IGNORECASE),
+    re.compile(r'\bALTER\s+SYSTEM\b', re.IGNORECASE),
+    re.compile(r'\bDO\s+\$|\bEXECUTE\b', re.IGNORECASE),
 )
 
 
@@ -33,10 +37,13 @@ def validate_pg_sql_backup(file_path):
     """Validate a plain-text PostgreSQL dump before passing it to psql -f.
 
     Rejects psql meta-commands (outside COPY ... FROM stdin data blocks) and
-    dangerous SQL constructs such as COPY ... PROGRAM or server-side file I/O.
+    dangerous SQL constructs (single-line or multi-line) such as COPY ... PROGRAM,
+    server-side file I/O, CREATE EXTENSION, ALTER SYSTEM, or dynamic EXECUTE.
     Returns (is_valid: bool, error_message: str | None).
     """
     in_copy_stdin = False
+    stmt_buf = []
+    stmt_start_line = 1
     try:
         with open(file_path, 'r', encoding='utf-8', errors='replace') as handle:
             for line_num, raw_line in enumerate(handle, start=1):
@@ -50,7 +57,7 @@ def validate_pg_sql_backup(file_path):
                 if not lstrip or lstrip.startswith('--'):
                     continue
 
-                if lstrip.startswith('\\'):
+                if _INLINE_META_CMD_RE.search(stripped_nl):
                     logger.warning("[SQL_VALIDATE] Rejected psql meta-command at line %s", line_num)
                     return False, f"Disallowed psql meta-command at line {line_num}."
 
@@ -59,8 +66,26 @@ def validate_pg_sql_backup(file_path):
                         logger.warning("[SQL_VALIDATE] Rejected forbidden SQL construct at line %s", line_num)
                         return False, f"Disallowed SQL construct at line {line_num}."
 
-                if _COPY_FROM_STDIN_RE.match(stripped_nl):
-                    in_copy_stdin = True
+                if not stmt_buf:
+                    stmt_start_line = line_num
+                stmt_buf.append(lstrip)
+
+                if ';' in stripped_nl:
+                    combined = ' '.join(stmt_buf)
+                    stmt_buf.clear()
+                    for pattern in _FORBIDDEN_SQL_PATTERNS:
+                        if pattern.search(combined):
+                            logger.warning("[SQL_VALIDATE] Rejected forbidden multi-line SQL construct at line %s", stmt_start_line)
+                            return False, f"Disallowed SQL construct at line {stmt_start_line}."
+                    if _COPY_FROM_STDIN_RE.search(combined):
+                        in_copy_stdin = True
+
+            if stmt_buf:
+                combined = ' '.join(stmt_buf)
+                for pattern in _FORBIDDEN_SQL_PATTERNS:
+                    if pattern.search(combined):
+                        logger.warning("[SQL_VALIDATE] Rejected forbidden multi-line SQL construct at line %s", stmt_start_line)
+                        return False, f"Disallowed SQL construct at line {stmt_start_line}."
     except OSError as exc:
         logger.error("[SQL_VALIDATE] Failed to read SQL backup: %s", exc)
         return False, "Could not read SQL backup file."
@@ -160,9 +185,13 @@ def detect_backup_type(file_path):
                 import json
                 with open(file_path, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                # Check if it has SweetMoney backup structure
-                if isinstance(data, dict) and 'version' in data and 'objects' in data:
-                    logger.info(f"[DETECT_TYPE] File is SweetMoney JSON backup (version {data.get('version')})")
+                # Check if it has SweetMoney backup structure (v3.0 or legacy v2.0)
+                if isinstance(data, dict) and (
+                    ('format_version' in data and 'data' in data)
+                    or ('version' in data and 'objects' in data)
+                ):
+                    ver = data.get('format_version') or data.get('version')
+                    logger.info(f"[DETECT_TYPE] File is SweetMoney JSON backup (version {ver})")
                     return 'json'
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
                 logger.debug(f"[DETECT_TYPE] Not valid SweetMoney JSON: {e}")
@@ -196,8 +225,11 @@ def detect_backup_type(file_path):
             import json
             with open(file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            # Check if it has SweetMoney backup structure
-            if isinstance(data, dict) and 'version' in data and 'objects' in data:
+            # Check if it has SweetMoney backup structure (v3.0 or legacy v2.0)
+            if isinstance(data, dict) and (
+                ('format_version' in data and 'data' in data)
+                or ('version' in data and 'objects' in data)
+            ):
                 logger.info(f"[DETECT_TYPE] File is SweetMoney JSON backup (no extension, detected by content)")
                 return 'json'
         except (json.JSONDecodeError, UnicodeDecodeError):

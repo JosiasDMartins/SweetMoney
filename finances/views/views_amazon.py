@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 import json
 import logging
 
+from django.conf import settings
 from django.db import transaction as db_transaction
 from django.http import HttpResponseBadRequest, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404
@@ -51,9 +52,11 @@ DOMAIN_CURRENCY_MAP = {
 }
 
 
-def _require_adult_ajax(request):
+def _require_adult_ajax(request, allow_demo=False):
     if request.headers.get('x-requested-with') != 'XMLHttpRequest':
         return None, None, HttpResponseBadRequest(_("Not an AJAX request."))
+    if not allow_demo and getattr(settings, 'DEMO_MODE', False):
+        return None, None, JsonResponse({'error': _('Amazon integration is disabled in demo mode.')}, status=403)
     family, member, _members = get_family_context(request.user, request=request)
     if not family:
         return None, None, HttpResponseForbidden(_("User is not associated with a family."))
@@ -120,12 +123,12 @@ def toggle_experimental_amazon_ajax(request):
         config.save(update_fields=['experimental_amazon_enabled'])
         return JsonResponse({'status': 'success', 'enabled': config.experimental_amazon_enabled})
     except Exception as exc:
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
 def list_amazon_connections_ajax(request):
-    family, _member, err = _require_adult_ajax(request)
+    family, _member, err = _require_adult_ajax(request, allow_demo=True)
     if err:
         return err
     config = getattr(family, 'configuration', None)
@@ -203,7 +206,7 @@ def save_amazon_connection_ajax(request):
     except ValueError:
         return JsonResponse({'error': _('Invalid numeric value.')}, status=400)
     except Exception as exc:
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -236,7 +239,7 @@ def amazon_import_cookies_ajax(request, connection_id):
     except ValueError as exc:
         return JsonResponse({'error': str(exc)}, status=400)
     except Exception as exc:
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -260,7 +263,7 @@ def amazon_login_credentials_ajax(request, connection_id):
         return JsonResponse(result, status=http_status)
     except Exception as exc:
         logger.exception("[AMAZON VIEW] Login endpoint error for connection %s", connection_id)
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -282,7 +285,7 @@ def amazon_submit_otp_ajax(request, connection_id):
         return JsonResponse(result, status=http_status)
     except Exception as exc:
         logger.exception("[AMAZON VIEW] OTP endpoint error for connection %s", connection_id)
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -335,7 +338,7 @@ def amazon_sync_status_ajax(request, task_id):
     from celery.result import AsyncResult
     from django.core.cache import cache
 
-    family, _member, err = _require_adult_ajax(request)
+    family, _member, err = _require_adult_ajax(request, allow_demo=True)
     if err:
         return err
 
@@ -445,7 +448,7 @@ def amazon_map_payment_ajax(request):
             'reprocessed_summary': summary,
         })
     except Exception as exc:
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -456,12 +459,14 @@ def amazon_resolve_queue_item_ajax(request, item_id):
     if err:
         return err
     item = get_object_or_404(
-        AmazonSyncItem.objects.select_related(
+        AmazonSyncItem.objects.select_for_update().select_related(
             'connection', 'matched_flow_group', 'possible_duplicate_transaction'
         ),
         id=item_id,
         family=family,
     )
+    if item.status in ('IMPORTED', 'IGNORED'):
+        return JsonResponse({'error': _('This item has already been resolved.')}, status=409)
     try:
         data = json.loads(request.body or '{}')
         action = (data.get('action') or '').strip()
@@ -581,7 +586,7 @@ def amazon_resolve_queue_item_ajax(request, item_id):
     except (ValueError, InvalidOperation) as exc:
         return JsonResponse({'error': str(exc)}, status=400)
     except Exception as exc:
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
 
 
 @login_required
@@ -595,4 +600,4 @@ def amazon_rematch_unmatched_ajax(request):
         return JsonResponse({'status': 'OK', 'summary': summary})
     except Exception as exc:
         logger.exception("[AMAZON VIEW] Rematch unmatched failed for family %s", family.id)
-        return JsonResponse({'error': str(exc)}, status=500)
+        return JsonResponse({'error': str(exc) if settings.DEBUG else _('An unexpected server error occurred.')}, status=500)
